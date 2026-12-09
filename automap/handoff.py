@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """左右の受け渡し（2026-11-08 利用者「人の譜面は右手主導の形の後に左手で左右反転した形が出る・A と B 両方入った受け渡しを入れよう」・
 docs/方針.md 6.28・6.29）: 片手の打点が同じ間合いで続く所を、手が 2 振りずつ交代する形（右 2 → 左 2 → …）にする。
 

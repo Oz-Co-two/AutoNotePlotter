@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """別の案と履歴（app/versions.py）: 作り直しの前後の控え・戻す・古い版を消す・案を選ぶ・区間を固定・案のテーマのずらし（compose --variant）"""
 import json
 import sys
@@ -31,8 +32,10 @@ def _proj(shift=0):
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """写しの場所（tmp_path/out）で server と versions をつなぐ → (server, versions, 結果のファイル)"""
+    import library
     import server
     import versions
+    monkeypatch.setattr(library, 'melody_extra', lambda: [])   # 作り方（設定の drum_map・melody_box）は利用者の設定を読まない＝前の作り
     monkeypatch.setattr(server, 'OUT', tmp_path / 'out')
     monkeypatch.setattr(server, 'CACHE', tmp_path / 'cache')
     (tmp_path / 'out').mkdir()
@@ -198,6 +201,19 @@ def test_choose_candidate(app):
     assert not cli._edited_since_written(p)
 
 
+@pytest.mark.parametrize('lang, word', [('ja', ' 固定'), ('en', ' #keep')])
+def test_fix_region_word_follows_the_language(app, monkeypatch, lang, word):
+    """「区間を固定」が足す字は画面の言語で（日本語＝「固定」・ほか＝#keep）。どちらも作り直しで残る（固定）・id はそのまま"""
+    from automap import namewords
+    monkeypatch.setattr(namewords, 'ui_lang', lambda: lang)
+    _, V, p = app
+    ids = {s['beat']: s['id'] for s in nlmf.note_clips(nlmf.load(p)['difficulties'][DK])}
+    assert V.fix_region(p, 8, 16) == 1
+    cs = {s['beat']: s for s in nlmf.note_clips(nlmf.load(p)['difficulties'][DK])}
+    assert cs[8]['label'] == '自動 B' + word and cs[8]['id'] == ids[8]
+    assert dict(_states(p)) == {0: 'app', 8: 'fixed', 16: 'app', 24: 'app'}
+
+
 def test_stale_candidates(app):
     """結果のファイルが変わったら案は使えない（消す）"""
     server, V, p = app
@@ -265,6 +281,53 @@ def test_variant_directives_choose_bar_themes():
     assert cli._variant_line(vr, None) == ''
 
 
+def test_variants_redraw_from_the_melody_box():
+    """メロディの箱の小節（box＝_VariantBox）: 案 k の区間では箱から案 k の型を引き直す（同じ k は 1 回だけ引く）・型の幅の区間と
+    箱が使えない小節は今のくじ（2026-11-28・前は箱を捨てて前のくじに戻った）。報告の行に引き直した小節の数"""
+    T, blocks, mu, seq, bgd, pal_of = _variant_setup()
+    X = theme.Theme([(3, 0, 1), (3, 1, 0)], [(0, 0, 1), (0, 1, 0)], 1, 'place')
+    calls = []
+
+    def fn(k):
+        calls.append(k)
+        ent = {i: (form.BAR_GID + i, {0: [('box', k)], 1: [('box', k)]}, 'base') for i in (0, 1)}   # 小節 0・1 だけ箱が使える
+        return {**bgd, **ent}, {'bar': {i: {'cue': 'v', 'shift': 0, 'inter': False, 'skip': set()} for i in ent}}, {i: X for i in ent}, {X.key(): '手本の置き方'}
+    box = cli._VariantBox(fn)
+    vr = [(0, 8, 2, '意思入れ'), (8, 12, 2, '意思入れ'), (4, 8, 0, '意思入れ', True)]   # 型の幅の区間（作る側の口・区間の指示の rare は 2026-11-28 に除いた）
+    R = list(reversed(T))
+    alt, rep = cli._apply_variants(bgd, blocks, mu, vr, lambda s, rare=False: ({'x': R}, {'A': R}) if rare else pal_of(s), box=box)
+    assert alt[0][1] == {0: [('box', 2)], 1: [('box', 2)]}       # 箱の小節は箱から案 2
+    assert alt[1] == cli._variant_guides(bgd, blocks, mu, {'A': R}, 2)[1]   # 型の幅（と案 2）の小節は今のくじ（広げた並びで 2 ずらす）
+    assert alt[2][1] == bgd[(2 + 2) % 3][1] and alt[3] == bgd[3]  # 箱の無い小節は今の案の決まり
+    assert calls == [2] and set(box.got) == {0} and box.rar == {X.key(): '手本の置き方'}
+    assert [r[9] for r in rep] == [1, 0, 0] and 'メロディの箱から引き直した小節 1' in cli._variant_line(vr, rep)
+
+
+def test_motif_box_uses_the_model_bar():
+    """同じ振りの打点の型は、手本の回の同じ所（回の頭からの拍）の小節の箱の型（写す側・左右反転の回・アレンジの形も・テーマの番号の
+    切り替わりも手本の回と同じ所）。形の設定のある形・手本の回の小節が箱でない所は今まで通り（None）"""
+    bars = [0, 4, 8, 12, 16, 20]
+    X = theme.Theme([(3, 0, 1), (3, 1, 0)], [(0, 0, 1), (0, 1, 0)], 1, 'place')
+    a, b = theme.transform(X, 'base')
+    bgd = {i: (form.BAR_GID + i, {0: theme.mirror(b), 1: a}, 'base') for i in range(6)}
+    fbox = {0: (X, {'skip': {0.0}}), 1: (X, {'skip': set()})}
+    mk = lambda b0, occ, **kw: dict({'group': 'G', 'key': 'G', 'variant': 'a', 'idx': 7 + occ, 'b0': b0, 'occ': occ}, **kw)
+    hs = [SimpleNamespace(beat=x, motif=mk(0, 0)) for x in (0.0, 2.0, 5.0)] + [SimpleNamespace(beat=16 + x, motif=mk(16, 1, mirror=True)) for x in (2.0, 5.0)]
+    models = cli._motif_models(hs)
+    assert models == {'G': [0, 5.0]}
+    got = [cli._motif_box(h, h.motif, models, fbox, bgd, bars, {}) for h in hs]
+    assert got[0] == (-1, None, None)                                # 箱を 1 打点ずらした小節の頭の打点は型の外
+    assert got[1] == (cli.MOTIF_BOX_GID + 7000, bgd[0][1], 0) and got[2][0] == cli.MOTIF_BOX_GID + 7001 and got[2][2] == 1
+    mir = {0: theme.mirror(bgd[0][1][1]), 1: theme.mirror(bgd[0][1][0])}
+    assert got[3] == (cli.MOTIF_BOX_GID + 8000, mir, None)           # 写す側（左右反転の回）は手本の回の小節の型・置いたとは数えない
+    hb = SimpleNamespace(beat=26.0, motif=mk(24, 0, variant='b', key='G（アレンジ）'))
+    ta, tb = theme.transform(X, 'swap')
+    assert cli._motif_box(hb, hb.motif, models, fbox, bgd, bars, {})[1] == {0: theme.mirror(tb), 1: ta}   # アレンジの形は左右入れ替え
+    assert cli._motif_box(hs[1], hs[1].motif, models, fbox, bgd, bars, {('G', 'A'): {'k': 2}}) is None
+    assert cli._motif_box(hb, hb.motif, models, fbox, bgd, bars, {('G', 'A'): {'k': 2}}) is None   # B は A の設定に付いていく
+    assert cli._motif_box(hs[1], hs[1].motif, models, {1: fbox[1]}, bgd, bars, {}) is None         # 手本の回の小節が箱でない
+
+
 def test_candidates_pass_only_the_variant(app, monkeypatch):
     """別の案を作る: 案 v（4・5・6…）の compose には --variant v だけを渡す（種は渡さない＝曲全体の種はいつも同じ）。表の数字は variant_spec"""
     server, V, p = app
@@ -315,8 +378,8 @@ def test_rare_ranges_choose_bar_themes_from_the_wider_bundle():
         return ({'x': R}, {'A': R}) if rare else ({'x': T}, seq)
     rb = form.mix_guides(blocks, mu, {'A': R})
     it = {'ranges': [{'b0': 0, 'b1': 8, 'set': {'rare': 1}}, {'b0': 8, 'b1': 12, 'set': {'rare': 1, 'variant': 1}}]}
-    vr = cli._variant_ranges(it, 2, (4, 8))
-    assert vr == [(0, 8, 0, '意思入れ', True), (8, 12, 1, '意思入れ', True), (4, 8, 2, '--variant')]
+    assert cli._variant_ranges(it, 2, (4, 8)) == [(8, 12, 1, '意思入れ'), (4, 8, 2, '--variant')]   # 区間の型の幅は 2026-11-28 に除いた
+    vr = [(0, 8, 0, '意思入れ', True), (8, 12, 1, '意思入れ', True), (4, 8, 2, '--variant')]   # 作る側の口（_apply_variants）は残っている
     alt, rep = cli._apply_variants(bgd, blocks, mu, vr, pal_of)
     assert alt[0] == rb[0]                                   # 珍しい型まで（案なし）＝広げた並びのまま
     assert alt[1][1] == rb[(1 + 2) % 3][1]                   # 後の --variant 2 は案だけ＝珍しい型までは残り、広げた並びで 2 ずらす
@@ -333,8 +396,8 @@ def test_rare_ranges_choose_bar_themes_from_the_wider_bundle():
     rows = cli._rare_lines(rep, alt, mu['bars'], T, box)
     assert rows[2].startswith('| 拍 0〜8 | 2 | ') and rows[2].endswith('| 1 / 1 |')   # 小節 0 と 1 は同じ型（R[0]）
     # --rare（別の案「珍しい型まで広げて作る」）: --only の区間・--variant と一緒
-    assert cli._variant_ranges(None, 0, (4, 8), True) == [(4, 8, 0, '--rare', True)]
-    assert cli._variant_ranges(None, 3, None, True) == [(None, None, 3, '--variant --rare', True)]
+    assert cli._variant_ranges(None, 0, (4, 8), True) == []   # --rare は 2026-11-28 に除いた（報告の「除いた指示」の行）
+    assert cli._variant_ranges(None, 3, None, True) == [(None, None, 3, '--variant')]
     # 案だけの時は前と同じ形（5 つ目の項目なし）・珍しい型までの区間が無ければ広げた束は作らない
     calls.clear()
     alt2, _ = cli._apply_variants(bgd, blocks, mu, cli._variant_ranges(None, 1, (4, 8)), pal_of)
@@ -409,6 +472,38 @@ def test_pending_compares_with_the_work_that_made_the_chart(app):
     server.save_work(p, w)
     assert V.pending(p)['state'] == 'none'
     assert server.load_work(p) and V.pending(p.with_name('無い.intent-s1.nlmf'))['state'] == 'nofile'
+
+
+def test_pending_tells_the_make_change(app, monkeypatch):
+    """作り方の印（automap/make_mark.py）: 今の結果のファイルの報告の作り方と、次の作り直しの作り方（設定の drum_map・melody_box＝
+    library.melody_extra）が違えば、指示を変えていなくても未反映（make）＝作り直す時に聞く窓にも出る（compose は前の譜面に寄せない）。
+    報告に印の行が無い（印より前の版）は前の作り。新しい作りで作り直した後（報告の印が同じ）は出ない"""
+    import library
+    from automap import make_mark
+    server, V, p = app
+    _gen(server, V, p, 'j1', 1)
+    rp = V._report_path(p)
+    rp.write_text('- 打点 31（両手同時 0）\n', encoding='utf-8')   # 印の行が無い＝前の作り
+    assert V.pending(p)['state'] == 'none' and V.pending(p)['make'] is None
+    monkeypatch.setattr(library, 'melody_extra', lambda: ['--drum-map'])
+    d = V.pending(p)
+    assert d['state'] == 'some' and d['items'] == [] and d['settings'] == []
+    assert d['make'] == {'why': '作り方が新しくなった', 'was': '前の作り', 'now': 'ドラムの両手・両手も量に',   # 両手も量に合わせる（既定・2026-11-28）
+                         'part': None, 'marker': None}   # 部分の作り直しの後でも「ここから」のある曲でもない（2026-11-30）
+    rp.write_text('- 打点 31\n' + make_mark.line(make_mark.of_argv(['--drum-map'])) + '\n', encoding='utf-8')   # 新しい作りで作り直した
+    assert V.pending(p)['state'] == 'none' and V.pending(p)['make'] is None
+    monkeypatch.setattr(library, 'melody_extra', lambda: [])   # 新しい作りを切った＝変わった
+    assert V.pending(p)['make'] == {'why': '作り方が変わった', 'was': 'ドラムの両手・両手も量に', 'now': '前の作り', 'part': None, 'marker': None}
+    # くり返しのセット（2026-11-30 から新しい作り・箱の型どおりは渡さない）: 前の新しい作りの譜面にも知らせる
+    monkeypatch.setattr(library, 'melody_extra', lambda: ['--drum-map', '--rep-sets'])
+    assert V.pending(p)['make'] == {'why': '作り方が変わった', 'was': 'ドラムの両手・両手も量に',
+                                    'now': 'ドラムの両手・くり返しのセット・両手も量に', 'part': None, 'marker': None}
+    rp.write_text('- 打点 31\n' + make_mark.line(make_mark.of_argv(['--drum-map', '--rep-sets'])) + '\n', encoding='utf-8')
+    assert V.pending(p)['state'] == 'none' and V.pending(p)['make'] is None
+    # 前の既定（箱の型どおり ×3）で作った譜面は、今の既定（渡さない）と違う＝知らせる
+    rp.write_text('- 打点 31\n' + make_mark.line(make_mark.of_argv(['--drum-map', '--rep-sets', '--box-follow', '3'])) + '\n', encoding='utf-8')
+    assert V.pending(p)['make'] == {'why': '作り方が変わった', 'was': 'ドラムの両手・くり返しのセット・両手も量に・箱の型どおり',
+                                    'now': 'ドラムの両手・くり返しのセット・両手も量に', 'part': None, 'marker': None}
 
 
 def test_only_generate_keeps_outside_directives_pending(app):

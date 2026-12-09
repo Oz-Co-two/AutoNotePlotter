@@ -29,6 +29,8 @@
 """
 import argparse
 import json
+import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -42,18 +44,67 @@ ROOT = Path(__file__).resolve().parent.parent
 TAIL_SEC = 3.0
 STEP = 1152   # 読み直す単位（MP3 の 1 フレーム）
 
+# ---- 出す文（日本語・英語・2026-12-05・多言語）: キー → (日本語, 英語)。言語は環境変数 AUTOMAP_LANG（アプリが子のプロセスへ今の画面の言語を
+# 渡す・ja で始まれば日本語・ほかの言語は英語・'auto' は OS で）か OS の表示言語（日本語なら日本語・ほかは英語）。日本語の文は前と 1 字も変えない。
+# このファイルは本体を読み込めない（MIT）＝表を自前で持つ（tools/sep_install.py の TEXT・text_lang と同じ決まり）。取り込みの記録に出る行で、
+# アプリはキーで訳し直さない（取り込みの画面が記録の行をそのまま出す＝言語パックの言語の時は英語）
+TEXT = {
+    'sep.split.prep': ('分ける準備（部品とモデル {model} を読み込む）', 'Preparing to separate (loading the components and the model {model})'),
+    'sep.split.fail': ('{i}/{n} {out} 失敗: {err}', '{i}/{n} {out} failed: {err}'),
+    'sep.split.models': ('{n} つのモデル', '{n} models'),
+    'sep.split.shifts': ('それぞれ {n} 回ずらして', 'each shifted {n} times'),
+    'sep.split.runs': ('曲の全体を {runs} 回計算して平均する（{how}）', 'Computing the whole song {runs} times and averaging ({how})'),
+    'sep.split.once': ('曲の全体を 1 回計算する', 'Computing the whole song once'),
+    'sep.split.few': ('残りわずか', 'almost done'),
+    'sep.split.left': ('残り約 {t}', 'about {t} left'),
+    'sep.split.measure': ('残りを測っている', 'estimating the time left'),
+    'sep.split.pct': ('音を分ける {pct}%・{left}', 'Separating {pct}%, {left}'),
+    'sep.split.runsDone': ('（{runs} 回の計算のうち {done} 回済み）', ' ({done} of {runs} runs done)'),
+    'sep.split.runsNow': ('（{runs} 回の計算のうち {run} 回済み・{next} 回目 {f}%）', ' ({run} of {runs} runs done, run {next} at {f}%)'),
+    'sep.split.end': ('音を分ける 100%（{runs} 回の計算が済んだ・{took} かかった）', 'Separating 100% ({runs} runs done, took {took})'),
+    'sep.split.end1': ('音を分ける 100%（{took} かかった）', 'Separating 100% (took {took})'),
+    'sep.split.cut': ('音源の終わりが壊れていて最後まで読めないので、読めた所（{sec} 秒）まで使う: {name}',
+                      'The end of the audio file is damaged and cannot be read to the end, so the readable part ({sec} s) is used: {name}'),
+    'sep.split.write': ('分けた音を書いている（歌・ドラム・ベース・その他）', 'Writing the separated stems (vocals, drums, bass, other)'),
+    'sep.split.sep': ('・', ', '),
+    'sep.split.hList': ('1行に「音源<TAB>出力のフォルダ」の一覧（まとめて分ける）', 'list with one "audio<TAB>output folder" per line (separate them all)'),
+    'sep.split.hModel': ('htdemucs_ft（4つのモデルの平均・既定）／htdemucs（速い）', 'htdemucs_ft (average of 4 models, default) / htdemucs (faster)'),
+    'sep.split.hShifts': ('少しずつずらして平均する回数（多いほど良く遅い）', 'number of shifted runs to average (more is better but slower)'),
+}
+_HOLE = re.compile(r'\{([A-Za-z0-9_]+)\}')
+
+
+def text_lang():
+    """文の言語 'ja' か 'en'（環境変数 AUTOMAP_LANG → OS の表示言語）"""
+    env = (os.environ.get('AUTOMAP_LANG') or '').strip().lower()
+    if env and env != 'auto':
+        return 'ja' if env.startswith('ja') else 'en'
+    try:
+        import ctypes
+        return 'ja' if (int(ctypes.windll.kernel32.GetUserDefaultUILanguage()) & 0x3FF) == 0x11 else 'en'
+    except (AttributeError, OSError, ValueError, ImportError):
+        import locale
+        loc = (locale.getlocale()[0] or os.environ.get('LANG') or '').lower()
+        return 'ja' if loc.startswith(('ja', 'japanese')) else 'en'
+
+
+def _t(key, **v):
+    """キーの文を今の言語で（穴 {name} は 1 回で値に）"""
+    ja, en = TEXT[key]
+    return _HOLE.sub(lambda m: str(v[m.group(1)]) if m.group(1) in v else m.group(0), ja if text_lang() == 'ja' else en)
+
 
 def main(argv=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     p = argparse.ArgumentParser()
     p.add_argument('audio', nargs='?')
-    p.add_argument('--list', help='1行に「音源<TAB>出力のフォルダ」の一覧（まとめて分ける）')
-    p.add_argument('--model', default='htdemucs_ft', help='htdemucs_ft（4つのモデルの平均・既定）／htdemucs（速い）')
-    p.add_argument('--shifts', type=int, default=2, help='少しずつずらして平均する回数（多いほど良く遅い）')
+    p.add_argument('--list', help=_t('sep.split.hList'))
+    p.add_argument('--model', default='htdemucs_ft', help=_t('sep.split.hModel'))
+    p.add_argument('--shifts', type=int, default=2, help=_t('sep.split.hShifts'))
     p.add_argument('--out')
     a = p.parse_args(argv)
-    print(f'分ける準備（部品とモデル {a.model} を読み込む）', flush=True)
+    print(_t('sep.split.prep', model=a.model), flush=True)
     import torch
     from demucs.api import Separator
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -67,7 +118,7 @@ def main(argv=None):
                 info = one(sep, Path(src), Path(out), a, dev)
                 print(f'{i + 1}/{len(jobs)} {out} {info["took"]}s', flush=True)
             except Exception as e:   # 読めない音源などは飛ばして続ける
-                print(f'{i + 1}/{len(jobs)} {out} 失敗: {e}', flush=True)
+                print(_t('sep.split.fail', i=i + 1, n=len(jobs), out=out, err=e), flush=True)
         return
     src = Path(a.audio)
     out = Path(a.out) if a.out else ROOT / 'cache' / src.stem
@@ -123,9 +174,9 @@ class Progress:
         off = int(d.get('segment_offset') or 0)
         if self.t0 is None:
             self.t0, self.runs = now, runs
-            how = [f'{models} つのモデル'] if models > 1 else []
-            how += [f'それぞれ {self.shifts} 回ずらして'] if self.shifts > 1 else []
-            self._write((f'曲の全体を {runs} 回計算して平均する（{"・".join(how)}）' if runs > 1 else '曲の全体を 1 回計算する') + '\n')
+            how = [_t('sep.split.models', n=models)] if models > 1 else []
+            how += [_t('sep.split.shifts', n=self.shifts)] if self.shifts > 1 else []
+            self._write((_t('sep.split.runs', runs=runs, how=_t('sep.split.sep').join(how)) if runs > 1 else _t('sep.split.once')) + '\n')
         if run != self.run:
             self.run, self.prev = run, None
         if d.get('state') == 'start':
@@ -143,13 +194,13 @@ class Progress:
         el = now - self.t0
         if self.frac >= 0.02 and el >= 2:
             rem = el * (1 - self.frac) / self.frac
-            left = '残りわずか' if rem < 5 else f'残り約 {_mmss(rem)}'
+            left = _t('sep.split.few') if rem < 5 else _t('sep.split.left', t=_mmss(rem))
         else:
-            left = '残りを測っている'
-        text = f'音を分ける {min(99, int(self.frac * 100))}%・{left}'
+            left = _t('sep.split.measure')
+        text = _t('sep.split.pct', pct=min(99, int(self.frac * 100)), left=left)
         if runs > 1:
-            text += (f'（{runs} 回の計算のうち {run + 1} 回済み）' if f >= 1
-                     else f'（{runs} 回の計算のうち {run} 回済み・{run + 1} 回目 {int(f * 100)}%）')
+            text += (_t('sep.split.runsDone', runs=runs, done=run + 1) if f >= 1
+                     else _t('sep.split.runsNow', runs=runs, run=run, next=run + 1, f=int(f * 100)))
         self.width = max(self.width, len(text))
         self._write('\r' + text.ljust(self.width))
 
@@ -158,7 +209,7 @@ class Progress:
         if self.t0 is None:
             return
         took = _mmss(self.clock() - self.t0)
-        text = f'音を分ける 100%（{self.runs} 回の計算が済んだ・{took} かかった）' if self.runs > 1 else f'音を分ける 100%（{took} かかった）'
+        text = _t('sep.split.end', runs=self.runs, took=took) if self.runs > 1 else _t('sep.split.end1', took=took)
         self._write('\r' + text.ljust(self.width) + '\n')
 
 
@@ -194,12 +245,12 @@ def one(sep, src, out, a, dev, prog=None):
     t0 = time.time()
     wav, sr, cut = read_audio(src)   # (サンプル, チャンネル)
     if cut:
-        print(f'音源の終わりが壊れていて最後まで読めないので、読めた所（{len(wav) / sr:.2f} 秒）まで使う: {src.name}', flush=True)
+        print(_t('sep.split.cut', sec=f'{len(wav) / sr:.2f}', name=src.name), flush=True)
     x = torch.from_numpy(np.ascontiguousarray(wav.T))
     _, stems = sep.separate_tensor(x, sr)
     if prog is not None:
         prog.done()
-        print('分けた音を書いている（歌・ドラム・ベース・その他）', flush=True)
+        print(_t('sep.split.write'), flush=True)
     for name, y in stems.items():   # 分けた音はモデルの標本化の周波数（44.1kHz）で書く（元が 48kHz 等でも、separate_tensor が変換する）
         y = y.cpu().numpy().T
         sf.write(str(out / f'{name}.flac'), np.clip(y, -1, 1), sep.samplerate, subtype='PCM_16')

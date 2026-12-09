@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """分けた音 → 打点 → テーマ → 置き方の部品の約束（試作1 から）。"""
 import numpy as np
 import soundfile as sf
@@ -112,7 +113,7 @@ def test_marker_tags_do_not_split_sections():
     assert secs[2].tags == [(36.0, '※ここ振りにくい', 40.0)]
     assert [(s.name, s.b0, s.b1) for s in secs] == [('Aメロ', 0, 15.5), ('サビ', 15.5, 32), ('アウトロ', 32, 40)]
     assert secs[1].tags == [(15.5, '★', 20.0), (20.0, '★', 28.0), (28.0, 'ドラム', 32.0)]
-    assert rhythm.phrase_tag(secs[1], 18, 24) == '★' and rhythm.phrase_tag(secs[1], 24, 32) is None
+    assert rhythm.phrase_tag(secs[1], 18, 24) is None and rhythm.phrase_tag(secs[1], 24, 32) is None   # ★・静の効きは 2026-11-28 に除いた（名前からは読み飛ばす）
     assert rhythm.drum_ranges(secs[1]) == [(28.0, 32.0)]
 
 

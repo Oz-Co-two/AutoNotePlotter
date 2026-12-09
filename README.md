@@ -1,8 +1,12 @@
 # Auto Note Plotter（ANP）
 
+**English**: A free Windows app that generates Beat Saber maps from a song (no AI places the notes). The app can be shown in English.
+→ [README in English](README.en.md)
+
 Beat Saber の譜面を自動で作る Windows アプリです。曲を「歌・ドラム・ベース・その他」の音に分けて曲を理解し、
 ノーツの置き方は **BeatLeader と ScoreSaber のランク譜面から集めた「型」** を組み合わせて、決まりと計算で決めます（ノーツを置くのに AI は使いません）。
-どの型を使うかは元の音源を種にしたくじで選ぶので、同じ曲なら何度作っても同じ結果になります。
+型は、ランク譜面の中で曲の運び（メロディ・ほかの楽器・ドラム）が近い所に使われた物を優先し、元の音源を種にしたくじで選ぶので、
+同じ曲なら何度作っても同じ結果になります。
 区間ごとに方針（意思入れ）を付けて作り直し、Beat Saber で遊べる形に書き出せます。作った譜面は
 [Non-Linear Mapper（NLM）Oz-Co2版](https://github.com/Oz-Co-two/nlm-oz-co2) のプロジェクトファイル（.nlmf）なので、NLM で開いて手直し・ライティングもできます。
 
@@ -13,13 +17,22 @@ Beat Saber への書き出しまでを、画像付きで順番に説明してい
 
 ## できること
 
-- **曲を入れるだけで最初の譜面まで**: 音源を 4 つの音に分け、テンポ・構成（NLM と同じ解析）を調べて、歌・ドラムの打点と盛り上がり・くり返しに合わせて打ちます。
-- **型の範囲を選べる**: 型を取る譜面の年・★の帯・難易度・型の頻度（定番〜ごく珍しいの 5 段）を曲ごとに決められます。盛り上がる所ほど珍しい型が出ます。
-- **意思入れで作り直す**: 区間ごとに「元にする音」「量」「両手」「休み」「歌を拍に寄せる」などの方針を付け、何度でも作り直せます（変えていない所は前の譜面のまま）。
+- **曲を取り込むだけで最初の譜面まで**: 音源を 4 つの音に分け、テンポ・構成（NLM と同じ解析）を調べて、歌・ドラムの打点と盛り上がり・くり返しに合わせて打ちます。
+  すぐ後ろにくり返す所は、2 回目を 1 回目の左右反転で置きます。
+- **量と難しさを選べる**: 曲ごとに「量と難しさ」の窓で、量の目安（1 秒のノーツの数）と振りにくさ（下）を決められます。型を取る譜面と型の珍しさも振りにくさの段で決まり、
+  盛り上がる所ほど珍しい型が出ます。
+- **振りにくさを選べる**: 振りの曲がり・移動の大きさなどを 6 段（−2 かなり素直〜+3 よく動く）から、曲全体・難易度ごと・区間ごとに選べます。
+  既定では、上の段で振り下ろす・真横に切る・両手同時の向きが 45° ずれる などの切りにくい置き方を避けます（+2 から両手同時のずれ、+3 で真横も少し入ります。
+  段ごとに何が変わるかは、「量と難しさ」の窓の振りにくさの欄の下の表で見られます）。
+- **意思入れで作り直す**: 区間ごとに「元にする音」「量」「両手」「休み」「手の開き」「振りにくさ」「歌を拍に寄せる」などの方針を付け、何度でも作り直せます（変えていない所は前の譜面のまま）。
 - **難易度をまとめて作る**: 基準の難易度から上下の難易度を作り、★（BeatLeader の★の近似）・NJS・見え始める距離（JD）も決めます。
 - **Beat Saber に書き出す**: 曲の情報・カバー・プレイリストごと、Beat Saber の譜面フォルダへ直接書き出します。
 - **遊んだリプレイを見ながら直す**: BeatLeader のリプレイを、譜面と再生位置をそろえてアプリの中で見られます。
 - **NLM で仕上げる**: NLM で手直ししたクリップは、アプリで作り直しても残ります。
+- **画面の言語を選べる**: 日本語と英語を同梱しています。最初に開いた時は Windows の表示言語で決まり（日本語の Windows は日本語・それ以外は英語）、
+  「準備と設定」の「6. 言語（Language）」で切り替えられます。訳す人が作った言語パック（JSON のファイル 1 つ）をインストールすると、
+  ほかの言語も選べます（作り方は [言語パックの作り方](docs/language-packs.md)）。作り直した結果の報告など、一部の文は日本語のままです。
+  訳を公式のアプリに入れる送り方は [CONTRIBUTING.md](CONTRIBUTING.md)、訳に協力してくれた人は [TRANSLATORS.md](TRANSLATORS.md) にあります。
 
 ## 動かすのに要る物
 
@@ -33,23 +46,24 @@ BeatLeader・ScoreSaber・BeatSaver の公式の道具ではありません。
 書き出した譜面の Info.dat には、このアプリで作った印（`_customData._editors`）が入ります。BeatSaver に上げる時は、BeatSaver の決まり
 （[Content Policy](https://beatsaver.com/policy/tos)）に従って申告してください（アップロード画面で「BeatSage or another AI mapping tool was used to create this map」を選ぶ）。
 
-> **English**: Auto Note Plotter is a free Windows app that generates Beat Saber maps from a song. Note placement uses no AI models — it combines
-> patterns collected from BeatLeader and ScoreSaber ranked maps with rules and scoring. Pretrained models are used only to split the audio into stems
-> (Demucs) and inside the star-rating estimate (BeatLeader's own calculation); neither places notes. You set per-section intentions and regenerate;
-> maps export straight to Beat Saber or open in Non-Linear Mapper. Exported maps carry an ANP editor tag in Info.dat (`_customData._editors`).
-> When uploading to BeatSaver, please follow [BeatSaver's rules](https://beatsaver.com/policy/tos) and choose
-> "BeatSage or another AI mapping tool was used to create this map" on the upload page. The app and its docs are in Japanese for now.
-
 ## ダウンロード
 
 [リリースのページ](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest) から `AutoNotePlotter-<版>-win-x64.zip` をダウンロードして展開し、
 `AutoNotePlotter.exe` を開きます。初めて開いた時に、曲を理解するための部品（GPU 版 約 3.1GB・CPU 版 約 0.5GB）をダウンロードします。
 新しい版はアプリの中で更新できます。
 
+## 名前とフォークについて
+
+改変して配ること（フォーク）は歓迎します。ただ、改変した版が公式の Auto Note Plotter と取り違えられないように、
+改変した版を配る時は、別の名前にするか、名前に改変版と分かる言葉を足し、元にした物としてこのリポジトリを書いてください。
+決まりの全文は [ADDITIONAL_TERMS.md](ADDITIONAL_TERMS.md)（GPLv3 の追加の条項）にあります。訳を足したいだけなら、改変しなくても言語パックで配れます。
+公式の Auto Note Plotter の配布元は、このリポジトリ（https://github.com/Oz-Co-two/AutoNotePlotter ）だけです。
+
 ## 開発（ソースから動かす）
 
-開発のリポジトリ名は nlm-automap です。開発の決まりと構成は [CLAUDE.md](CLAUDE.md)、検討の中身は [docs/方針.md](docs/方針.md)、
+開発のリポジトリ名は nlm-automap です。開発の決まりと構成は [CLAUDE.md](CLAUDE.md)、領域ごとの詳しい開発メモは [docs/開発メモ/](docs/開発メモ/)、検討の中身は [docs/方針.md](docs/方針.md)、
 アプリの仕様は [docs/アプリ仕様.md](docs/アプリ仕様.md)、配布物の作り方は [tools/dist/README.md](tools/dist/README.md) にあります。
+画面の訳（`lang/`）の仕組みは [docs/開発メモ/多言語.md](docs/開発メモ/多言語.md) にあります。
 
 ```
 py -3.14 -m venv .venv
@@ -68,4 +82,5 @@ py -3.14 -m venv .venv
 ## ライセンス
 
 GPLv3（[LICENSE](LICENSE)）。ただし音を分ける道具（`tools/separate.py`・`tools/sep_install.py`）は MIT です。
+GPLv3 の 7 条に基づく追加の条項（改変した版の名前の決まり）が [ADDITIONAL_TERMS.md](ADDITIONAL_TERMS.md) にあります。
 写した物（NLM の曲の解析・書き出し・3D の見え方 ほか）と使っている部品のライセンスは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。

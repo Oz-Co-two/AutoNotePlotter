@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """指示の読み込み（app/workio.py）: 読み込める物の一覧・前の形式の変換（server.default_work と同じ）・目盛りの合わせ直し・場所の確かめ"""
 import json
 import sys
@@ -86,7 +87,7 @@ def test_read_source_app(app):
     d = workio.read_source(p, 'saved/a/T.intent-s1.automap.json')
     assert [(r['b0'], r['b1']) for r in d['ranges']] == [(8, 16), (16, 20), (24, 28)]   # 全く同じ指示は 1 つに
     assert d['line'] == [{'b': 4, 'k': 1.2, 'smooth': False}] and d['auto_rest'] == {'on': True, 'b': 40}
-    assert d['library'] == {'sources': ['ranked']} and d['amount'] is None   # 量の目安の自動＝無いのと同じ
+    assert 'library' not in d and d['amount'] is None   # 量の目安の自動＝無いのと同じ・前の型のライブラリの設定は運ばない（2026-11-28）
     assert not d['regrid'] and d['grid_note'] == ''
 
 

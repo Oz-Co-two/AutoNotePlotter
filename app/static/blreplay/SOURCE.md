@@ -18,13 +18,18 @@
 ## 写した元
 
 - GitHub のコミット `cb3e9b81776d41cfdc25fa410ce4fdd9811662ed`（2026-11-09「Fixed song resume offset on Safari」）・公開ページの本体
-  `build/build.1794234981.js`（2026-11-12 に写した）。
+  `build/build.1794234981.js`（2026-11-12 に写した・2026-11-28 に同じ版から写し直した＝下の 4 を足すため。ほかのファイルはバイトまで同じ）。
 
 ## こちらで変えた所（PATCHES・写し直す時に道具が当て直す。当たらなければ止まる）
 
 1. `index.html` の `"/assets/img/firefoxautoplay.jpg"` → `"assets/img/firefoxautoplay.jpg"`（アプリでは /static/blreplay/ の下に置く）
 2. `build/build.*.js` の `"/assets/sounds/silence.mp3"` → `"assets/sounds/silence.mp3"`（同じ）
 3. `index.html` の Font Awesome の CSS を CDN から写した物（`fontawesome/css/all.css`）に
+4. `index.html` の a-scene の `inspector="url: https://cdn.jsdelivr.net/gh/aframevr/aframe-inspector@master/…"` を消す（2026-11-28）:
+   A-Frame の点検の道具。Ctrl+Alt+I か、どのページからでも届く伝言 `INJECT_AFRAME_INSPECTOR`（送り元を確かめない）で、版を固定していない
+   CDN のスクリプトを読んで動かした（別のタブ・リプレイの窓の両方で、見えない Edge で確かめた）。この BL 版の A-Frame は a-scene に
+   inspector を既定で付けない（既定の部品の行は書き消してある）＝属性が無ければ部品が無く、キーも伝言も聞かない。付く形が残っていないかは
+   道具の `no_inspector` が写すたびと `--check` で確かめる（リプレイアプリのメニューの「Show inspector」も元から書き消してある）。
 
 ## 動き方で知っておくこと
 
@@ -33,6 +38,8 @@
 - `link` の .bsor はリプレイアプリが XHR で読む（同じアプリのサーバー・使い捨ての鍵の場所 /blr/<鍵>/…）。プレイヤーの名前とアイコンは
   リプレイの頭のプレイヤーの番号で BeatLeader の API から読む（ネットが無ければ出ないだけ）。
 - 設定（視点・音量など）はリプレイアプリがブラウザの覚え（このアプリのサーバーの番号ごと）に持つ。
+- 開いた時に外へ出るのは BeatLeader の API（api.beatleader.com・`link` が無い時は BL の無作為のスコア）だけ（2026-11-28 に見えない Edge で
+  確かめた）。A-Frame の点検の道具は上の 4 で外した。
 
 ## 写し直す手順
 

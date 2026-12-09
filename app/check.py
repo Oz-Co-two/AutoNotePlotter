@@ -1,11 +1,12 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """区間の点検（区間ごとの人の譜面との近さ・曲の中での似かた・崩れと警告）を画面に出す。数えるのは automap/section_check.py。
 server.py の connect() が routes(ctx) を呼んでつなぐ。
 
 - GET  /api/check?file=<結果のファイル>[&wait=秒]: 結果のファイルの譜面で数える（無ければ土台）。
 - POST /api/check {file, notes?, library?, wait?}: 画面が見ている譜面（S.D.notes＝[秒, x, y, 色, 向き, 拍]・別の案や履歴の版も）で数える。
   notes が無ければ結果のファイルの基準の難易度の譜面（画面が派生の難易度を見ている時はこちら＝作り直す区間を選ぶ材料は基準）。
-  library＝曲ごとのライブラリの設定（画面の S.W.library。省略は作業ファイルの library）。無ければ新しい曲の既定（ランク譜面）。
-  時期が自動（years＝'auto'）なら、この曲の時期に置き換えて数える（app/library.auto_view＝compose と同じ library_use.resolve）。
+  人の譜面の選び方は、くじが型を取る譜面と同じ（作業ファイルの振りにくさの段から＝library_setting.tough_filters・2026-11-28 から。
+  library は前の画面から来ても使わない）。
 - 区間は帯「区間」と同じ（曲のデータの marks）・同じ音楽は区間の名前と流れの表（blocks）の記号。
 - ライブラリの並びの数は絞り込みごとに1回数えて覚えておく（数秒）。数え終わっていなければ library.state='building' で返す
   （画面は少し待って聞き直す）。データベースが無い・版が合わない時は 'unavailable'（1 の数字だけ出さない）。
@@ -30,6 +31,7 @@ import time
 from pathlib import Path
 
 from automap import lazy
+from automap.i18n import T
 SC = lazy.Module('automap.section_check')   # numpy を読むので点検する時に読む（アプリの起動を速く・2026-11-09・automap/lazy.py）
 # 報告の決めの表の読み方は作る側と同じ物（compose が前の版の決めを引き継ぐ時にも読む）
 from automap.kime import parse_report as parse_kime, partial_of  # noqa: F401  （parse_kime・partial_of はテストも使う）
@@ -37,41 +39,12 @@ from automap.kime import parse_report as parse_kime, partial_of  # noqa: F401  �
 VER_RE = re.compile(r'^[0-9A-Za-z_-]{1,64}$')
 
 
-def _filters(lib, song=None):
-    """曲ごとのライブラリの設定 → (曲の選び方の絞り込み, 曲の設定か, 知らせ, 説明の絞り込み)。型の頻度・難しさは並びの数に関係しないので
-    落とす（同じ曲の選び方は1回だけ数える）。時期が自動なら曲（song）の時期に置き換える（app/library.auto_view・曲が分からなければ
-    年を絞らない）。説明の絞り込みは自動のまま＋その曲の時期（auto_years）。設定が無い・読めない時は新しい曲の既定（ランク譜面。前は
-    手元の譜面で数えていた＝「今の型」と一緒に除いた）"""
-    from automap import library_use
-    note = ''
-    try:
-        f = library_use.normalize(lib)
-    except Exception as e:   # noqa: BLE001  （設定が読めない＝新しい曲の既定で数える）
-        note = f'ライブラリの設定が読めないので新しい曲の既定で数えた（{e}）'
-        f, lib = library_use.normalize(None), None
-    own = bool(lib)
-    shown = f
-    if f.get('years') == 'auto':
-        import library as AL   # noqa: E402  （app/ の中・曲ごとの時期）
-        f, _, shown = AL.auto_view(f, song)
-    f = dict(f)
-    for k in ('freq', 'hard', 'once', 'once_min', 'once_limit'):
-        f.pop(k, None)
-    f.setdefault('diffs', ['Expert', 'ExpertPlus'])
-    shown = dict(shown or f)
-    for k in ('freq', 'hard', 'once', 'once_min', 'once_limit'):
-        shown.pop(k, None)
-    shown.setdefault('diffs', ['Expert', 'ExpertPlus'])
-    return f, own, note, shown
-
-
-def _label(f, own):
-    try:
-        from automap import library_use
-        s = library_use.label(f, short=True)
-    except Exception:   # noqa: BLE001
-        s = '・'.join(f.get('sources') or [])
-    return s if own else s + '（曲の設定なし＝新しい曲の既定）'
+def _filters(tough=0):
+    """曲の振りにくさの段 → (曲の選び方の絞り込み, 説明)。くじが型を取る譜面と同じ選び方（library_setting.tough_filters・2026-11-28 から
+    型の範囲は振りにくさの段で決まる＝前の曲ごとのライブラリの設定・時期の自動は除いた）"""
+    from automap import library_setting as LS
+    t = LS.tough_of(tough)   # 説明は画面に出す字（呼ぶ時に訳す・型の集まりの字は library_setting.types_text）
+    return LS.tough_filters(t), T('srv.ck.label', '{types}（振りにくさ {n}）', types=LS.types_text(t), n=f'{t:+d}' if t else '0')
 
 
 def compute(ctx, file, notes=None, library=..., wait=6.0):
@@ -80,9 +53,8 @@ def compute(ctx, file, notes=None, library=..., wait=6.0):
     d = _song(ctx, p)
     if notes is None:
         notes = ctx.chart(ctx.base_of(p))['notes']
-    if library is ...:
-        library = (ctx.load_work(p) or {}).get('library')
-    f, own, note, shown = _filters(library, ctx.song_of(p))
+    from automap import library_setting as LS
+    f, label = _filters(LS.place_tough(ctx.load_work(p)))   # library（前の曲のライブラリの設定）は 2026-11-28 から受けても使わない
     idx, state, err = SC.index_for(f, wait=float(wait))
     bpm, lead = float(d['bpm']), float(d['lead'])
     end = (float(d['dur']) + lead) * bpm / 60
@@ -93,8 +65,7 @@ def compute(ctx, file, notes=None, library=..., wait=6.0):
     sec = lambda b: round(b * 60 / bpm - lead, 3)
     for s in res:
         s['t0'], s['t1'] = sec(s['b0']), sec(s['b1'])
-    lib = {'state': state, 'filters': f, 'label': _label(shown, own), 'own': own, 'note': note, 'error': err,
-           'auto_years': shown.get('auto_years')}
+    lib = {'state': state, 'filters': f, 'label': label, 'own': True, 'note': '', 'error': err}
     if idx is not None:
         lib.update(songs=idx.songs, built_at=idx.built_at, took=idx.took, ref=idx.ref, min_songs=SC.MIN_SONGS)
     return {'file': p.name, 'sections': res, 'library': lib, 'notes': len(ns),
@@ -172,10 +143,10 @@ def chain_of(ctx, q):
     rep = lambda e: hd / f'{song}.{e["id"]}.report.md'
     if q.get('ver'):
         if not VER_RE.match(q['ver']):
-            raise ValueError('版の名前が違う')
+            raise ValueError(T('srv.ck.badVer', '版の名前が違う'))
         i = next((k for k, e in enumerate(items) if e['id'] == q['ver']), None)
         if i is None:
-            raise FileNotFoundError('その版は無い')
+            raise FileNotFoundError(T('ui.noVer', 'その版は無い'))
         return [rep(e) for e in reversed(items[:i + 1])], hd / f'{song}.{q["ver"]}.nlmf'
     chain, shown = [], None
     if q.get('cand'):

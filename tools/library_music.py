@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """手元の譜面フォルダの人の譜面が、曲の流れ（盛り上がり・くり返し・途切れ・転調）にどう合わせているかを数える（読むだけ）。
 
 使い方（.venv の Python）:

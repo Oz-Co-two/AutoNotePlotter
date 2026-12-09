@@ -1,4 +1,5 @@
 @echo off
+rem License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 chcp 65001 >nul
 rem Stop the automap app server started by start.bat (port 8765).
 rem The server asks for its per-start key (app/server.py TOKEN). server.py and desktop.py write it to %LOCALAPPDATA%\AutoNotePlotter\session\PORT.key

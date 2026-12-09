@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """遊んだ結果（BeatLeader のリプレイ .bsor）を、作った譜面と突き合わせて見る（読むだけ）。
 
 使い方: .venv/Scripts/python.exe -B tools/replay_check.py <リプレイのフォルダ> <曲名（ファイル名の一部）> [--nlmf 作った.nlmf --stems cache/<曲>]

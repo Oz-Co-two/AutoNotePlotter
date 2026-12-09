@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """譜面の NJS（ノーツが飛んでくる速さ）を★・BPM・難易度から決める（docs/アプリ仕様.md 20 節・2026-11-02 利用者）。
 
 前は NJS を書かず NLM の既定（Easy〜Hard 10・Expert 12・Expert+ 16）のままで、展開した易しい難易度が遅すぎた。ランク譜面では NJS は
@@ -34,6 +35,7 @@ import os
 from pathlib import Path
 
 from . import config, diffs, rating_scale
+from automap.i18n import T
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = config.path()
@@ -146,12 +148,18 @@ def fix_all(proj, skip=()):
     return out
 
 
-def jd_text(r):
-    """fix_jd の答え → 報告の言葉（例「JD 19.1m・反応 0.57 秒（オフセット −0.623 拍）」）。none は ''"""
+def jd_text(r, ui=False):
+    """fix_jd の答え → 報告の言葉（例「JD 19.1m・反応 0.57 秒（オフセット −0.623 拍）」）。none は ''。
+    ui＝画面の字（今の言語・アプリの記録と知らせ）。報告（compose）は日本語のまま（ui を渡さない）"""
     if r.get('state') in (None, 'none'):
         return ''
     o = r['offset']
     os_ = f'{"−" if o < 0 else "+" if o > 0 else "±"}{abs(o):.3f}'
+    if ui:
+        v = dict(jd=f'{r["jd"]:.1f}', rt=f'{r["rt"]:.2f}', off=os_)
+        if r['state'] == 'kept':
+            return T('srv.njs.jdKept', 'JD {jd}m・反応 {rt} 秒（NLM で決めたオフセット {off} 拍のまま・狙いは {target}m）', target=f'{r["target"]:.1f}', **v)
+        return T('srv.njs.jdOff', 'JD {jd}m・反応 {rt} 秒（オフセット {off} 拍）', **v)
     base = f'JD {r["jd"]:.1f}m・反応 {r["rt"]:.2f} 秒'
     if r['state'] == 'kept':
         return f'{base}（NLM で決めたオフセット {os_} 拍のまま・狙いは {r["target"]:.1f}m）'
@@ -172,33 +180,38 @@ def setting():
     return cfg.get('njs_auto', True) is not False, off
 
 
-def suggest(diff, bpm, stars=None, nps=None, offset=0.0):
-    """→ (NJS, 決め方の説明)。★があれば★の式、無ければ 1秒のノーツの式、どちらも無ければ (None, 理由)"""
+def suggest(diff, bpm, stars=None, nps=None, offset=0.0, ui=False):
+    """→ (NJS, 決め方の説明)。★があれば★の式、無ければ 1秒のノーツの式、どちらも無ければ (None, 理由)。
+    ui＝説明を画面の字（今の言語・アプリの 3D の欄と記録）で。報告（compose）は日本語のまま（ui を渡さない）"""
     d = diffs.name_of(diff)
     if stars is not None:
         c, x, what = COEF['stars'], float(stars), f'★{float(stars):.2f}'
     elif nps is not None and COEF.get('nps'):
-        c, x, what = COEF['nps'], float(nps), f'1秒のノーツ {float(nps):.2f}'
+        c, x = COEF['nps'], float(nps)
+        what = T('srv.njs.howNps', '1秒のノーツ {n}', n=f'{float(nps):.2f}') if ui else f'1秒のノーツ {float(nps):.2f}'
     else:
-        return None, '★も1秒のノーツも無い'
+        return None, T('srv.njs.howNone', '★も1秒のノーツも無い') if ui else '★も1秒のノーツも無い'
     v = c['base'] + c['x'] * x + c['bpm'] * float(bpm) + c['diff'][d] + offset
     v = min(RANGE[1], max(RANGE[0], round(v / STEP) * STEP))
+    if ui:
+        return v, (T('srv.njs.how', '{what}・BPM {bpm}・{diff}', what=what, bpm=f'{float(bpm):g}', diff=diffs.TEXT[d])
+                   + (T('srv.njs.howPref', '・好み {off}', off=f'{offset:+g}') if offset else ''))
     return v, f'{what}・BPM {float(bpm):g}・{diffs.TEXT[d]}' + (f'・好み {offset:+g}' if offset else '')
 
 
-def settle(diff, bpm, stars_at, cur, nps=None, offset=0.0):
+def settle(diff, bpm, stars_at, cur, nps=None, offset=0.0, ui=False):
     """式の値を、その値の速さで測った★で決める → (NJS, 説明)。★は NJS で少し変わる（Acc・NJS 17 で +0.1〜0.3）ので、3D で決めた値（17）が
     入っている基準の式の値を今の速さで測った★で決めると 13 が 13.5 にずれた（Brotherhood の Normal・OFF に戻すと前の 13 に戻らない・派生も
     0.5 ずれる）。stars_at(NJS)＝その速さで測った★（None＝測れない）・cur＝今の NJS。今の速さで測り、式の値が今と違えばその値で 1 回だけ
-    測り直す（★が測れなければ 1 秒のノーツの式＝速さに依らない）"""
+    測り直す（★が測れなければ 1 秒のノーツの式＝速さに依らない）。ui＝説明を画面の字で（suggest）"""
     s = stars_at(cur)
     if s is None:
-        return suggest(diff, bpm, nps=nps, offset=offset)
-    v, how = suggest(diff, bpm, stars=s, offset=offset)
+        return suggest(diff, bpm, nps=nps, offset=offset, ui=ui)
+    v, how = suggest(diff, bpm, stars=s, offset=offset, ui=ui)
     if v is not None and abs(v - float(cur)) > 1e-9:
         s2 = stars_at(v)
         if s2 is not None:
-            v, how = suggest(diff, bpm, stars=s2, offset=offset)
+            v, how = suggest(diff, bpm, stars=s2, offset=offset, ui=ui)
     return v, how
 
 
@@ -261,7 +274,12 @@ def decided(w):
     return round(v, 2) if BASE_LIMITS[0] <= v <= BASE_LIMITS[1] else None
 
 
-BASE_FROM = {'nlm': 'NLM で直した基準の NJS', '3d': '3D で決めた基準の NJS'}
+BASE_FROM = {'nlm': 'NLM で直した基準の NJS', '3d': '3D で決めた基準の NJS'}   # 報告の字（日本語のまま）
+
+
+def base_from_text(src):
+    """BASE_FROM の画面の字（今の言語・アプリの記録）"""
+    return T('srv.njs.fromNlm', 'NLM で直した基準の NJS') if src == 'nlm' else T('srv.njs.from3d', '3D で決めた基準の NJS')
 
 
 def base_value(proj, bkey, decided=None):

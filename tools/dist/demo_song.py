@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """確かめ・チュートリアル用のデモ曲（自分で合成した音＝他人の曲を使わない・公開してよい）と文字の無いカバー画像を作る
 （tools/dist/checkset.py・docs/tutorial.md の画像の撮り直し・docs/アプリ仕様.md 23 節）。種が同じなら毎回同じ音になる。
 

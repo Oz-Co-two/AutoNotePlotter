@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 新しい曲の取り込み（js/importer.js）の見た目。窓の枠は app.css の .modal・.dlg を使う */
 #importBtn.impBusy{background:var(--accent2);border-color:var(--accent2);color:#111;font-weight:700}
 .imp .dlg{width:min(54rem,94vw)}
@@ -63,3 +64,7 @@
 .impSetHead b{font-size:1.05rem}
 #impSetMsg.bad{color:var(--red)}
 .impRunSet{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:center;padding:.35rem .7rem;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);border-radius:.3rem}
+/* 日本語でない画面（2026-12-06 多言語）: 窓の題を折らない・待っている知らせは折り返す（長い英語が右へはみ出した） */
+html:not([lang="ja"]) .imp .dlgHead b{white-space:nowrap}
+html:not([lang="ja"]) .impMiniHead{flex-wrap:wrap}
+html:not([lang="ja"]) .impMiniHead>.impMiniWait{white-space:normal;flex:1 1 20rem;min-width:0}

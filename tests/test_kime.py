@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """珍しい型を「決め」に（automap/kime.py）: 作り物の打点と 1回だけの並び（once）で、場所の選び方・手と振りの向きの合わせ方・
 左右反転・入れない所・once が無い時は何もしない、を確かめる"""
 from automap import flow, form, kime, nlmf, rhythm

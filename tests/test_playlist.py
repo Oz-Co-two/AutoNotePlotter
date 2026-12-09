@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """プレイリスト（automap/playlist.py）: 作る・足す・書き出し直したら置き換える・知らない項目は残す"""
 import json
 

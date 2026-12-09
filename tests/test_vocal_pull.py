@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """歌を拍に寄せる（rhythm.vocal_pull・区間の指示 vsnap・docs/方針.md 6.34）の約束"""
 import numpy as np
 

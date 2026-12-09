@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """新しい曲の元のプロジェクトを NLM を使わずに作る（automap/new_project.py）と、アプリの曲の取り込み（app/importer.py）"""
 import json
 import re

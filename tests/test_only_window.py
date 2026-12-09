@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """選んだ区間だけ作り直す時の流れの計算を区間の前後だけで行う（automap/window.py・compose --only・docs/アプリ仕様.md 9 節）:
 - 窓の決め方（区間の前後 MARGIN 拍・後ろから前を見る印の相手まで前へ・残したノーツでない打点は全部入れる）
 - 窓の外の答えは残したノーツそのもの（決めた置き方）・窓の頭は前の残したノーツの振りを引き継ぐ
@@ -93,6 +94,13 @@ def test_generate_outside_is_the_kept_notes_and_only_the_window_is_computed(monk
     calls.clear()
     window.generate(evs[24:], hits[24:], st, (24, 40), tm, init=(flow.NO_HAND, flow.NO_HAND, -1), margin=8)
     assert calls[0][1] == (flow.NO_HAND, flow.NO_HAND, -1)
+    # 前の小節の居場所に寄せる時（bars）: 窓の頭の前の残したノーツから手ごとの小節の居場所も引き継ぐ（全部で計算した時に
+    # 残したノーツの決めた置き方で数えた居場所と同じ）
+    calls.clear()
+    bars = ([4.0 * i for i in range(17)], [i % 4 != 0 for i in range(17)])
+    window.generate(evs, hits, flow.Style(beam=8, seed=1, w_home=2.0), (24, 40), tm, margin=8, bars=bars)
+    fixed = [{'beat': e.beat, 'x': x, 'y': y, 'c': c, 'd': d} for e in evs[:16] for c, (x, y, d) in e.fix.items()]
+    assert calls[0][1] == flow.init_from(fixed, tm, bars=bars) and calls[0][1][3] == flow.home_seed(fixed, bars, 2.0)
 
 
 # ---- compose を通して（作り物の曲・64 拍） ----

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 from pathlib import Path
 
 import pytest
@@ -30,7 +31,7 @@ def test_pick_palette():
     """テーマは性格ごとに k 個まで。まとまりの前半と後半は別のテーマ（型は型のデータベースの新しい曲の既定から・無い PC は飛ばす）"""
     from automap import library_use
     try:
-        lib = library_use.export(library_use.concrete(library_use.DEFAULT))
+        lib = library_use.export(library_use.DEFAULT)
     except library_use.Unavailable as e:
         pytest.skip(str(e))
     bl = form.build(_mu(), [], 64)

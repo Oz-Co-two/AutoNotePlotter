@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の中身（どこが同じ音楽のくり返しか・小節の頭）を分けた音から測る。規則と計算だけ（学習済みのモデルは使わない）。
 
 曲に合わせた展開（テーマを「同じ音楽には同じ振り・少し変わった所は少し変えた振り」で結びつける）の下ごしらえ。
@@ -12,6 +13,7 @@
 - 調のずれ（曲の頭の調から半音いくつ上か。前にあった小節を半音ずらした形のくり返しをつないで測る）＝転調の所。曲B の最後のサビ（+1）・曲C の 1:40〜（+1）
   （どちらも利用者が耳で確かめた）。曲D の 2:13〜2:29 にも −1 が出る（未確認）。
 """
+import hashlib
 import json
 from pathlib import Path
 
@@ -21,24 +23,40 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from . import audio
 
-MUSIC_VER = 17
+MUSIC_VER = 18   # 18＝行列の掛け算を BLAS を使わない形に（スレッドの数によらず同じ答え）・鍵に歌の音符の指紋（2026-11-28）
 CN, CH = 4096, 1024   # クロマの STFT（22050Hz で 5.4Hz ごと＝低い音の半音も分かれる・46ms ごと）
+VOCAL_S = 0.3   # 曲の中身が使う歌の音符の強さの下限（beat_features の mel・bar_intensity の sing・vocal_sig＝鍵の指紋も同じ所）
+
+
+def _gram(X, Y):
+    """X @ Y.T（行どうしの内積）を BLAS を使わずに: 列の順に 1 つずつ足す（要素ごとの掛け算と足し算だけ＝足す順が決まっている）。
+    BLAS（numpy の OpenBLAS）の掛け算はスレッドの数で答えの最後の桁が変わり（1〜24 本で全部違った）、PC のコアの数や
+    OPENBLAS_NUM_THREADS で曲の中身の記号が変わり得た。threadpoolctl で 1 本にする形はプロセスの全部に効き、同じプロセスで同時に
+    動くほかのスレッドの掛け算の答えまで変えたので使わない（2026-11-28）。**music・hooks に行列の掛け算（@）を足す時はこれを通す**"""
+    X, Y = np.asarray(X), np.asarray(Y)
+    out = np.zeros((len(X), len(Y)), np.result_type(X, Y))
+    for c in range(X.shape[1]):
+        out += np.multiply.outer(X[:, c], Y[:, c])
+    return out
 
 
 def _chroma_frames(y, lo=50, hi=2000):
-    """（コマ, 12）。コマ i の中心＝i×CH の標本"""
+    """（コマ, 12）。コマ i の中心＝i×CH の標本。音名ごとの周波数の升の強さを升の順に足す（BLAS の掛け算を使わない＝_gram と同じ訳）"""
     pad = np.concatenate([np.zeros(CN // 2, np.float32), y, np.zeros(CN // 2, np.float32)])
     fr = sliding_window_view(pad, CN)[::CH]
     win = np.hanning(CN).astype(np.float32)
     f = np.fft.rfftfreq(CN, 1 / audio.SR)
     sel = (f >= lo) & (f < hi)
     pc = (np.round(69 + 12 * np.log2(f[sel] / 440.0)).astype(int)) % 12
-    M = np.zeros((sel.sum(), 12), np.float32)
-    M[np.arange(sel.sum()), pc] = 1
+    cols = [np.flatnonzero(pc == c) for c in range(12)]
     out = []
     for i in range(0, len(fr), 2048):
-        mag = np.abs(np.fft.rfft(fr[i:i + 2048] * win, axis=1))[:, sel]
-        out.append((mag ** 2) @ M)
+        p = np.ascontiguousarray((np.abs(np.fft.rfft(fr[i:i + 2048] * win, axis=1))[:, sel] ** 2).T)   # （升, コマ）
+        ch = np.zeros((12, p.shape[1]), np.float32)
+        for c, ix in enumerate(cols):
+            for j in ix:
+                ch[c] += p[j]
+        out.append(ch.T)
     return np.log(np.concatenate(out) + 1e-6)
 
 
@@ -69,7 +87,7 @@ def beat_features(stem_dir, onsets, bpm, lead_ms, n_beats):
     acc = _per_beat(_chroma_frames(y), audio.SR / CH, n_beats, t_of)
     mel = np.zeros((n_beats, 12), np.float32)
     for v in onsets['vocal']:
-        if v['s'] < 0.3:
+        if v['s'] < VOCAL_S:
             continue
         a, e = v['raw'], v['raw'] + v['length']
         for b in range(max(0, int(a)), min(n_beats, int(np.ceil(e)))):
@@ -120,12 +138,11 @@ def bar_starts(F, short=3.0):
 def bar_ssm(Fk, starts, floor, center=False):
     """小節どうしの似ている度合い（頭から4拍を順にそろえた拍ごとの cos の平均）と、その小節に音があるか"""
     X = _norm_rows(Fk, floor, center)
-    S = X @ X.T
     idx = np.asarray(starts)
     nb = len(idx)
     B = np.zeros((nb, nb), np.float32)
     for k in range(4):
-        B += S[np.ix_(idx + k, idx + k)]
+        B += _gram(X[idx + k], X[idx + k])
     has = np.array([(np.abs(X[i:i + 4]).sum(axis=1) > 0).sum() >= 2 for i in idx])
     return B / 4, has
 
@@ -163,8 +180,8 @@ def _shift_ssm(Fk, idx, floor, center):
     X0 = _norm_rows(Fk, floor, center)
     out = []
     for k in range(12):
-        S = _norm_rows(np.roll(Fk, -k, axis=1), floor, center) @ X0.T
-        out.append(sum(S[np.ix_(idx + j, idx + j)] for j in range(4)) / 4)
+        R = _norm_rows(np.roll(Fk, -k, axis=1), floor, center)
+        out.append(sum(_gram(R[idx + j], X0[idx + j]) for j in range(4)) / 4)
     return np.array(out)
 
 
@@ -280,7 +297,7 @@ def bar_intensity(stem_dir, onsets, bpm, lead_ms, starts):
     sing = np.zeros(n)
     on_b = np.zeros(int(max(starts) + 8))
     for v in onsets['vocal']:
-        if v['s'] >= 0.3:
+        if v['s'] >= VOCAL_S:
             on_b[max(0, int(v['raw'])):max(0, int(v['raw'] + v['length'])) + 1] = 1
     for i, b in enumerate(starts):
         sing[i] = on_b[b:b + 4].mean()
@@ -370,14 +387,26 @@ def breaks(stem_dir, bpm, lead_ms, n_beats, win=8):
     return out
 
 
+def vocal_sig(onsets):
+    """曲の中身が使う歌の音符（強さ VOCAL_S 以上の raw・length・midi・s）の指紋（music.json の鍵の vocal）。前の鍵は歌を見ず、打点の
+    候補の版（rhythm.CACHE_VER）を上げて歌の拾い方を変えても古い歌から作った music.json を使い続けた（控えを消すと答えが変わって
+    「揺れた」ように見えた・2026-11-28）"""
+    rows = [[v['raw'], v['length'], v['midi'], v['s']] for v in onsets.get('vocal', []) if v['s'] >= VOCAL_S]
+    return hashlib.sha1(json.dumps(rows).encode('ascii')).hexdigest()[:16]
+
+
 def analyze(stem_dir, onsets, bpm, lead_ms, n_beats, force=False):
-    """→ {bars: [小節の頭の拍], ssm: {acc, mel, drum}, lab: {acc, mel, drum}, shift: [調のずれ], inten: bar_intensity, breaks}。分けた音のフォルダの music.json に保存して使い回す"""
+    """→ {bars: [小節の頭の拍], ssm: {acc, mel, drum}, lab: {acc, mel, drum}, shift: [調のずれ], inten: bar_intensity, breaks}。分けた音のフォルダの
+    music.json に保存して使い回す（鍵に歌の音符の指紋＝vocal_sig・書くのは一時ファイルから置き換え＝audio.write_json）"""
     stem_dir = Path(stem_dir)
     cp = stem_dir / 'music.json'
-    key = {'ver': MUSIC_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'n': n_beats}
+    key = {'ver': MUSIC_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'n': n_beats, 'vocal': vocal_sig(onsets)}
     if cp.exists() and not force:
-        d = json.loads(cp.read_text(encoding='utf-8'))
-        if d.get('key') == key:
+        try:
+            d = json.loads(cp.read_text(encoding='utf-8'))
+        except (OSError, ValueError):   # 読めない控えは作り直す
+            d = None
+        if isinstance(d, dict) and d.get('key') == key:
             return d
     # 途切れ（breaks）はほかに関係しないので同時に測る（numpy・soundfile は GIL を外して動く・答えは同じ・2026-11-11）
     from concurrent.futures import ThreadPoolExecutor
@@ -385,7 +414,7 @@ def analyze(stem_dir, onsets, bpm, lead_ms, n_beats, force=False):
         f_breaks = ex.submit(breaks, stem_dir, bpm, lead_ms, n_beats)
         out = _analyze(stem_dir, onsets, bpm, lead_ms, n_beats, key)
         out['breaks'] = f_breaks.result()
-    cp.write_text(json.dumps(out), encoding='utf-8')
+    audio.write_json(cp, out)
     return out
 
 

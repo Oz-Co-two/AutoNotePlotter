@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """作った譜面の★（BeatLeader の★の近似＝nlm-rating）を測る（docs/ライブラリ仕様.md 4 節）。
 
 .nlmf の難易度（既定 ExpertPlus）を、NLM が書き出すのと同じ中身の Info.dat（v2）と難易度の .dat（v3）にして nlm-rating に渡す
@@ -26,6 +27,7 @@ import time
 from pathlib import Path
 
 from . import config, nlmf
+from automap.i18n import T
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = config.path()
@@ -33,6 +35,11 @@ BUNDLED = config.app_root() / 'parts' / 'nlm-rating' / 'nlm-rating.exe'   # 配�
 DIFF_RANK = {'Easy': 1, 'Normal': 3, 'Hard': 5, 'Expert': 7, 'ExpertPlus': 9}
 DIFF_NJS = {'Easy': 10, 'Normal': 10, 'Hard': 10, 'Expert': 12, 'ExpertPlus': 16}   # NLM の _DIFF_NJS（njsCfg が無い時）
 NO_EXE = '★を測る部品（nlm-rating）が見つからない（配布物の parts/nlm-rating・「準備と設定」で場所を選ぶ・設定の nlm_rating_exe か 環境変数 NLM_RATING_EXE）'
+
+
+def no_exe():
+    """NO_EXE の画面の字（今の言語・呼ぶ時に訳す＝docs/開発メモ/多言語.md。NO_EXE は日本語のまま残す＝コマンドの出力・ほかの受け持ちが読む）"""
+    return T('srv.rt.noExe', '★を測る部品（nlm-rating）が見つからない（配布物の parts/nlm-rating・「準備と設定」で場所を選ぶ・設定の nlm_rating_exe か 環境変数 NLM_RATING_EXE）')
 
 
 def rating_exe():
@@ -147,7 +154,7 @@ def diff_name(proj, dkey):
     for d in DIFF_RANK:
         if d.lower() == base.lower():
             return d
-    raise KeyError(f'Standard の難易度ではない: {name}')
+    raise KeyError(T('srv.rt.notStd', 'Standard の難易度ではない: {name}', name=name))
 
 
 def njs_of(proj, dkey, dn):
@@ -202,9 +209,9 @@ def run(exe, req, timeout=300):
         r = subprocess.run([exe], input=json.dumps(req, ensure_ascii=False).encode('utf-8'), capture_output=True, timeout=timeout,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except subprocess.TimeoutExpired:
-        return {'ok': False, 'error': f'nlm-rating が {timeout} 秒で終わらなかった'}
+        return {'ok': False, 'error': T('srv.rt.timeout', 'nlm-rating が {n} 秒で終わらなかった', n=timeout)}
     except OSError as e:
-        return {'ok': False, 'error': f'nlm-rating を起動できなかった: {e}'}
+        return {'ok': False, 'error': T('srv.rt.noStart', 'nlm-rating を起動できなかった: {err}', err=e)}
     try:
         return json.loads(r.stdout.decode('utf-8'))
     except ValueError:
@@ -215,11 +222,11 @@ def summarize(ans, meta):
     """nlm-rating の答え → 画面・報告に出す形（★・Pass・Tech・Acc・予測精度。測れなかった難易度は skipped）"""
     out = dict(meta, ok=bool(ans.get('ok')), version=ans.get('version'), elapsed_ms=ans.get('elapsedMs'))
     if not ans.get('ok'):
-        out['error'] = ans.get('error') or '測れなかった'
+        out['error'] = ans.get('error') or T('srv.rt.failed', '測れなかった')
         return out
     res = next((x for x in ans.get('results') or [] if x.get('difficulty') == meta['diff']), None)
     if res is None:
-        out.update(ok=False, error='答えにその難易度が無い')
+        out.update(ok=False, error=T('srv.rt.noDiff', '答えにその難易度が無い'))
         return out
     out['skipped'] = res.get('skipped')
     rt = res.get('ratings') or {}
@@ -237,7 +244,7 @@ def measure_proj(proj, diff='ExpertPlus', exe=None, modifiers=None):
     exe = exe or rating_exe()
     req, meta = request(proj, diff, modifiers)
     if not exe:
-        return dict(meta, ok=False, unavailable=True, error=NO_EXE)
+        return dict(meta, ok=False, unavailable=True, error=no_exe())
     t0 = time.time()
     out = summarize(run(exe, req), meta)
     out['took'] = round(time.time() - t0, 2)

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲のデータ（/api/song＝server.song_data の答え）のディスクの控え（2026-11-09 利用者「曲を開くのが遅い」）。
 
 曲を開くのは 1 曲 2.5〜5 秒（分けた音の FLAC 4 つの読み込み・music.beat_features・hooks.detect）で、アプリで一番重かった。答えを

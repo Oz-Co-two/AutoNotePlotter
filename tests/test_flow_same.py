@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """流れの計算（flow.generate）を速くする直しで、答えが1ビットも変わらないことの確かめ（2026-11-02）。
 
 作り物の打点の並び（乱数の種で決まる・片手と両手・テーマの型・山の音・強い打点・歌の高さ・振りの速さの上限・長い休み・
@@ -111,6 +112,26 @@ RICH = [
     dict(name='rank_kept', seed=23, n=260, beam=48, parts=('plain', 'echo', 'want', 'loop', 'mods'), kept=True, init=True),
     dict(name='rank_flat', seed=24, n=220, beam=24, parts=('plain', 'echo', 'loop', 'want', 'flex', 'beat4'), flat=True),
     dict(name='rank_narrow', seed=25, n=220, beam=8, parts=('plain', 'echo', 'loop', 'flex', 'mods'), anchor=0.2),
+    # 切りやすさの決まり（2026-11-26・横の振りの減点・両手同時の 45°・135° のずれの減点と、区間の指示 side・pair）
+    dict(name='rank_place', seed=26, n=260, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'mods', 'place'), place=True, anchor=0.2),
+    # 前の小節の居場所（2026-11-26・Style.w_home・Event.bar・home・home_w）: 小節は 4 拍・まとまりは 4 小節（まとまりの頭は寄せない）・
+    # 寄せない打点（home_w 0）も少し・前の振りと小節の居場所を引き継ぐ（init_from の bars）
+    dict(name='rank_home', seed=27, n=300, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'beat4', 'mods'), home=2.0, anchor=0.2),
+    dict(name='rank_home_kept', seed=28, n=260, beam=48, parts=('plain', 'echo', 'want', 'loop'), home=2.0, kept=True, init=True),
+    # 型を使い切る（2026-11-26・Style.cont_bars・Event.bar_theme・cont_off）: テーマの番号ごとに小節（番号の順）とまとまり（3 つずつ）・
+    # 続けない打点も少し・前の小節の居場所と一緒
+    dict(name='rank_cont', seed=29, n=300, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'beat4', 'mods'), home=2.0, cont=2.0,
+         anchor=0.2),
+    dict(name='rank_cont_kept', seed=30, n=260, beam=48, parts=('plain', 'echo', 'want', 'loop'), cont=2.0, kept=True, init=True),
+    # 振りにくい置き方を避ける既定（2026-11-26・__main__.EASE_TOP_DOWN・EASE_TOP_AGAIN の値を写した物＝上の段の振り下ろし +3・上が続く ×2）
+    dict(name='rank_ease', seed=31, n=300, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'beat4', 'mods'), home=2.0, cont=2.0,
+         ease=True, anchor=0.2),    # 振りにくさの段（2026-11-26・Event.tough・flow.TOUGH）: 区切りごとに段 −2〜+3（0 と無しも）・既定の組の上
+    dict(name='rank_tough', seed=32, n=320, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'beat4', 'mods'), home=2.0, cont=2.0,
+         ease=True, tough=True, anchor=0.2),
+    # 切りやすさの決まりを振りにくさの段にまとめた（2026-11-26・flow.TOUGH の k135・kskew・kside）: 横と斜めのずれの減点がある上に段 −2〜+3・
+    # 区間の指示 side・pair（段より勝つ）
+    dict(name='rank_tough_place', seed=33, n=320, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'mods', 'place'), home=2.0, cont=2.0,
+         ease=True, tough=True, place=True, anchor=0.2),
 ]
 ALL = CASES + RICH
 RANK_TARGETS = dict(flow.LIBRARY_EPLUS, row=(0.43, 0.38, 0.19), dir=(0.59, 0.39, 0.02), col=(0.22, 0.28, 0.28, 0.22),
@@ -125,6 +146,15 @@ def rank_style(p):
     st.targets = dict(RANK_TARGETS)
     if p.get('derive'):   # 展開の下の難易度: 同じ手の振りの間を広げ、休みの後で振りの順を戻す減点を重く（derive.min_gap・W_RESET）
         st.min_gap, st.w_reset = 0.19, 30.0
+    if p.get('place'):   # 切りやすさの決まりの曲全体の既定（__main__.NO_SIDE_W・PAIR_SKEW_W の値を写した物）
+        st.w_no_side, st.w_pair_skew = 10.0, 8.0
+    if p.get('home'):   # 前の小節の居場所の重み（__main__.HOME_W の値を写した物）
+        st.w_home = p['home']
+    if p.get('cont'):   # 型を使い切る（__main__.CONT_BARS の値を写した物）
+        st.cont_bars = p['cont']
+    if p.get('ease'):   # 振りにくい置き方を避ける（__main__.EASE_TOP_DOWN・EASE_TOP_AGAIN の値を写した物）
+        st.row_cost = {flow.F: (0.0, 0.1, 3.2), flow.B: st.row_cost[flow.B]}
+        st.w_top_again = 2.0
     st.beam = p['beam']
     return st
 
@@ -218,6 +248,8 @@ def make_rich(p):
             L, mods = rnd.choice((4.0, 8.0)), None
             if kind == 'mods':
                 mods = {k_: rnd.choice((-1, 1, 2)) for k_ in rnd.sample(('move', 'width', 'height', 'diag', 'turn', 'bigmove'), 3)}
+            elif kind == 'place':   # 切りやすさの決まりの区間の指示（横の振り −1・+1・+2／両手の向き −1・+1）
+                mods = {'side': rnd.choice((-1, 1, 2)), 'pair': rnd.choice((-1, 1))}
             for t, hd in _rhythm(rnd, L, 0.15):
                 add(b0 + t, hd, head=t == 0).mods = mods
             beat = b0 + L
@@ -236,6 +268,28 @@ def make_rich(p):
                     evs[i] = flow.Event(e.beat, e.sec, e.hands, fix=f, fix_w=20.0)
                 elif not lo <= i < hi:
                     e.fix, e.fix_w = f, 0.2
+    if p.get('cont'):   # 小節のテーマ: テーマの番号＝小節・まとまりは 3 つずつ・続けない打点も少し（乱数は別の列）
+        cr = random.Random(p['seed'] + 2000)
+        for e in evs:
+            if e.cyc and e.gid >= 0:
+                e.bar_theme = (e.gid, e.gid // 3)
+                e.cont_off = cr.random() < 0.05
+    if p.get('tough'):   # 振りにくさの段: 8 打点ごとに −2〜+3・0・None（乱数は別の列）
+        tr = random.Random(p['seed'] + 3000)
+        for i in range(0, len(evs), 8):
+            k = tr.choice((-2, -1, 0, 1, 2, 3, None))
+            for e in evs[i:i + 8]:
+                e.tough = k
+    bars = None
+    if p.get('home'):   # 小節（4 拍・拍 0 から）・まとまり（4 小節）の頭でない小節は前の小節に寄せてよい・寄せない打点も少し（乱数は別の列）
+        hr = random.Random(p['seed'] + 1000)
+        n_bar = int(max(e.beat for e in evs) // 4) + 2
+        bars = ([4.0 * i for i in range(n_bar)], [i % 4 != 0 for i in range(n_bar)])
+        for e in evs:
+            e.bar = flow.bar_index(bars[0], e.beat)
+            e.home = bars[1][e.bar]
+            if hr.random() < 0.1:
+                e.home_w = 0.0
     init = None
     if p.get('init'):
         class _T:
@@ -243,7 +297,9 @@ def make_rich(p):
                 return b * spb
         notes = [{'beat': 0.0, 'x': 1, 'y': 0, 'c': 0, 'd': 1}, {'beat': 0.0, 'x': 2, 'y': 0, 'c': 1, 'd': 1},
                  {'beat': 1.0, 'x': 3, 'y': 2, 'c': 1, 'd': 0}, {'beat': 2.0, 'x': 0, 'y': 1, 'c': 0, 'd': 8}]
-        init = flow.init_from(notes, _T())
+        if bars:
+            notes += [{'beat': 2.5, 'x': 3, 'y': 0, 'c': 1, 'd': 1}, {'beat': 3.0, 'x': 1, 'y': 1, 'c': 0, 'd': 0}]
+        init = flow.init_from(notes, _T(), bars=bars) if bars else flow.init_from(notes, _T())
     return evs, rank_style(p), init
 
 

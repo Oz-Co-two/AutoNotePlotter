@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """アプリの基準の難易度と派生の難易度（docs/アプリ仕様.md 17 節・app/server.py・app/versions.py）: 見る難易度の譜面・作り直しの --diff・
 履歴から戻す／別の案を選ぶ時に派生を消さない・基準を置き直した後の古い版・前の譜面に寄せる時の前の版"""
 import copy
@@ -65,8 +66,11 @@ def _move(proj, src, dst):
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """写しの場所（tmp_path/out）で server と versions をつなぐ → (server, versions, 結果のファイル)"""
+    import library
     import server
     import versions
+    # 作り方（2026-11-28 から新しい作りが既定）は作った報告の無い作り物の結果のファイル＝前の作りとそろえる（作り方の違いの知らせを出さない）
+    monkeypatch.setattr(library, 'melody_extra', lambda: [])
     monkeypatch.setattr(server, 'OUT', tmp_path / 'out')
     monkeypatch.setattr(server, 'CACHE', tmp_path / 'cache')
     (tmp_path / 'out').mkdir()

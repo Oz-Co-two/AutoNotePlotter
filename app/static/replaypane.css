@@ -1,7 +1,8 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 左下の欄の「付けた指示」と「リプレイ」の切り替え・埋め込みのリプレイ（js/replaypane.js・docs/アプリ仕様.md 26 節） */
 .lpHead{display:flex;align-items:center;gap:.4rem;margin-bottom:.35rem}
 .lpTabs{display:flex;gap:.25rem}
-.lpTabs button{padding:.1rem .65rem;font-weight:700}
+.lpTabs button{padding:.1rem .65rem;font-weight:700;white-space:nowrap}   /* 英語の「Instructions 19」等で札の中が 2 段にならない（2026-12-05） */
 .lpTabs button.on{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
 .lpTabs button.on .sub{color:inherit;opacity:.85}
 #listPane.rp{display:flex;flex-direction:column;overflow:hidden;padding-bottom:.45rem}

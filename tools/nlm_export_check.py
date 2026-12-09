@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """答え合わせ: 同じ .nlmf を NLM で書き出したフォルダと、automap/bs_export の書き出しを比べて違いを出す（GPLv3）。
 NLM の版が上がった時にも使う（違いが出たら NLM の editor-app.js の exportMap の先を読み直して bs_export を写し直す）。
 

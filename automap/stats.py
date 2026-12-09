@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """譜面の「打ち方の数字」（人の譜面と作った譜面の比べ・手元の譜面の統計と同じ数え方）。"""
 import math
 from collections import Counter
@@ -79,20 +80,41 @@ def summarize(notes, tempo):
         else:
             k = 0
     r['run3'] = run / len(events)
-    # NLM の振りの続きの警告と同じ決まり（editor-app.js の swingConflicts）: 同じ手で 0.2 拍以上空いて続く2つのノーツの向きの差が 45° 以下
-    warn = 0
-    for c in (0, 1):
-        hs = [n for n in notes if n['c'] == c and n['d'] != 8]
-        for a, b in zip(hs, hs[1:]):
-            if b['beat'] - a['beat'] >= 0.2 and _dir_diff(a['d'], b['d']) <= 45:
-                warn += 1
-    r['nlm_swing'] = warn
+    r['nlm_swing'] = len(swing_warn_places(notes))
     # 両手の広がり（6.21）: 振りは 1/8 拍でまとめる（上の _swings の秒のまとめ方とは別・ランク譜面の数え方にそろえる）
     sp = note_spread(notes, sec_of)
     for k in ('wide', 'in3', 'hcol', 'sps', 'cells', 'top2', 'aba'):   # cells・top2・aba は使うマスの偏り（6.22）
         if k in sp:
             r[k] = sp[k]
     return r
+
+
+def swing_warn_places(notes):
+    """NLM の振りの続きの警告と同じ決まり（editor-app.js の swingConflicts・summarize の nlm_swing の数）の場所:
+    同じ手で 0.2 拍以上空いて続く2つのノーツの向きの差が 45° 以下（点のノーツは飛ばす）→ [(前のノーツ, 後ろのノーツ)]（後ろの拍の順）。
+    notes は拍の順（summarize と同じ並べ方）"""
+    out = []
+    for c in (0, 1):
+        hs = [n for n in notes if n['c'] == c and n['d'] != 8]
+        for a, b in zip(hs, hs[1:]):
+            if b['beat'] - a['beat'] >= 0.2 and _dir_diff(a['d'], b['d']) <= 45:
+                out.append((a, b))
+    return sorted(out, key=lambda p: (p[1]['beat'], p[1]['c']))
+
+
+def reset_places(notes, sec_of):
+    """振りの交互の崩れ（summarize の reset の分子）の場所: 同じ手の続く2つの振り（_swings でまとめた頭のノーツ）がどちらも上向きの仲間か
+    どちらも下向きの仲間（点は飛ばす）→ [(前の振りの頭, 後ろの振りの頭)]（後ろの拍の順）。notes は拍の順"""
+    out = []
+    for c in (0, 1):
+        sw = _swings([n for n in notes if n['c'] == c], sec_of)
+        for a, b in zip(sw, sw[1:]):
+            da, db = a[1]['d'], b[1]['d']
+            if da == 8 or db == 8:
+                continue
+            if (da in UPISH and db in UPISH) or (da in DOWNISH and db in DOWNISH):
+                out.append((a[1], b[1]))
+    return sorted(out, key=lambda p: (p[1]['beat'], p[1]['c']))
 
 
 # ---- 両手の広がり（docs/方針.md 6.21・tools/library_spread.py と同じ数え方） ----

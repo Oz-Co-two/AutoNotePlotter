@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """音を分ける計算の進み具合（tools/separate.py の Progress・2026-11-11 利用者「何度も 100% になったり残りが何度も 0 秒になるのが
 わかりにくい・全体の進み具合が見えればよい・個別の計算は括弧書きで、全体のうちの何個が終わったか」）の約束。
 

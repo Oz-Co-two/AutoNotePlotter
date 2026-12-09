@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲どうしの似方（docs/方針.md 6.22）: 作った譜面（.nlmf）を2つ以上並べて、曲の組ごとの重なりと曲の中の変化を Markdown で出す。
 
 物差し（数え方は automap/stats.py の hand_seqs・tri_counts・one_counts・overlap・variety・cell_stats）:

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """前の譜面に寄せる（作り直しで指示を変えていない所を前の結果に弱く寄せる）・指示「そのまま残す」（docs/アプリ仕様.md 8 節の 9・11 節）"""
 import json
 
@@ -158,6 +159,29 @@ def test_compose_extra_passes_the_previous_table(app):  # noqa: F811
     assert versions.prev_version(p)[0]['kind'] == 'generate'
 
 
+def test_song_library_is_dropped_on_both_sides(app):  # noqa: F811
+    """曲ごとのライブラリの設定（年・難易度・型の頻度・★の帯）は 2026-11-28 から読む時に外す（library_setting.migrate_work）: 前の版の作業ファイル
+    （前のアプリが書いた形）も今の作業ファイルも＝外れただけでは「曲の全体の設定を変えた」にしない（変えた所だけは前の譜面に寄せたまま、
+    振りにくさの段の型から選ぶ）・未反映の知らせも出ない・compose へ渡す --library は振りにくさの段から。振りにくさを変えたら今まで通り寄せない"""
+    import library as AL
+    from automap import library_setting as LS
+    server, versions, p = app
+    lib = {'sources': ['ranked'], 'years': 'auto', 'auto_v': 2, 'stars': [0, 6.5], 'diffs': ['ExpertPlus'], 'freq': '珍しい', 'rarity': 'やや珍しい'}
+    old = dict(server.load_work(p), library=lib)
+    server._write_work(p, old)
+    versions.snapshot(p, 'generate', work=json.dumps(old, ensure_ascii=False), report='', as_written=True, dedupe=False)
+    w = server.load_work(p)
+    assert 'library' not in w
+    assert versions.compose_extra(p, w)[0] == '--prev-intent'
+    assert versions.pending(p)['state'] == 'none'
+    assert json.loads(AL.compose_extra(p, w)[1]) == json.loads(AL.compose_extra(p, old)[1]) == LS.tough_filters(0)
+    server.save_work(p, w)   # 画面が保存すると library は書かれない（ほかの項目はそのまま）
+    raw = json.loads(server.work_path(p).read_text(encoding='utf-8'))
+    assert 'library' not in raw and raw['ranges'] == old['ranges']
+    ex = versions.compose_extra(p, dict(w, place={'tough': 2}))   # 振りにくさを変えたら今まで通り寄せない
+    assert ex[0] == '--no-anchor' and '振りにくさ' in ex[1]
+
+
 def test_prev_sync_matches_hits_and_fixes_parity():
     """寄せる所の打点を前の譜面にそろえる（前の譜面で抜いた打点を抜き・足した打点を足す）。自由な所の振りの数が前と奇数だけ違えば、
     自由な所の終わりの近くの弱い片手の打点を1つ抜く（前か後ろに寄せる打点が無い所は合わせない）"""
@@ -176,3 +200,38 @@ def test_prev_sync_matches_hits_and_fixes_parity():
     anc2 = {'at': at, 'free': [(20, 26)]}                   # 後ろに寄せる打点が無い（曲の終わり）＝合わせない
     cli._prev_sync([h for h in _stream(24)[0] if h.beat != 22.0], anc2, {}, 2.0)
     assert anc2['fix'] == []
+
+
+def test_prev_parity_keeps_picked_hits():
+    """偶奇合わせは区間の指示で選び直した打点（picked）を抜かず、自由な所のほかの片手の打点を抜く（偽顔の拍 78.5・2026-11-23）"""
+    hits, _ = _stream(24)
+    at = {float(b): {b % 2: (1, 0, 1)} for b in range(1, 25)}
+    hits = [h for h in hits if h.beat != 11.0]              # 自由な所（10〜12・前後 2 拍）で 1 つ減った＝奇数
+    for h in hits:
+        if 10 <= h.beat < 14:
+            h.picked = (10, 14)
+    anc = {'at': at, 'free': [(10, 12)], 'fix': []}
+    assert cli._prev_parity(hits, None, anc, {}, 2.0) == 1
+    assert anc['fix'][0][0] == '抜いた' and 8 <= anc['fix'][0][1] < 10
+    assert [h.beat for h in hits if 10 <= h.beat < 14] == [10.0, 12.0, 13.0]
+
+
+def test_prev_sync_frees_ranges_whose_picked_hits_the_prev_chart_lacks():
+    """区間の指示の打点が前の譜面に無い（前の作りが抜いた）区間は自由に作る所に足す＝抜き直さない。前の譜面にあれば何もしない"""
+    hits, _ = _stream(24)
+    for h in hits:
+        if 16 <= h.beat < 18:
+            h.picked = (16, 18)
+    at = {float(b): {b % 2: (1, 0, 1)} for b in range(1, 25) if b != 17}   # 前の譜面は指示の打点の拍 17 を抜いていた
+    anc = {'at': at, 'free': [], 'what': []}
+    out = cli._prev_sync(hits, anc, {}, 2.0)
+    assert 17.0 in [h.beat for h in out] and anc['free'] == [(16, 18)] and anc['healed'] == [(16, 18)]
+    assert anc['what'] and '16〜18' in anc['what'][0]
+    at[17.0] = {1: (1, 0, 1)}                               # 前の譜面が指示どおり
+    hits, _ = _stream(24)
+    for h in hits:
+        if 16 <= h.beat < 18:
+            h.picked = (16, 18)
+    anc = {'at': at, 'free': [], 'what': []}
+    cli._prev_sync(hits, anc, {}, 2.0)
+    assert anc['free'] == [] and 'healed' not in anc

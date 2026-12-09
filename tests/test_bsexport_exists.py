@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """Beat Saber に書き出す窓の「同じ名前のフォルダがあります」（app/bsexport.exists・GET /api/bsexport/exists・2026-11-17）:
 書き出す先（<曲のフォルダ>\\<フォルダ名>）にもうフォルダがあれば知らせ、読めればその Info.dat の曲名も返す。
 守り: フォルダ名は書き出しと同じ決まり（sanitize_folder）で 1 つの名前だけ・曲のフォルダは設定の書き出し先・候補・窓に出した物だけ

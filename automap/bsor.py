@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """BeatLeader のリプレイ（.bsor）を読む（2026-11-12・app/replays.py が BL のリプレイアプリで開く前に、曲の一覧・遊んだ時の譜面を
 探す・譜面が無い時にノーツを組み立てるために使う）。標準ライブラリだけ（サーバーの頭で読んでも軽い）。
 

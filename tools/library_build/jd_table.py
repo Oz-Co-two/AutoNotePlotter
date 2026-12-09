@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """見え始める距離（JD）の狙いの表（automap/njs.py の JD_TARGET）を型のデータベースのランク譜面から測り直す（読むだけ・2026-11-10）。
 
 データベース（diffs）は NJS を持つがオフセット（_noteJumpStartBeatOffset）を持たないので、譜面のフォルダ（maps の place・folder＝手元の

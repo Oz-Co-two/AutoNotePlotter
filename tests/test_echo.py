@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """続けて左右反転（automap/echo.py・docs/方針.md 6.33）"""
 from automap import echo, flow, rhythm
 

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """tools/sep_install.py（音を分ける部品を入れる道具・MIT）の約束。ネットに行かない（取るのは 127.0.0.1 の小さなサーバーから）・数秒"""
 import ast
 import hashlib
@@ -328,13 +329,14 @@ def test_check_required_older_and_ng(tmp_path, monkeypatch):
     assert [(c['name'], c['why'], c['required'], c['fixable']) for c in r['changes']] == [('torch', 'older', True, True)]
     assert any('古すぎる' in m and '2.12.0 以上' in m for m in r['missing'])
     monkeypatch.setitem(si.MIN_VERSIONS, 'torch', '2.11.0')
-    _bump(monkeypatch, 'lib-filelock', '4.2.8')
-    ng = {'parts': {'filelock': ['4.2.7']}, 'why': 'ファイルを壊す不具合'}
+    cur = si.FILES['lib-filelock']['version']                 # 入っている版（今の一覧の版）
+    _bump(monkeypatch, 'lib-filelock', '99.0.1')               # 新しいアプリの版は filelock を上げ、入っている版を NG にした
+    ng = {'parts': {'filelock': [cur]}, 'why': 'ファイルを壊す不具合'}
     r = si.check(tmp_path, ng)
     assert not r['ok'] and r['stage'] == 'required' and r['ng_why'] == 'ファイルを壊す不具合'
     by = {c['name']: (c['why'], c['required'], c['fixable']) for c in r['changes']}
     assert by == {'torch': ('diff', False, True), 'filelock': ('ng', True, True)}
-    assert any('使ってはいけない版' in m and 'filelock 4.2.7' in m and 'ファイルを壊す不具合' in m for m in r['missing'])
+    assert any('使ってはいけない版' in m and f'filelock {cur}' in m and 'ファイルを壊す不具合' in m for m in r['missing'])
     assert si.check(tmp_path)['stage'] == 'recommended'       # NG を知らなければ（控えが無い）おすすめのまま
 
 
@@ -347,7 +349,7 @@ def test_check_ng_in_verified_set_needs_app_update(tmp_path, monkeypatch):
     assert not r['ok'] and r['app_update'] and r['ng_set'] == [{'key': 'torch-cpu', 'name': 'torch', 'version': '2.11.0+cpu'}]
     assert [(c['why'], c['fixable']) for c in r['changes']] == [('ng', False)] and any('アプリを更新' in m for m in r['missing'])
     assert si.set_ng('cpu', ng) == r['ng_set'] and len(si.set_ng(None, ng)) == len(si.VARIANTS) and si.set_ng('cpu', None) == []
-    assert si.set_ng('cpu', {'parts': {'pip': ['26.2.1']}})[0]['key'] == 'pip'   # 入れる道具（pip）が NG でもアプリの更新
+    assert si.set_ng('cpu', {'parts': {'pip': [si.PIP[1]]}})[0]['key'] == 'pip'   # 入れる道具（pip）が NG でもアプリの更新
     # 確かめた版は NG・入っている版は使える（NG でない・最低の版以上）＝入れ替えない（入れ替えると NG を入れる）
     _bump(monkeypatch, 'torch-cpu', '2.12.0+cpu')
     r = si.check(tmp_path, {'parts': {'torch': ['2.12.0']}})
@@ -628,12 +630,13 @@ def test_lower_versions_in_new_verified_set(tmp_path, fake_stages, monkeypatch):
     calls = fake_stages
     si.install(tmp_path, 'cpu')
     assert si.check(tmp_path)['ok']
+    cur = si.FILES['lib-filelock']['version']                 # 入っている版（今の一覧の版）
     new = dict(si.FILES)
     new['lib-filelock'] = dict(si.FILES['lib-filelock'], version='3.32.3', file='filelock-3.32.3-py3-none-any.whl')
     new['torch-cpu'] = dict(si.FILES['torch-cpu'], version='2.10.0+cpu', file='torch-2.10.0+cpu-cp314-cp314-win_amd64.whl')
     monkeypatch.setattr(si, 'FILES', new)
     monkeypatch.setattr(si, 'MIN_VERSIONS', dict(si.MIN_VERSIONS, torch='2.10.0', filelock='3.32.3'))
-    ng = {'parts': {'filelock': ['4.2.7'], 'torch': ['2.11.0']}, 'why': '試し'}
+    ng = {'parts': {'filelock': [cur], 'torch': ['2.11.0']}, 'why': '試し'}
     r = si.check(tmp_path, ng)
     assert not r['ok'] and r['stage'] == 'required' and not r['app_update']
     assert any('filelock' in m and '使ってはいけない版' in m for m in r['missing'])

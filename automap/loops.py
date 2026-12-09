@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """短い往復（2026-11-08 利用者「くり返し感がまだ弱い」・docs/方針.md 6.30 の案 3・6.32）: 曲の一部に「往復の区間」を決め、流れの計算で
 同じ手の 2 つ前の振りと同じ置き方に寄せる（flow.Event.loop・Style.w_loop）＝ A B A B … の往復。手はそれぞれ下・上を交互に振るので、2 つ前は
 必ず同じ向きの振り（無理なく置ける）。

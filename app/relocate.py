@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """作業フォルダの引っ越し（docs/アプリ仕様.md 21 節・2026-11-03 利用者「作業フォルダを後から動かす事ができるような仕組みとメニュー」）。
 
 作業フォルダ（設定の work_dir＝out/・cache/・parts/（音を分ける部品）ほか）の中身を全部、新しいフォルダへ移す。
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 
 from automap import config
+from automap.i18n import T
 
 TEXT_EXT = {'.nlmf', '.json'}
 
@@ -61,30 +63,31 @@ def plan(ctx, new_dir):
     old = config.work_dir(cfg)
     problems, warnings = [], []
     if old is None:
-        problems.append('開発の PC（リポジトリの out・cache を使っている）では作業フォルダを引っ越せません')
+        problems.append(T('srv.move.dev', '開発の PC（リポジトリの out・cache を使っている）では作業フォルダを引っ越せません'))
         return {'old': None, 'new': str(new_dir or ''), 'bytes': 0, 'files': 0, 'free': None, 'same_drive': False,
                 'problems': problems, 'warnings': warnings}
     s = str(new_dir or '').strip().strip('"')
     new = Path(os.path.expanduser(s)) if s else None
     size, count = _du(old) if old.exists() else (0, 0)
     if not new or not new.is_absolute():
-        problems.append('引っ越し先はドライブ名から書いてください（例 D:\\AutoNotePlotter）')
+        problems.append(T('srv.move.abs', '引っ越し先はドライブ名から書いてください（例 D:\\AutoNotePlotter）'))
     elif _inside(new, old) or _inside(old, new):
-        problems.append('引っ越し先を今の作業フォルダの中（または外側）にはできません')
+        problems.append(T('srv.move.nested', '引っ越し先を今の作業フォルダの中（または外側）にはできません'))
     elif new.exists() and any(new.iterdir()):
-        problems.append('引っ越し先のフォルダが空ではありません（空のフォルダか、まだ無い名前を選んでください）')
+        problems.append(T('srv.move.notEmpty', '引っ越し先のフォルダが空ではありません（空のフォルダか、まだ無い名前を選んでください）'))
     elif (config.ROOT / 'runtime').is_dir() and _inside(new, config.ROOT):
-        problems.append('引っ越し先をアプリのフォルダの中にはできません（アプリの更新で消えます）')
+        problems.append(T('srv.move.inApp', '引っ越し先をアプリのフォルダの中にはできません（アプリの更新で消えます）'))
     if not old.exists():
-        problems.append(f'今の作業フォルダが見つかりません: {old}')
+        problems.append(T('srv.move.noOld', '今の作業フォルダが見つかりません: {dir}', dir=old))
     same = bool(new) and new.is_absolute() and _same_drive(old, new)
     free = _free(new) if new and new.is_absolute() else None
     if new and not same and free is not None and free < size + 200e6:
-        problems.append(f'引っ越し先のドライブの空き容量が足りません（要る量 約 {size / 1e9:.1f}GB・空き {free / 1e9:.1f}GB）')
+        problems.append(T('srv.move.space', '引っ越し先のドライブの空き容量が足りません（要る量 約 {need}GB・空き {free}GB）',
+                          need=f'{size / 1e9:.1f}', free=f'{free / 1e9:.1f}'))
     busy = running(ctx)
     if busy:
-        problems.append('作業中の物があります（作り直し・取り込み・インストール・書き出しが終わってから）')
-    warnings.append('NLM でこのアプリの曲を開いている時は、先に NLM を閉じてください（NLM が古い場所に保存してしまうため）')
+        problems.append(T('srv.move.busy', '作業中の物があります（作り直し・取り込み・インストール・書き出しが終わってから）'))
+    warnings.append(T('srv.move.closeNlm', 'NLM でこのアプリの曲を開いている時は、先に NLM を閉じてください（NLM が古い場所に保存してしまうため）'))
     return {'old': str(old), 'new': str(new) if new else '', 'bytes': size, 'files': count, 'free': free, 'same_drive': same,
             'problems': problems, 'warnings': warnings}
 
@@ -135,7 +138,7 @@ def rewrite_paths(root, old, new, cli=None, log=print):
                 rec['sha256'] = cli._sha(p)
                 st.write_text(json.dumps(rec), encoding='utf-8')
             n += 1
-    log(f'ファイルの中の場所を書き換えた: {n} 個')
+    log(T('srv.move.rewrote', 'ファイルの中の場所を書き換えた: {n} 個', n=n))
     return n
 
 
@@ -146,17 +149,17 @@ def _copy_tree(src, dst, job, total):
         (dst / rel).mkdir(parents=True, exist_ok=True)
         for f in files:
             if job.get('cancel'):
-                raise RuntimeError('止めました（引っ越し先のコピーは途中まで・元の作業フォルダはそのまま）')
+                raise RuntimeError(T('srv.move.stopped', '止めました（引っ越し先のコピーは途中まで・元の作業フォルダはそのまま）'))
             s, d = Path(root) / f, dst / rel / f
             shutil.copy2(s, d)
             done += d.stat().st_size
-            job['progress'] = {'stage': 'copy', 'label': 'コピーしています', 'done': done, 'total': total}
+            job['progress'] = {'stage': 'copy', 'label': T('srv.move.copying', 'コピーしています'), 'done': done, 'total': total}
 
 
 def start(ctx, b):
     pl = plan(ctx, b.get('new_dir'))
     if pl['problems']:
-        raise ValueError('・'.join(pl['problems']))
+        raise ValueError(T('ui.sep', '・').join(pl['problems']))
     old, new = Path(pl['old']), Path(pl['new'])
 
     def move(job):
@@ -168,35 +171,38 @@ def start(ctx, b):
                 for c in children:
                     os.rename(c, new / c.name)
                     moved.append(c)
-                    job['progress'] = {'stage': 'move', 'label': '移しています', 'done': len(moved), 'total': len(children)}
+                    job['progress'] = {'stage': 'move', 'label': T('srv.move.moving', '移しています'), 'done': len(moved), 'total': len(children)}
             except OSError as e:
                 for c in reversed(moved):   # 戻す
                     try:
                         os.rename(new / c.name, c)
                     except OSError:
                         pass
-                raise RuntimeError(f'移せませんでした（{e}）。開いているファイルがあれば閉じてから（NLM・エクスプローラー等）。元の場所に戻しました')
+                raise RuntimeError(T('srv.move.failed', '移せませんでした（{err}）。開いているファイルがあれば閉じてから（NLM・エクスプローラー等）。元の場所に戻しました', err=e))
         else:
             _copy_tree(old, new, job, pl['bytes'])
             size, count = _du(new)
             if count != pl['files'] or size != pl['bytes']:
-                raise RuntimeError(f'コピーした数・大きさが合いません（{count}/{pl["files"]} 個）。元の作業フォルダはそのままです')
-        job['log'] += f'{"移した" if pl["same_drive"] else "コピーした"}: {pl["files"]} 個・{pl["bytes"] / 1e9:.2f}GB\n'
+                raise RuntimeError(T('srv.move.mismatch', 'コピーした数・大きさが合いません（{got}/{want} 個）。元の作業フォルダはそのままです',
+                                     got=count, want=pl['files']))
+        job['log'] += (T('srv.move.moved', '移した: {n} 個・{gb}GB', n=pl['files'], gb=f'{pl["bytes"] / 1e9:.2f}') if pl['same_drive']
+                       else T('srv.move.copied', 'コピーした: {n} 個・{gb}GB', n=pl['files'], gb=f'{pl["bytes"] / 1e9:.2f}')) + '\n'
 
     def fix(job):
         rewrite_paths(new, old, new, cli=getattr(ctx, 'cli', None), log=lambda s: job.__setitem__('log', job['log'] + s + '\n'))
-        cfg = config.load(ctx.CONFIG)
-        ch = {'work_dir': str(new)}
-        for k in ('sep_dir',):
-            v = cfg.get(k)
-            if v and _inside(v, old):
-                ch[k] = str(new / Path(v).resolve().relative_to(old.resolve()))
-        pend = cfg.get('sep_pending')
-        if pend and pend.get('dir') and _inside(pend['dir'], old):
-            ch['sep_pending'] = dict(pend, dir=str(new / Path(pend['dir']).resolve().relative_to(old.resolve())))
-        cfg = config.update(ch, ctx.CONFIG)
+        def changes(cfg):   # config.update が読んだ設定から（load が一瞬空を返すと、作業フォルダの中の部品の場所を直し損ねる）
+            ch = {'work_dir': str(new)}
+            for k in ('sep_dir',):
+                v = cfg.get(k)
+                if v and _inside(v, old):
+                    ch[k] = str(new / Path(v).resolve().relative_to(old.resolve()))
+            pend = cfg.get('sep_pending')
+            if pend and pend.get('dir') and _inside(pend['dir'], old):
+                ch['sep_pending'] = dict(pend, dir=str(new / Path(pend['dir']).resolve().relative_to(old.resolve())))
+            return ch
+        cfg = config.update(changes, ctx.CONFIG)
         ctx.OUT, ctx.CACHE = config.out_dir(cfg), config.cache_dir(cfg)
-        job['log'] += f'設定を新しい作業フォルダにした: {new}\n'
+        job['log'] += T('srv.move.config', '設定を新しい作業フォルダにした: {dir}', dir=new) + '\n'
 
     def clean(job):
         if pl['same_drive']:
@@ -205,13 +211,14 @@ def start(ctx, b):
             except OSError:
                 pass
             return
-        job['progress'] = {'stage': 'clean', 'label': '元の作業フォルダを消しています', 'done': 0, 'total': 0}
+        job['progress'] = {'stage': 'clean', 'label': T('srv.move.cleaning', '元の作業フォルダを消しています'), 'done': 0, 'total': 0}
         shutil.rmtree(old, ignore_errors=True)
         if old.exists():
-            job['log'] += f'元の作業フォルダを消しきれませんでした（開いているファイルがある等）。あとで手で消してください: {old}\n'
+            job['log'] += T('srv.move.leftover', '元の作業フォルダを消しきれませんでした（開いているファイルがある等）。あとで手で消してください: {dir}', dir=old) + '\n'
         else:
-            job['log'] += '元の作業フォルダを消した\n'
+            job['log'] += T('srv.move.cleaned', '元の作業フォルダを消した') + '\n'
 
-    job = ctx.start_job(None, [('移す', move), ('ファイルの中の場所と設定を書き換える', fix), ('片付ける', clean)], kind='move',
+    job = ctx.start_job(None, [(T('srv.move.step.move', '移す'), move), (T('srv.move.step.fix', 'ファイルの中の場所と設定を書き換える'), fix),
+                               (T('srv.move.step.clean', '片付ける'), clean)], kind='move',
                         old=str(old), new=str(new), started_at=time.time())
     return {'id': job['id']}

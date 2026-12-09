@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """型のライブラリの生データを取ってくる（docs/ライブラリ仕様.md 2 節）。取った物は捨てない・同じ物は二度取らない・止めても続きから。
 
 使い方（置き場は --root か app/config.local.json の library_root・手元の譜面は --local か custom_levels）:

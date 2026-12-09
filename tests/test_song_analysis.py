@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """NLM から写した曲の解析（automap/song_analysis/・包みは automap/analyze_song.py）"""
 import hashlib
 import json

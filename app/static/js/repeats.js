@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 同じ音楽の区間（自動の同じ振り・automap/repeat.py・app/repeats.py）の組と各回の範囲を、帯「作った譜面」に重ねて出す。main.js が init(app) を呼ぶ。
 // 2026-11-11 利用者「繰り返しの箇所が具体的にどこなのか譜面のラインで見たい。その上で難易度展開でその繰り返しをどう展開しているか確認したい」。
 // 読むのは見ている譜面の作り直しの報告（/api/repeats）: 基準＝<結果>.report.md・派生を見ている間（S.view）＝<結果>.<難易度>.report.md・
@@ -15,21 +16,24 @@
 import {S, $, css, fmt, api, on, UI, timeOf, diffText} from './store.js';
 import * as tl from './timeline.js';
 import {viewing} from './versions.js';
+import {t, tf} from './i18n.js';
 
 const R = {list: null, D: null, key: '', seq: 0, state: '', file: '', diff: '', derived: false, err: '', hot: null, seen: null};
 let timer = null, A = null;   // A＝main.js から渡された口（確かめ用に曲を開く）
 // 組ごとの色（決めの金色 #ffd43b・ノーツの赤青・クリップの橙と離した）
 const PAL = ['#4dabf7', '#f783ac', '#38d9a9', '#b197fc', '#94d82d', '#66d9e8', '#e599f7', '#ffa8a8', '#91a7ff'];
-const KIND = {model: '手本', same: '同じ', mirror: '反転'};
-const KIND_LONG = {model: '手本（1 回目・ここの打点と置き方をほかの回へ写す）', same: '同じ（手本と同じ置き方）',
-  mirror: '左右反転（手本の置き方を左右逆に・手を入れ替え）'};
+// 字は読み込んだ時に今の言語で（言語を切り替えると画面を読み込み直す＝js/i18n.js）
+const KIND = {model: t('rp.model', '手本'), same: t('rp.same', '同じ'), mirror: t('rp.mirror', '反転')};
+const KIND_LONG = {model: t('rp.modelLong', '手本（1 回目・ここの打点と置き方をほかの回へ写す）'), same: t('rp.sameLong', '同じ（手本と同じ置き方）'),
+  mirror: t('rp.mirrorLong', '左右反転（手本の置き方を左右逆に・手を入れ替え）')};
 const F = (n, w = '') => (w ? w + ' ' : '') + (n * UI.s).toFixed(1) + 'px ' + css('--font');
 const rgba = (hex, a) => { const n = parseInt(hex.slice(1), 16); return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${a})`; };
 const viewKey = () => { const v = viewing(); return (S.view || '') + '|' + (v ? (v.ver ? 'v' + v.ver : 'c' + v.cand) : ''); };
 const groups = () => (R.D === S.D && R.key === viewKey() && R.list) || [];
 const colOf = i => PAL[i % PAL.length];
-const num = g => g.name.replace(/^自動/, '');
-const beats = o => `拍 ${+o.b0.toFixed(2)}〜${+o.b1.toFixed(2)}`;
+const num = g => g.name.replace(/^自動/, '');   // 組の名前は報告の字（いつも「自動N」＝automap/repeat.py・parse_groups）
+const gname = g => /^自動\d+$/.test(g.name) ? tf('rp.name', '自動{n}', {n: num(g)}) : g.name;   // 画面に出す組の名前（今の言語）
+const beats = o => tf('rp.beats', '拍 {b0}〜{b1}', {b0: +o.b0.toFixed(2), b1: +o.b1.toFixed(2)});
 const span = o => `${fmt(timeOf(o.b0))}〜${fmt(timeOf(o.b1))}`;
 
 async function refresh() {
@@ -56,7 +60,7 @@ function later() { clearTimeout(timer); timer = setTimeout(refresh, 120); }   //
 const geo = (y, h) => { const u = UI.s, bot = y + h - 7 * u, bh = 5 * u, tagH = 10 * u; return {u, bh, tagH, bot, by: bot - bh, ty: bot - tagH, cap: tagH}; };
 function label(g, gr, o, w) {   // 札の字（狭いと短く・入らなければ ''）
   const pad = 6 * UI.s;
-  for (const s of [`${gr.name} ${KIND[o.kind] || o.kind}`, `${num(gr)} ${KIND[o.kind] || o.kind}`, num(gr)]) {
+  for (const s of [`${gname(gr)} ${KIND[o.kind] || o.kind}`, `${num(gr)} ${KIND[o.kind] || o.kind}`, num(gr)]) {
     if (g.measureText(s).width + pad <= w) return s;
   }
   return '';
@@ -100,18 +104,21 @@ function at(p) {   // 重ねた所（下の端の札と帯の高さ）の回 →
   }
   return null;
 }
+// 重ねた時の見出しの 1 行目（組ごと・確かめの probe も同じ物で見分ける）
+const headOf = gr => tf('rp.head', '同じ音楽の区間（自動の同じ振り）　{name}・{bars} 小節・{n} 回', {name: gname(gr), bars: gr.bars, n: gr.occ.length});
 function text(gr, o) {
   const i = gr.occ.indexOf(o);
-  return [`同じ音楽の区間（自動の同じ振り）　${gr.name}・${gr.bars} 小節・${gr.occ.length} 回`,
-    `この回（${i + 1} 回目）: ${KIND_LONG[o.kind] || o.kind}　${span(o)}（${beats(o)}）`,
-    '同じ組の回:', ...gr.occ.map((q, k) => `${q === o ? '▶' : '　'} ${k + 1}. ${KIND[q.kind] || q.kind}　${span(q)}（${beats(q)}）`),
-    `（${R.derived ? diffText(R.diff) + '（派生）' : diffText(R.diff) + '（基準）'}の作り直しの報告 ${R.file} から）`].join('\n');
+  return [headOf(gr),
+    tf('rp.occ', 'この回（{nth} 回目）: {kind}　{span}（{beats}）', {nth: i + 1, kind: KIND_LONG[o.kind] || o.kind, span: span(o), beats: beats(o)}),
+    t('rp.occList', '同じ組の回:'), ...gr.occ.map((q, k) => tf('rp.occItem', '{mark} {k}. {kind}　{span}（{beats}）',
+      {mark: q === o ? '▶' : '　', k: k + 1, kind: KIND[q.kind] || q.kind, span: span(q), beats: beats(q)})),
+    tf('rp.from', '（{diff}の作り直しの報告 {file} から）', {diff: diffText(R.diff) + (R.derived ? t('ui.derived', '（派生）') : t('ui.base', '（基準）')), file: R.file})].join('\n');
 }
-function hover(t, p) {
+function hover(tm, p) {
   const a = at(p); R.seen = a ? a[0].name : null;
-  return a ? text(a[0], a[2]) + '\n（押すとこの回の範囲を選ぶ・Shift で足す）' : '';
+  return a ? text(a[0], a[2]) + '\n' + t('rp.clickSel', '（押すとこの回の範囲を選ぶ・Shift で足す）') : '';
 }
-function click(t, e, p) {
+function click(tm, e, p) {
   const a = at(p); if (!a) return false;
   tl.selectRange(a[2].b0, a[2].b1, e.shiftKey);
   return true;
@@ -131,11 +138,12 @@ function probe(g, o, press) {   // 本物のマウスの出来事を帯に送る
   const x = GUT + (timeOf(o.b0) - tl.V.t0) / tl.V.span * (cv.clientWidth - GUT - 8) + 4 * UI.s;
   const ev = (type, y) => cv.dispatchEvent(new MouseEvent(type, {clientX: rc.left + x, clientY: rc.top + y, button: 0, bubbles: true}));
   let y0 = null;
-  for (let y = 0; y < cv.clientHeight && y0 == null; y++) { ev('mousemove', y); if (cv.title.startsWith('同じ音楽の区間')) y0 = y; }
+  const isHead = s => groups().some(gr => s.split('\n')[0] === headOf(gr));   // 見出しの 1 行目が同じ音楽の区間の物か（言語によらない）
+  for (let y = 0; y < cv.clientHeight && y0 == null; y++) { ev('mousemove', y); if (isHead(cv.title)) y0 = y; }
   if (y0 == null) return ['NG 重ねても見出しが出ない'];
   const t1 = cv.title, hot1 = R.hot;
   ev('mousemove', y0 - 14 * UI.s); const t2 = cv.title, hot2 = R.hot;   // 上のノーツの所（決めの枠・帯の見出しの所）
-  const ok1 = t1.includes(`${g.name}・${g.bars} 小節`) && hot1 === g.name, ok2 = !t2.startsWith('同じ音楽の区間') && hot2 === null;
+  const ok1 = t1.split('\n')[0] === headOf(g) && hot1 === g.name, ok2 = !isHead(t2) && hot2 === null;
   const out = [`${ok1 ? 'OK' : 'NG'} 重ねた（帯の上から ${Math.round(y0)}px）: 光らせた組 ${hot1}・見出しの 1 行目「${t1.split('\n')[0]}」`,
     `${ok2 ? 'OK' : 'NG'} 上のノーツの所へ動かした: 光らせた組 ${hot2}・見出し「${t2.split('\n')[0]}」`];
   if (press) {

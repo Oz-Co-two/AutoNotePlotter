@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """作った譜面の★（automap/rating.py・app/rating.py）: .nlmf → nlm-rating に渡す Info.dat・.dat の形（NLM の書き出しと同じ決まり）・
 .dat から作った形との往復・答えのまとめ方・受け口の覚え方（同じ中身は測り直さない・同時に頼まれても 1 回）・場所の確かめ。
 本物の nlm-rating で測るのは、nlm-rating がある PC だけ（無ければ飛ばす）。譜面はここで作る合成の物だけを使う。"""
@@ -114,6 +115,20 @@ def test_summarize():
     assert R.text(r).startswith('★ 5.12')
 
 
+def test_parts_names_match_the_screen():
+    """★の内訳（2026-11-26）: 画面の rating.js の PARTS（上の列・展開の窓の表）・展開の進み具合（app/expand.PARTS）・summarize の項目がそろう"""
+    import re
+    js = (ROOT / 'app' / 'static' / 'js' / 'rating.js').read_text(encoding='utf-8')
+    block = re.search(r'export const PARTS = \[(.*?)\];', js, re.S).group(1)
+    keys = tuple(re.findall(r"\[\s*'(\w+)',\s*'(\w+)'", block))
+    assert keys == (('pass', 'Pass'), ('tech', 'Tech'), ('acc', 'Acc'))
+    src = (ROOT / 'app' / 'expand.py').read_text(encoding='utf-8')   # expand.py は読み込まずに字で（server を読む部品のため）
+    assert re.search(r"^PARTS = \('pass', 'tech', 'acc'\)", src, re.M)
+    r = R.summarize({'ok': True, 'results': [{'difficulty': 'ExpertPlus', 'ratings': {'none': {'stars': 5, 'pass': 3, 'tech': 2, 'acc': 7}}}]},
+                    {'diff': 'ExpertPlus'})
+    assert all(r[k] is not None for k, _ in keys)
+
+
 def test_no_exe(monkeypatch, tmp_path):
     monkeypatch.setenv('NLM_RATING_EXE', str(tmp_path / 'none.exe'))
     assert R.rating_exe() is None
@@ -174,15 +189,14 @@ def test_route_cache(app):
     m, out, p, calls, work = app
     get = m.routes(m.C)[0]['/api/rating']
     r = get({'file': p.name})
-    assert r['state'] == 'done' and r['stars'] == 3.0 and r['file'] == p.name and r['library_stars'] is None and len(calls) == 1
+    assert r['state'] == 'done' and r['stars'] == 3.0 and r['file'] == p.name and 'library_stars' not in r and len(calls) == 1   # ★の帯は 2026-11-26 に除いた
+    assert (r['pass'], r['tech'], r['acc'], r['predicted_acc']) == (1, 1, 1, 0.9)   # ★の内訳（上の列の★の隣・展開の窓の表に出す＝rating.js の PARTS）
     assert len(list((out / '.rating').glob('*.json'))) == 1
     get({'file': p.name})
     os.utime(p, (time.time() + 5, time.time() + 5))   # 更新時刻だけ変わった（中身は同じ）→ 測り直さない
     assert get({'file': p.name})['stars'] == 3.0 and len(calls) == 1
     nlmf.save(_synthetic(40), p)                      # 中身が変わった → 測り直す
     assert get({'file': p.name})['stars'] == 4.0 and len(calls) == 2
-    work['library'] = {'sources': ['ranked'], 'stars': [0, 8]}
-    assert get({'file': p.name})['library_stars'] == [0.0, 8.0] and len(calls) == 2
 
 
 def test_route_remeasure_on_new_exe_version(app, monkeypatch):

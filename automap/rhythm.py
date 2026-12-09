@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """リズム（検討の層の ①）: 分けた音の打点の候補から、どこに打つかを決める。
 
 - 打点の候補（audio.py）を拍にして目盛りへ寄せる。ドラムのずれ（立ち上がりの山と目盛りの差の中央値）を測って差し引く
@@ -19,7 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio
+from . import audio, namewords
 
 CACHE_VER = 6   # 5＝谷の浅い続きの歌の音符は半拍まで・楽器の鳴っていない物は前の音符にまとめる（2026-11-08）・6＝歌の打点に weak（谷の浅い続き）を残す（2026-11-15・vocal_pull が寄せ直す時に使う）
 
@@ -250,20 +251,60 @@ def _bias(beats, grid):
     return float(np.median(d)) if d else 0.0
 
 
+STEM_FILES = ('vocals', 'drums', 'bass', 'other')   # 打点の候補を拾う分けた音（onsets.json の鍵の src）
+SRC_TOL_NS = 2_000_000_000   # 分けた音の更新時刻のずれの許し（FAT・exFAT への写しは時刻が 2 秒・10ms に丸まる＝要らない計算し直しをしない）
+
+
+def stems_src(stem_dir):
+    """分けた音のファイルの {名前: [更新時刻 ns, 大きさ]}（onsets.json の鍵の src・無いファイルは入れない）"""
+    out = {}
+    for k in STEM_FILES:
+        try:
+            st = (Path(stem_dir) / f'{k}.flac').stat()
+        except OSError:
+            continue
+        out[k] = [st.st_mtime_ns, st.st_size]
+    return out
+
+
+def cache_ok(stem_dir, d, bpm, lead_ms, cp=None):
+    """onsets.json の中身 d が今の分けた音・BPM・無音追加の物か。鍵の src（分けた音の更新時刻と大きさ・2026-11-28）があれば、同じ
+    ファイルで大きさが同じ・時刻が SRC_TOL_NS 以内（作業フォルダの引っ越し・写しは時刻を保つ＝作り直さない・分け直したら作り直す）。
+    src の無い前の形の控えは「分からない＝使う」。ただし控え（cp）より後に分けた音を書き直していれば使わない（その後の分け直しに気づく）"""
+    key = d.get('key') if isinstance(d, dict) else None
+    if not isinstance(key, dict) or {k: key.get(k) for k in ('ver', 'bpm', 'lead_ms')} != {'ver': CACHE_VER, 'bpm': bpm, 'lead_ms': lead_ms}:
+        return False
+    now, src = stems_src(stem_dir), key.get('src')
+    if src is None:
+        if cp is None:
+            return True
+        try:
+            mt = Path(cp).stat().st_mtime_ns
+        except OSError:
+            return False
+        return all(mt >= m - SRC_TOL_NS for m, _ in now.values())
+    return (isinstance(src, dict) and set(src) == set(now)
+            and all(src[k][1] == now[k][1] and abs(src[k][0] - now[k][0]) <= SRC_TOL_NS for k in now))
+
+
 def analyze(stem_dir, bpm, lead_ms, force=False):
-    """分けた音のフォルダ（tools/separate.py の出力）→ {kind: [Onset]}。結果は stem_dir/onsets.json に保存して使い回す。"""
+    """分けた音のフォルダ（tools/separate.py の出力）→ {kind: [Onset]}。結果は stem_dir/onsets.json に保存して使い回す（鍵は cache_ok・
+    書くのは一時ファイルから置き換え＝audio.write_json）"""
     stem_dir = Path(stem_dir)
     cp = stem_dir / 'onsets.json'
-    key = {'ver': CACHE_VER, 'bpm': bpm, 'lead_ms': lead_ms}
+    key = {'ver': CACHE_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'src': stems_src(stem_dir)}   # 読む前に測る（読む間に分け直されたら次に作り直す）
     if cp.exists() and not force:
-        d = json.loads(cp.read_text(encoding='utf-8'))
-        if d.get('key') == key:
+        try:
+            d = json.loads(cp.read_text(encoding='utf-8'))
+        except (OSError, ValueError):   # 読めない控えは作り直す
+            d = None
+        if d is not None and cache_ok(stem_dir, d, bpm, lead_ms, cp):
             out = {k: [Onset(**o) for o in v] for k, v in d['onsets'].items()}
             if 'bass' not in out:   # ベースは後から足した（ほかを測り直さずに足す）
                 bias = d['info']['drum_bias_ms'] / 1000 * bpm / 60
                 out['bass'], d['info']['bass_bias_ms'] = _bass(stem_dir, lambda t: audio.sec_to_beat(t, bpm, lead_ms), bias, bpm)
                 d['onsets']['bass'] = [o.__dict__ for o in out['bass']]
-                cp.write_text(json.dumps(d, ensure_ascii=False), encoding='utf-8')
+                audio.write_json(cp, d, ensure_ascii=False)
             return out, d['info']
     to_b = lambda t: audio.sec_to_beat(t, bpm, lead_ms)
     # 分けた音ごとの重い所（読む・スペクトル・歌の高さ）は互いに関係しないので同時に（numpy・soundfile は GIL を外して動く・
@@ -301,8 +342,7 @@ def analyze(stem_dir, bpm, lead_ms, force=False):
     out['vocal'] = merge_phantoms(vocal, weak, [o for k in ('kick', 'snare', 'hihat', 'other') for o in out[k]])
     out['bass'], bass_ms = _bass(stem_dir, to_b, bias, bpm, lst=bass_lst)
     info = {'drum_bias_ms': round(bias * 60 / bpm * 1000, 1), 'vocal_bias_ms': round(vb * 60 / bpm * 1000, 1), 'bass_bias_ms': bass_ms}
-    cp.write_text(json.dumps({'key': key, 'info': info, 'onsets': {k: [o.__dict__ for o in v] for k, v in out.items()}},
-                             ensure_ascii=False), encoding='utf-8')
+    audio.write_json(cp, {'key': key, 'info': info, 'onsets': {k: [o.__dict__ for o in v] for k, v in out.items()}}, ensure_ascii=False)
     return out, info
 
 
@@ -318,20 +358,14 @@ class Section:
     tags: list = field(default_factory=list)      # 人の書き込み [(拍, '★'/'静'/'ドラム'/'歌', 次のマーカーの拍)]
 
 
-TAGS = ('★', '静', 'ドラム', '歌', 'ここから')   # マーカーの名前に入れる人の書き込み（区間は切らない）。ここから＝その拍から後ろだけ作り直す
+TAGS = namewords.TAGS   # マーカーの名前に入れる人の書き込み（区間は切らない）。ここから＝その拍から後ろだけ作り直す
 
 
 def parse_marker(name):
     """マーカーの名前 → (区間の名前（書き込みだけなら ''）, [書き込み])。例: '★サビ' → ('サビ', ['★'])・'ドラム' → ('', ['ドラム'])。
-    「※」で始まる名前は人のコメント（区間を切らない・報告に出す）→ ('', ['※…'])"""
-    name, tags = str(name or '').strip(), []
-    if name.startswith('※'):
-        return '', [name]
-    for t in TAGS:
-        if t in name:
-            tags.append(t)
-            name = name.replace(t, '')
-    return name.strip(), tags
+    「※」「//」で始まる名前は人のコメント（区間を切らない・報告に出す）→ ('', ['※…'])。決まりは namewords.parse_marker の 1 か所
+    （英数字の別名 #drums・#fromhere も同じ書き込みに読む）"""
+    return namewords.parse_marker(name)
 
 
 def sections_from_markers(markers, end_beat):
@@ -364,16 +398,14 @@ def _in(o, s):
 
 
 def regen_from(markers):
-    """「ここから」のマーカーの拍（一番前の物・無ければ None）。その拍より前は結果のファイルのまま残し、後ろだけ作り直す"""
-    bs = [float(m['beat']) for m in markers or [] if isinstance(m.get('beat'), (int, float)) and 'ここから' in parse_marker(m.get('name'))[1]]
-    return min(bs) if bs else None
+    """「ここから」のマーカーの拍（一番前の物・無ければ None）。その拍より前は結果のファイルのまま残し、後ろだけ作り直す。
+    決まりは namewords.regen_from の 1 か所（アプリの versions._marker_from も同じ関数）"""
+    return namewords.regen_from(markers)
 
 
 def phrase_tag(sec, p0, p1):
-    """フレーズの中に人の ★・静 があればそれ"""
-    for b, t, _ in sec.tags:
-        if t in ('★', '静') and p0 - 1e-6 <= b < p1 - 1e-6:
-            return t
+    """フレーズの中の人の ★・静 → いつも None（2026-11-28 に効きを除いた＝利用者「あまり重要な指示ではないので、この機会に取り除こう」。
+    マーカーの名前からは今まで通り読み飛ばす＝区間の名前は変わらない・報告の「除いた指示」の行に出す・docs/除いた物.md）"""
     return None
 
 
@@ -392,6 +424,35 @@ class Hit:
     s: float
     midi: float = 0.0
     accent: bool = False  # 山の音（人の ★ のフレーズの頭）
+
+
+def auto_hands(hits, onsets, sections, plan, b0=None):
+    """区間の指示（元にする音・量）で選び直した打点に、choose_hits と同じ決まりで両手を付ける（2026-11-28 利用者「自然に両手が入る方が
+    良い」・前は片手だけで区間の両手が 0）: 盛り上がりの段階 2 以上のフレーズの頭（キック）・段階の小節の頭（区間の頭から 4 拍ごと・キックか
+    シンバル）・区間の頭の強い拍・曲の流れの表の両手を足す所。hits＝その区間の打点（片手）・plan＝form.plan・b0＝区間の始まり（フレーズの頭は
+    区間の中で始まるフレーズだけ）。前後 1/2 拍の空きは呼ぶ側（intent.apply の終わり）が確かめる → 両手にした数"""
+    kick = {round(o.beat * 4) / 4: o.s for o in onsets.get('kick', [])}
+    crash = {round(o.beat * 4) / 4: o.s for o in onsets.get('hihat', []) if o.s > 0.8}
+    seen, n = set(), 0
+    for h in sorted(hits, key=lambda h: h.beat):
+        if not 0 <= h.sec_i < len(sections) or h.sec_i not in plan:
+            continue
+        sec, pl = sections[h.sec_i], plan[h.sec_i]
+        pk = next((k for k, (p0, p1) in enumerate(sec.phrases) if p0 - 1e-6 <= h.beat < p1 - 1e-6), None)
+        first = pk is not None and (h.sec_i, pk) not in seen and (b0 is None or sec.phrases[pk][0] >= b0 - 1e-6)
+        if pk is not None:
+            seen.add((h.sec_i, pk))
+        q = round(h.beat * 4) / 4
+        strong_down = abs(h.beat - round(h.beat)) < 1e-6 and (kick.get(q, 0) > 0.6 or crash.get(q, 0) > 0)
+        near_kick = max(kick.get(q + dq, 0) for dq in (-0.25, 0, 0.25))
+        bar_head = abs((h.beat - sec.b0) % 4) < 1e-6
+        half_bar = abs((h.beat - sec.b0) % 4 - 2) < 1e-6
+        hit_or_crash = near_kick > 0.5 or crash.get(q, 0) > 0
+        if ((first and pl['big'] and near_kick > 0.5) or (pl['lvl'] >= 2 and bar_head and (near_kick > 0.6 or crash.get(q, 0) > 0))
+                or (first and pk == 0 and strong_down) or (pl.get('dbl', 0) and hit_or_crash and (bar_head or (pl['dbl'] >= 2 and half_bar)))):
+            h.hands = 2
+            n += 1
+    return n
 
 
 def choose_hits(onsets, sections, plan):

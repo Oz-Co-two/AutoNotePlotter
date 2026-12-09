@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """BeatLeader の★の付け直し（PP の版の更新）に追従する（docs/ライブラリ仕様.md 6.11・2026-11-07 利用者）。
 
 ★の物差しの組（automap/rating_scale.py＝nlm-rating・型のデータベース・★から決めた数）をまとめて入れ替える。2 段に分ける＝入れ替える前に

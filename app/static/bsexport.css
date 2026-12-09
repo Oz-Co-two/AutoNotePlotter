@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* Beat Saber へ直接書き出す（js/bsexport.js）の窓。窓の枠は app.css の .modal・.dlg を使う */
 .bx .dlg{width:min(52rem,95vw);max-height:92vh}
 .bx .dlgHead{gap:.8rem}

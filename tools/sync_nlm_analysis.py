@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """NLM から写した曲の解析（automap/song_analysis/）と、写した元（NLM の song_analysis/）の同じ所を保つ道具（docs/アプリ仕様.md 5 節）。
 
 使い方（NLM の場所は環境変数 NLM_ROOT か --nlm）:

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """遊んだリプレイを BL のリプレイアプリで開く（automap/bsor.py・app/replays.py・docs/アプリ仕様.md 26 節）。
 作り物の .bsor（Open Replay Format を書く小さな道具＝下の bsor_bytes）と作り物の書き出し（Info.dat・難易度の .dat・song.egg）で確かめる:
 読み方（頭・ノーツ・ボムの癖・壊れた文字列の長さ・満点と精度の目安）・譜面のフォルダの hash（bs_export.map_hash と同じ）・書き出しの控え
@@ -336,7 +337,9 @@ def test_viewer_port(env, srv):
         html = body.decode('utf-8')
         assert html.count('blrembed/bridge.js') == 1 and f'data-parent="{parents}"' in html
         assert html.index('blrembed/bridge.js') < html.rindex('</body>')
+        assert 'aframe-inspector' not in html   # A-Frame の点検の道具を外の CDN から読ませない（tools/blreplay_fetch.py の PATCHES）
         assert b'blrembed' not in _req(srv.port, '/static/blreplay/index.html')[2]   # アプリの番号（別のタブ）では足さない
+        assert b'aframe-inspector' not in _req(srv.port, '/static/blreplay/index.html')[2]
         assert _req(vp, '/static/blrembed/bridge.js')[0] == 200
         assert _req(vp, '/static/blreplay/build/' + next((server.STATIC / 'blreplay' / 'build').glob('*.js')).name)[0] == 200
         o = replays.open_replay(env.ctx, {'file': env.p.name, 'id': '0/1-a.bsor'})

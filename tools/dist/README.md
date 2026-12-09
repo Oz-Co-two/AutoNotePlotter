@@ -18,20 +18,26 @@ py -3.14 -m venv <作業>\venv-build                      # ビルド用（.venv
   版は `automap/version.py` の VERSION（build-info.json・zip の名前・update.json）。`--zip` で `<作業>\build\release\` に GitHub の
   リリースに添付する 2 つ（`AutoNotePlotter-<版>-win-x64.zip`・`update.json`）を作り、アプリの更新と同じ確かめ（照合・展開・版）に通す。
   `--version v〇.〇.〇` は確かめ用（配布物の中の automap/version.py の VERSION の行だけ書き換える＝更新を確かめる 2 つ目の版）。
+  同梱する物: 配布用の型のライブラリ（`data\library-dist.sqlite`・`--library`）・配る手本の箱の表（`data\melody-box.sqlite`・`--box`・2026-11-28・
+  既定は開発の設定 `melody_box` の隣の melody-box.sqlite＝`tools/library_build/make_box_dist.py` の出力・入れる前に `make_box_dist.problems` で
+  版・配る形・切った長さ・辿れる物が無いかを確かめ、そろっていなければ止まる）・nlm-rating（`--rating`）。
 - `checkset.py`（確かめのセット・docs/アプリ仕様.md 23 節）: `dev`＝配布物のふり（ソースのまま・環境変数 AUTOMAP_AS_DIST で開発の PC に
   しか無い物を見ない）でアプリを起動・`release`＝リリースの前の通しの確かめ（全部のテスト＝曲の解析の答え合わせは控えを使わずに計算 → 作る → check_dist.py → まっさらな設定 → 部品 → デモ曲の取り込み・
   作り直し・★・展開・書き出し → C ドライブ → 更新 → `run/report.md`）。置き場は PC ごと（`--dir` か app/config.local.json の check_dir）。
   リリースの前は `.venv\Scripts\python.exe tools\dist\checkset.py release` が通ることを確かめる。
+  画面に窓を出さずに流す時（利用者が PC を使っている間・2026-11-28）は `release --no-window-replay --quiet-apply`（窓のアプリのリプレイを飛ばし、
+  更新の差し替えは起動用の exe を `--quiet` で＝`/api/update/apply` と同じ引数で起こす・差し替えの小さな窓を出さない）。`--window` は付けない。
 - `upgrade_check.py`（2026-11-21）: 前に公開した版からの更新の確かめ。checkset の「更新」は今の版 → 今の版＋1（同じ中身）＝前の版の更新の仕組みと
   前の版で作ったデータは見ないので、公開した前の版の zip を入れて曲を作り（取り込み・区間の指示・同じ振り・展開の設定・作り直し・展開・書き出し）、
   前の版の「更新」で今の版（`checkset.py release` が作った `build\release\`）に差し替え、今の版で同じ曲を続ける（作業ファイル・履歴がそのまま・
   未反映の知らせが出ない・型が足りなくて止まらない・変えた所だけの作り直し・展開・同じフォルダへ書き出し・前の版の履歴を戻す）→ `upgrade/report.md`。
   前の版の zip と update.json は置き場の `published\<版>\` に控える（`release` を流すと `build\` は今の版で書き換わる）。
   `.venv\Scripts\python.exe tools\dist\upgrade_check.py --from <置き場>\published\<前の版>`（`release` の後に）。
+  窓を出さない時は `--quiet-apply`（ダウンロード・照合・展開は前の版の仕組みのまま・差し替えだけ新しい版の起動用の exe を `--quiet` で起こす）。
 - `demo_song.py`: 確かめ・チュートリアル用のデモ曲（自分で合成・80 秒・BPM 120）とカバー画像。
 - `check_dist.py`: 作った物だけで、部品の読み込み（numba の JIT・pythonnet の .NET も）・DLL の足りない物・曲の解析
-  （`-m automap.analyze_song` を合成の音で）・サーバー（空の --out・--cache）・画面・止める・（--window）起動用の exe から窓のアプリの
-  確かめ（desktop.py --selftest・LOCALAPPDATA は作業の場所に替える）。
+  （`-m automap.analyze_song` を合成の音で）・サーバー（空の --out・--cache・LOCALAPPDATA は作業の場所）・画面・同じ設定の 2 つ目は動かない
+  （二重起動の守り・2026-12-06）・止める・（--window）起動用の exe から窓のアプリの確かめ（desktop.py --selftest・LOCALAPPDATA は作業の場所に替える）。
 
 中身:
 ```
@@ -39,8 +45,8 @@ AutoNotePlotter\
   AutoNotePlotter.exe 起動用（runtime\pythonw.exe app\desktop.py を起動してすぐ終わる・PYTHONHOME 等を消す）。--apply-update で更新の差し替え役
   runtime\            埋め込み用の Python 3.14 ＋ Lib\site-packages（numpy・scipy・librosa・scikit-learn・numba・pywebview・pythonnet…）
   app\ automap\ tools\  このリポジトリの写し（.py のまま＋.pyc）
-  data\ parts\        配布用の型のライブラリ・★を測る部品（nlm-rating）
-  LICENSE  THIRD_PARTY_NOTICES.md  build-info.json（version＝automap/version.py の VERSION・git＝git describe）
+  data\ parts\        配布用の型のライブラリ（library-dist.sqlite）・配る手本の箱の表（melody-box.sqlite）・★を測る部品（nlm-rating）
+  LICENSE  ADDITIONAL_TERMS.md  THIRD_PARTY_NOTICES.md  build-info.json（version＝automap/version.py の VERSION・git＝git describe）
   （更新の間だけ）_update\＝ダウンロード・展開の作業場所・_previous_<版>\＝差し替える前の版（1 世代）
 ```
 
@@ -161,6 +167,34 @@ AutoNotePlotter\
 - まだ: まっさらな Windows（VM・Windows Sandbox）で zip を展開して動かす・WebView2 の無い Windows 10・日本語の場所に展開・
   Program Files に置いた時。
 
+## v2.0.0 の確かめで分かったこと（2026-11-26・予行）
+
+- **版の頭が上がる初めての更新**: 版は数の組で比べる（`app/update.py` の vtuple）＝v1.1.0 → v2.0.0・v1.0.0 → v2.0.0 とも、前の版の「更新」
+  （前の版の app/update.py と起動用の exe）で差し替わり、更新の窓に v2.0.0 の変更点（CHANGES の 18 行）が出た（`upgrade_check.py` で確かめた）。
+  update.json の形（format 1）・場所・zip の名前の決まりは変えていない。多言語のフォーク（別のリポジトリ）の版の番号とは関係ない
+  （更新は本家の `REPO` の update.json だけを読む）。
+- **前の版のデータの読み替え**（★の帯を外す・置き方の難しさと★の帯 → 振りにくさ）: `upgrade_check.py` は前の版のデータに区間の★の帯（−1）と
+  展開の行の置き方の難しさ（やさしいまで）も入れ、今の版で作り直した報告・派生の報告の「振りにくさ」の行が読み替えた値（区間 −1・行は既定より
+  1 段下）と合うこと・「除いた指示」の行が出ないこと（読み替えの漏れ）を見る。
+- **番号**: `checkset.py release` は `--port` の頭から +0〜+6 と +25 を使う（既定 8776 → 8776〜8782・8801）。ほかの作業が使う番号と重なる時は
+  `--port` で替える（2026-11-26 はチュートリアルの撮り直しが 8781〜8783 を使っていたので `--port 8786`）。`upgrade_check.py` は 8784・8785。
+- **窓のアプリのリプレイの段**は、ほかの重い作業と同時に流した 1 回目で、リプレイの窓が 60 秒で ready にならず落ちた（`#rstest=real`）。
+  `release --skip-tests --skip-build`（同じ配布物）で流し直すと 30 秒で通った＝まず流し直す（落ちた時に 180 秒待ち続けたのは直した）。
+- 公開の時にまだ要る物: docs/リリースノート.md の「## v2.0.0」の節（`make_public.py` が見る）・作業のフォルダをきれいにしてから `release` を
+  流し直す（build-info.json の git が -dirty にならない）・公開した zip と update.json を置き場の `published\v2.0.0\` に控える（次の版の `upgrade_check.py --from`）。
+
+## 手本の箱の表を同梱した（2026-11-28・docs/ライブラリ仕様.md 6.17）
+
+- 新しい作り（アプリの作り直しは必ず手本の箱の表を使う）の表を `data\melody-box.sqlite` に入れる。作り方: `melody_full.py --max-chain 8` の表 →
+  `python -I tools\library_build\make_box_dist.py --src <その表>`（同じフォルダに melody-box.sqlite・元と同じ答えかを確かめる・40 秒ほど）→
+  配布物を作る。表の作り方の版（`automap/melody.py` の FULL_VER・LV_VER・INDEX_VER・full_consts）や配る形（`make_box_dist.DIST_VERSION`）が
+  変わったら作り直す（古い表は build_embed.py が止める）。
+- 大きさ: 131.6MB（元の表 180.8MB を、読む側の答えを変えずに鍵の列を辞書の番号にして小さくした）・zip では約 22.7MB。配布の zip と更新の zip
+  （更新は同じ zip を丸ごと取る）が約 23MB、入れた後が約 132MB 増える（v2.0.0 の予行の作り 264.6MB・697.5MB に対して）。
+- 前の版からの更新では、差し替える物の `data` ごと新しい版の物になる（`launcher.cs` の ReplaceItems）＝前の版に無かった表も更新で届く。
+- 準備の窓の「4. 型のライブラリ」に 2 行目（手本の箱の表）・`/api/setup/status` の `box`（`app/setup.py` の box_state）。checkset の release・
+  upgrade_check は同梱の表（`bundled`・`dist`）と、作り直しの報告の作り方の行が同梱の表（melody-box.sqlite）を使ったかを確かめる。
+
 ## アプリの更新（2026-11-03・NLM の app_update.py と同じ流れ・詳しくは app/update.py の頭）
 
 利用者「バージョンアップの仕組みも NLM 同等に用意したい」。
@@ -174,7 +208,7 @@ AutoNotePlotter\
    `AutoNotePlotter.exe --apply-update --target <アプリ> --pid <今のアプリ>` を起動 → 今のアプリは終わる（/api/shutdown）。
    作り直し・取り込みなどの作業の途中は差し替えない。
 4. 新しい版の exe（launcher.cs）: 小さな窓「更新しています」を出し、古いアプリが終わるのを待って（60 秒まで）、決めた物
-   （AutoNotePlotter.exe・runtime・app・automap・tools・data・parts・LICENSE・THIRD_PARTY_NOTICES.md・build-info.json）を
+   （AutoNotePlotter.exe・runtime・app・automap・tools・data・parts・LICENSE・ADDITIONAL_TERMS.md・THIRD_PARTY_NOTICES.md・build-info.json）を
    `_previous_<古い版>\` へ移し（前の退避は消す＝1 世代）、新しい版の物を移して置く（同じドライブの中なのですぐ終わる）→ 起動し直す。
    失敗したら退避した物を戻し、古い版のまま起動し直す（知らせを出す）。記録は `_update\apply.log`。
 5. 起動し直したアプリが `_update\` を片付け（記録は `<LOCALAPPDATA>\AutoNotePlotter\update.log` へ写す）、「〇〇に更新しました」。
@@ -183,7 +217,7 @@ AutoNotePlotter\
 make_public.py が止まる）・docs/リリースノート.md の頭にその版の節 → master にコミット（作業のフォルダをきれいに＝build-info.json の git が -dirty にならない）→ `checkset.py release`（配布物を作るのも
 この中・`<作業>\build\release\` に zip と update.json）→ `upgrade_check.py --from <置き場>\published\<前に公開した版>`（前の版からの更新）→ **公開版**: `tools/dist/make_public.py`（public ブランチに「<版> 公開」の 1 コミットとタグ・
 開発の履歴とコミットの文は GitHub に出さない・この PC のユーザーのフォルダ・NAS・メールアドレス・リポジトリの置き場・開発の設定の場所が入って
-いれば止まる・`--check` は検査だけ）→ `git push github public:master` と `git push github <版>`（NAS にも `git push origin public <版>`）→
+いれば止まる・`--check` は検査だけ・GitHub で訳の PR をマージした後は先に `git fetch github` と下の「訳の PR を取り込む手順」）→ `git push github public:master` と `git push github <版>`（NAS にも `git push origin public <版>`）→
 zip と update.json の 2 つを、タグ＝版（例 v1.0.1）の**最新**のリリースに添付する（`gh release create v1.0.1 <zip> <update.json> --latest
 --title v1.0.1 --notes-file <本文>`）。update.json を添付し忘れると、古い版は新しい版を知らせられない。最初のリリース（v1.0.0・2026-11-15 に準備）は
 GitHub にリポジトリ（`Oz-Co-two/AutoNotePlotter`・公開）を作り、remote `github` を足してから。X の告知の画像と文は版ごとに作業の場所の
@@ -203,6 +237,26 @@ automap/version.py の VERSION が同じ）・展開する場所 `_update\new\Au
 `AUTOMAP_UPDATE_NO_LAUNCH=1`（起動し直さない）・`AUTOMAP_CONFIG`・`LOCALAPPDATA` を写しの場所にして動かす（2026-11-03: ダウンロード・照合・展開 6 秒
 （180 MB）・差し替え 1 秒・起動し直した版で「更新しました」と _update の片付けまで通った）。
 
+## 訳の PR を取り込む手順（2026-12-06・CONTRIBUTING.md）
+
+訳（言語パック）の Pull Request は GitHub の上でそのままマージする（BL のリプレイアプリと同じ・出した人に「Merged」が付き、GitHub の貢献者の
+一覧に載る）。マージの前に見るのは 2 つだけ: 自動の確かめ（Language pack check・`.github/workflows/langpack.yml`）が緑・「Files changed」が
+`lang/<記号>.json` と `TRANSLATORS.md` だけ（ワークフローは PR の側の物が動く＝`.github/` を書き換えた PR は確かめが緑でもマージしない）。
+訳の中身は読まない・質問しない（CONTRIBUTING.md の 4 節）。初めての人の PR は「Approve workflows to run」を押すまで確かめが動かない（GitHub の既定）。
+
+GitHub でマージすると GitHub の master が手元の public より先に進む。公開版の中身は開発の master の木から作るので、次の公開の前に取り込む:
+
+1. `git fetch github`（道具はネットワークに触らない＝人がする）。何が変わったかは `git diff --stat public github/master`。
+2. 開発の master で `git checkout github/master -- lang/<記号>.json TRANSLATORS.md`（変わった物を写す）。
+3. `python tools/i18n/packcheck.py --base HEAD lang/<記号>.json`（新しい言語は 80% 以上・開発の master で文が増えて割合だけで落ちた時は、
+   そのまま取り込んでよい＝受け付けた時の決まりで通っている）→ `python tools/i18n/langcheck.py`・テスト → コミット。
+   写した物は直さない（入った版はリリースノートで示す＝5.）。
+4. 次の公開の `make_public.py`: github/master が public より先にあれば、その上に作る（push は先へ進むだけ）。進んだ分で変わったファイルが
+   公開版に入っていなければ止まって一覧を出す（取り込み忘れで訳を消さない・取り込んだ後に別の所を直したのはよい・同じ行を直した物は
+   `--keep-dev <場所>`）。github/master が public と食い違っていれば止まる。`git fetch github` をしていない時は前と同じ動き（push が弾かれる
+   ＝fetch してから作り直す・まだ push していない同じ版の作り直しは github/master の上に作る）。
+5. リリースノート（docs/リリースノート.md と CHANGES）に、新しい言語と訳した人を 1 行（例「한국어（ko）の訳が入った（訳: 名前）」）。
+
 ## リリースした後の部品とアプリの版の扱い（2026-11-03 利用者と決めた・最初のリリース v1.0.0 から）
 
 - **動作を確かめた組＝おすすめ**: アプリの版ごとに `tools/sep_install.py` の一覧（FILES）に固定した音を分ける部品の組。全部の組み合わせは試さない。
@@ -220,6 +274,9 @@ automap/version.py の VERSION が同じ）・展開する場所 `_update\new\Au
     入っていれば止めて更新させる。確かめた組そのもの（そのアプリの版の一覧）に当たる時は部品の入れ直しでは直らないので「アプリの更新が必要です」
     （インストールも断る）＝**直した版のアプリと一緒に出す**。
   - `ng.why`: 利用者に見せる理由（日本語・一言）。
+  - 英語（2026-12-06・多言語）: `NG['why']`・`URGENT` の理由は `('日本語', '英語')` の組でも書ける＝update.json の `ng.why`・`urgent` は日本語のまま
+    （前の版のアプリも読む）で、英語は `ng.why_en`・`urgent_en`（`{版: 英語}`）に入る。日本語でない画面は英語を出す（`app/update.why_lang`・
+    言語パックの言語も英語）。前の版のアプリは知らない項目を読まない＝日本語のまま。
   - `NG`・`URGENT` に足した物は消さない（読まれるのは最新のリリースの update.json だけ＝新しいリリースにも前の NG を書き続ける）。
 
 ### リリースした後に問題が分かった時
@@ -267,10 +324,36 @@ setuptools 78.1.0 → 84.2.1 に上げた）。
    sed 's/#.*//' requirements.txt | grep -v "^--\|^ *$" > a.txt;  PYTHONUTF8=1 pip-audit -r a.txt --no-deps --disable-pip
    （tools/dist/requirements-dist.txt・requirements-sep.txt も同じ。requirements-sep.txt の torch は「+cu128」を外して torch==<版> で照らす）
    ```
+   **pip-audit のデータベースは知らせより遅れることがある**（2026-11-28: pip 26.2.1 の CVE-2026-133949＝CRITICAL・11-20 の知らせが、
+   PyPI と OSV のどちらで照らしても 0 件と出た）→ Python の security-announce（https://mail.python.org/archives/list/security-announce@python.org/ ・
+   pip と CPython の知らせ）の、前に確かめた日より後の分も読む。一覧に pip は無い＝作業用の環境（.venv・配布物を作る venv-build・.venv-sep）の
+   pip 自身の版も `python -m pip --version` で見る（venv-build の pip が配布物の部品を取る）。
 3. 見つかったら、直った版に上げる。音を分けるパックの部品は `tools/sep_install.py` の `LIBS`（と requirements-sep.txt）の版を直して
    `python tools/sep_install.py lock --write` で一覧を作り直し、CPU 版を実際にインストールして試しに分ける（`verify`）まで確かめる。
    torch の版を上げる時は、GPU 版（cu128・cu126）の置き場に同じ版があるか・インストール後の大きさ（`SIZES`）も測り直す。
+   **torch 2.13 以上は Windows の cu128 が無い**（cu128 は 2.11 で終わり・cu126 は 2.14.x が最後）＝上げるには GPU 版の種類を cu130／cu132 に
+   付け替え（ドライバー 580 以上）、入れてある cu128 を「分からない種類＝入れ直し必須」にしない直しが要る。上げる時は 2.14.1 を「おすすめ」だけに。
+   曲の解析・流れの計算の答えに効く部品（numpy・scipy・librosa・scikit-learn・numba・llvmlite・threadpoolctl）は NLM の版にそろえる
+   （NLM が先に上げることがある）。上げたら tests/test_flow_same.py・test_flow_nb.py・`AUTOMAP_FULL_ANALYSIS=1` の全部のテスト・
+   `tools/sync_nlm_analysis.py check`、上げる前と後の同じ引数の compose と `python -m automap.analyze_song` の結果を比べる（写しの場所で）。
    前の版を入れたままの人に必ず上げさせたい（脆弱性が重い）時は、前の版を `NG['parts']` に足すか `MIN_VERSIONS` を直した版に上げる
    （どちらも「必須の更新」になる。NG は出した後の update.json の差し替えでも足せる・最低の版はアプリの新しい版でだけ変わる）。
 4. 2026-11-03 に残した物: torch 2.11.0 の PYSEC-2025-194（CVE-2025-3000・`torch.jit.script` のメモリの壊れ・この PC の中からの攻撃）。
    音を分ける処理は `torch.jit.script` を使わず、重みは safetensors で読むので影響は小さい＝次に torch を上げる時（2.13 以降）に直す。
+5. 2026-11-28 の確かめ: requirements.txt・requirements-dist.txt・requirements-dev.txt と .venv の実物を pip-audit（PyPI・OSV）で照らして 0 件。Python は 3.14.10 が 3.14 の最新
+   （3.14.11 は 12-08 の予定・3.14.10 の後の知らせ＝tarfile の Windows のドライブ相対のパス・imaplib・http.cookies・http.cookiejar・
+   ssl.get_server_certificate・gzip/tarfile/zipfile のコマンド・FIPS は、どれもアプリが使わない所）。上げた物: 作業用の環境の pip 26.2.1 → 26.3
+   （.venv・venv-build・CVE-2026-133949）・パックのインストールに使う pip も 26.2.1 → 26.3（ブランチ sep-pip・pip はパックに残らず check も
+   見ないので、入れている人に更新の知らせは出ない）・numba 0.68.0 → 0.68.1・msgpack 1.2.3 → 1.2.4（NLM の v2.1.2-oz とそろえた・本物の 3 曲の
+   compose と曲の解析・NLM との答え合わせ 5 曲が上げる前と同じ）・開発の .venv-sep を一覧にそろえた（filelock 4.2.7・setuptools 84.2.1）。
+   torch は見送り（PYSEC-2025-194＝CVE-2025-3000 は Low で jit.script を使わない）。
+6. 2026-12-06 の確かめ（v2.0.0 の公開の前）: requirements.txt・requirements-dist.txt・requirements-dev.txt・requirements-sep.txt と、実物
+   （.venv・配布物を作る venv-build・作った配布物の runtime・開発の .venv-sep）を pip-audit（PyPI・OSV の両方）で照らした。音を分けるパックの
+   filelock 4.2.7 に 30 件（CVE-2026-144333〜144405・GitHub の重さで LOW 25・MODERATE 5・直った版は 4.3.0（1 件だけ 4.2.12））、ほかは 0 件
+   （torch の 1 件は下）。Python は 3.14.10 が 3.14 の最新（3.14.11 は 12-08 の予定・必須の直しではない）・作業用の環境の pip は 26.3。
+   filelock の件はどれも、同じ PC の別のアカウントがロックの置き場（共有のフォルダ・SQLite のロックの表）に書ける・読める等が前提で、多くは
+   SoftFileLock・ReadWriteLock・POSIX の話。音を分ける時（重みはパックの中・HF_HUB_OFFLINE=1）はロックを使わない＝急ぎではないが、この公開で
+   一覧を 4.3.3（最新）に上げた（`lock --write` で変わったのは filelock の 1 行だけ・CPU 版を新しくインストールして `verify`・`SIZES` の
+   python・libs・torch-cpu を測り直した）。`MIN_VERSIONS` の filelock は 4.2.7 のまま据え置いた（前の版で入れた人は「おすすめの更新」＝今のままでも
+   使え、差分の約 2MB だけ取り直せる。件が軽く、分ける時に使わない所なので入れ直しを強いない）。4.2.7 で入れた CPU 版のパックの写しで、
+   おすすめの更新を最後まで通した（filelock だけ入れ替わり、試しに分けるまで通った）。torch は前回と同じく見送り（PYSEC-2025-194）。

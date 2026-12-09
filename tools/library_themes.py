@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """手元の譜面（CustomLevels）から「テーマ」＝くり返されている動きの型を集める（自動打ち込みのテーマの素材・読むだけ）。
 
 使い方: python -I tools/library_themes.py <CustomLevels のフォルダ> <結果の json> [--ranks Expert,ExpertPlus]

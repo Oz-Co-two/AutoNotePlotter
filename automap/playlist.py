@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """Beat Saber のプレイリスト（.bplist・PlaylistManager／BeatSaberPlaylistsLib の形）を読み書きする（docs/アプリ仕様.md 22 節・2026-11-03 利用者
 「直通の所なんだけど、プレイリストにまとめて入れたい」）。
 

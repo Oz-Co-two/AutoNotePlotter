@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の音量の測定と、音量補正の「自動」の値（2026-11-08 利用者「書き出す時に音楽の音量を一定にする機能が NLM にあるので、ここでも使えるように。
 音源の音が小さい曲があって聞きにくい」）。NLM の js/audio/loudness.js の写し（同じ式・同じ目標＝NLM の「自動調整」と同じ値になる）。
 

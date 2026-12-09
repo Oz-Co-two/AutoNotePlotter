@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """2026-11-15 のセキュリティのスキャン（F1〜F3）の直しの約束: ブラウザで使う形の待ち受けも番号を分け合わない・手元の譜面フォルダの
 難易度のファイル名を確かめてから開く・BL のリプレイアプリを写し直す道具は外から来た名前を確かめてから書く"""
 import json
@@ -80,3 +81,28 @@ def test_blreplay_fetch_refuses_outside_names(tmp_path, monkeypatch):
     cur = json.loads((ROOT / 'app' / 'static' / 'blreplay' / 'MANIFEST.json').read_text(encoding='utf-8'))
     assert all(B.safe_rel(p) for p in cur['files'])
     assert B.page_files('<script src="build/b.1.js?v=2"></script>') == ['build/b.1.js']
+
+
+def test_blreplay_no_inspector_from_cdn():
+    """2026-11-28: BL のリプレイアプリの A-Frame の点検の道具（inspector）は付けない＝Ctrl+Alt+I・送り元を確かめない伝言
+    INJECT_AFRAME_INSPECTOR で、版を固定していない CDN（jsdelivr の @master）からスクリプトを読ませない。直しは PATCHES（属性を消す）・
+    付く形が残っていれば写す道具が止まる（no_inspector）"""
+    import blreplay_fetch as B
+    dest = ROOT / 'app' / 'static' / 'blreplay'
+    html = (dest / 'index.html').read_text(encoding='utf-8')
+    assert 'aframe-inspector' not in html and '<a-scene' in html
+    js = {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob('*.js')}
+    B.no_inspector({'index.html': html.encode('utf-8'), **js})   # 今の写しは通る
+    assert "// this.setAttribute('inspector', '');" in js['vendor/aframe-master.min.js'].decode('utf-8')   # この BL 版は既定で付けない
+    # 属性のある元のページは直しで消える・直しが無ければ止まる
+    attr = 'inspector="url: https://cdn.jsdelivr.net/gh/aframevr/aframe-inspector@master/dist/aframe-inspector.min.js"'
+    src = ('<link href="https://use.fontawesome.com/releases/v6.4.0/css/all.css"><img src="/assets/img/firefoxautoplay.jpg">'
+           f'<a-scene\n\t\t\thack\n\t\t\t{attr}\n\t\t\tiframe-url></a-scene>')
+    files = {'index.html': src.encode('utf-8'), 'build/b.1.js': b'x("/assets/sounds/silence.mp3")'}
+    B.patch(files)
+    assert b'inspector' not in files['index.html'] and b'iframe-url' in files['index.html']
+    with pytest.raises(SystemExit):
+        B.no_inspector({'index.html': src.encode('utf-8')})
+    with pytest.raises(SystemExit):   # A-Frame が既定で付ける形（書き消していない行）になったら止める
+        B.no_inspector({'index.html': b'<a-scene></a-scene>', 'vendor/aframe-master.min.js': b"  this.setAttribute('inspector', '');"})
+    B.no_inspector({'index.html': b'<a-scene></a-scene><div>Show inspector</div>', 'vendor/a.js': b"  // this.setAttribute('inspector', '');"})

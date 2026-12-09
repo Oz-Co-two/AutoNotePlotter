@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """歌の打点の寄せ方を、人が歌に合わせて打った譜面で確かめる（手元の譜面フォルダの曲・読むだけ）。
 
 使い方: NLM 不要。.venv の Python で:

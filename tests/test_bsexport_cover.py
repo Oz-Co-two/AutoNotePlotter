@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """Beat Saber に書き出す窓のカバー画像（app/bsexport.cover_view・set_cover・cover_image・2026-11-09 利用者「カバー画像が見えるように・
 ここから変えられるように（取り込みの時と同じ）」）: 今のカバーと候補を見せ、選んだ画像は取り込みと同じ決まりで結果のファイルの隣へ写して
 （上書きしない）、書き出しに繋がったカバーのノードと coverData に入れる。選べるのは見せてよいと覚えた画像（importer._SEEN）だけ"""

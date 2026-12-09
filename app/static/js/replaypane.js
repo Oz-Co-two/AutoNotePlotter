@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 左下の欄の「リプレイ」（「付けた指示」と切り替え・2026-11-15 利用者「プレイ履歴をアプリ内で表示して、全部の再生位置を同期させて見たい」
 // 「左下の指示の一覧の所を切り替えて、履歴表示させるか指示の一覧を表示するか切り替え出来るように」「プレイ履歴のスライダーを動かしたら、
 // 本体のスライダーも動かして」「無理のあるプレイや少ないノーツの所に指示を入れるのにプレイ履歴を見ながら同期をとりながら」・docs/アプリ仕様.md 26 節）。
@@ -12,29 +13,31 @@
 // - 時刻: リプレイ（song.egg）の秒＝アプリの時刻（元の音源の秒）＋無音追加（S.D.lead）。書き出しは無音追加を音に焼き込む（automap/bs_export.py）。
 //   遊んだ後に無音追加・Music の配置を変えた版はその分ずれる。
 // 確かめ: #rstest（=fake＝作り物の窓で伝言のやり取り・=real＝この曲の一番新しいリプレイを本当に開いて動かす）→ #rstestOut
+// 画面の字は i18n.js の t・tf・th で包む（キーの頭は rpane.・共通の ui.・docs/開発メモ/多言語.md）。確かめ（#rstest）の出力は日本語のまま。
 import {S, $, api, on, emit, lsGet, lsSet, fmt, DIFF_TEXT} from './store.js';
+import {t, tf, th} from './i18n.js';
 import * as player from './player.js';
 import {reveal} from './timeline.js';
 
 const P = player.P;
 const R = {mode: 'list', song: null, rows: null, cur: null, want: null, origin: null, frame: null, ready: false, dur: 0, sync: true,
-  hold: null, pend: null, timer: 0, hello: 0, lseq: 0, oseq: 0, t: null, playing: false, note: '', log: null, base: null, raf: 0, dt: 16, lastTick: 0};
+  hold: null, pend: null, timer: 0, hello: 0, lseq: 0, oseq: 0, t: null, playing: false, note: '', log: null, base: null, raf: 0, dt: 16, lastTick: 0, slow: false};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-const when = t => { const d = new Date(t * 1000), p = n => String(n).padStart(2, '0');
+const when = sec => { const d = new Date(sec * 1000), p = n => String(n).padStart(2, '0');
   return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 const lead = () => (S.D && S.D.lead) || 0;
 const post = m => { if (R.frame && R.frame.contentWindow && R.origin) R.frame.contentWindow.postMessage(Object.assign({anp: 'blr'}, m), R.origin); };
-const L = {play: () => post({cmd: 'play'}), pause: () => post({cmd: 'pause'}), seek: t => seekReplay(t + lead())};   // player.setLink に渡す口
+const L = {play: () => post({cmd: 'play'}), pause: () => post({cmd: 'pause'}), seek: sec => seekReplay(sec + lead())};   // player.setLink に渡す口
 const linked = () => P.link === L;
 // 欄の状態の印（#rpPane の data-state＝none・loading・ready・linked／data-t＝リプレイの秒）。「同期」の字はつないでいる間だけ緑（.on）
 function mark() { const p = $('rpPane'); if (!p) return; p.dataset.state = linked() ? 'linked' : R.ready ? 'ready' : R.frame ? 'loading' : 'none';
   $('rpSync').parentElement.classList.toggle('on', linked()); }
 
 function build() {
-  $('rpPane').innerHTML = `<div class="rpBar"><select id="rpSel" title="この曲を遊んだリプレイ（新しい順）"></select>
-    <label class="ck rpSync" title="同期: リプレイの再生・停止・時刻の棒にアプリの帯・3D・時刻が付いてくる。アプリの帯・キー・▶ でリプレイも動く（音はリプレイの音）"><input type="checkbox" id="rpSync"> 同期</label>
-    <button id="rpReload" title="リプレイの一覧を読み直す（遊んだ直後など）・読み込めていない時は開き直す">↻</button>
-    <button id="rpTab" title="このリプレイを別のタブで大きく開く（同期しない）">別のタブ</button></div>
+  $('rpPane').innerHTML = `<div class="rpBar"><select id="rpSel" title="${th('rpane.selT', 'この曲を遊んだリプレイ（新しい順）')}"></select>
+    <label class="ck rpSync" title="${th('rpane.syncT', '同期: リプレイの再生・停止・時刻の棒にアプリの帯・3D・時刻が付いてくる。アプリの帯・キー・▶ でリプレイも動く（音はリプレイの音）')}"><input type="checkbox" id="rpSync"> ${th('rpane.sync', '同期')}</label>
+    <button id="rpReload" title="${th('rpane.reloadT', 'リプレイの一覧を読み直す（遊んだ直後など）・読み込めていない時は開き直す')}">↻</button>
+    <button id="rpTab" title="${th('rpane.tabT', 'このリプレイを別のタブで大きく開く（同期しない）')}">${th('rpane.tab', '別のタブ')}</button></div>
     <div id="rpMsg" class="rpMsg" hidden></div>
     <div id="rpBox" class="rpBox"><div id="rpEmpty" class="rpEmpty sub"></div></div>`;
   document.querySelectorAll('#listPane .lpTabs button').forEach(b => { b.onclick = () => setMode(b.dataset.lp); });
@@ -45,8 +48,8 @@ function build() {
   $('rpTab').onclick = openTab;
   window.addEventListener('message', onMessage);
 }
-function msg(t, bad) { const m = $('rpMsg'); m.hidden = !t; m.textContent = t || ''; m.classList.toggle('bad', !!bad); }
-function empty(t, bad) { const e = $('rpEmpty'); e.hidden = !t; e.textContent = t || ''; e.classList.toggle('bad', !!bad); }
+function msg(text, bad) { const m = $('rpMsg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('bad', !!bad); }
+function empty(text, bad) { const e = $('rpEmpty'); e.hidden = !text; e.textContent = text || ''; e.classList.toggle('bad', !!bad); }
 
 // ---- 欄の切り替え（覚える automap-lpane） ----
 export function setMode(m) {
@@ -62,10 +65,10 @@ export function setMode(m) {
 
 // ---- この曲のリプレイ ----
 async function loadList() {
-  if (!S.file) { empty('曲を開くと、この曲のリプレイが出ます'); return; }
+  if (!S.file) { empty(t('rpane.noSong', '曲を開くと、この曲のリプレイが出ます')); return; }
   const file = S.file, seq = ++R.lseq;
   if (R.song !== file) { teardown(); R.song = file; R.rows = null; R.cur = null; $('rpSel').innerHTML = ''; }
-  msg('リプレイを探しています…');
+  msg(t('rpane.searching', 'リプレイを探しています…'));
   try {
     const d = await api('GET', '/api/replays?file=' + encodeURIComponent(file));
     if (seq !== R.lseq || file !== S.file) return;
@@ -73,40 +76,41 @@ async function loadList() {
     msg('');
     $('rpSel').innerHTML = R.rows.map(r => {
       const acc = r.acc != null ? (r.acc * 100).toFixed(2) + '%' : '-';
-      const miss = [r.misses ? `ミス ${r.misses}` : '', r.bad ? `バッド ${r.bad}` : '', r.fail ? '失敗' : '', r.exit ? 'やめた' : ''].filter(Boolean).join('・') || 'ミスなし';
+      const miss = [r.misses ? tf('ui.miss', 'ミス {n}', {n: r.misses}) : '', r.bad ? tf('ui.bad', 'バッド {n}', {n: r.bad}) : '',
+        r.fail ? t('ui.failed', '失敗') : '', r.exit ? t('rpane.quit', 'やめた') : ''].filter(Boolean).join(t('ui.sep', '・')) || t('rpane.noMiss', 'ミスなし');
       return `<option value="${esc(r.id)}"${r.map === 'none' ? ' disabled' : ''}>${esc(when(r.at))}　${esc(DIFF_TEXT[r.diff] || r.diff)}　${acc}　${esc(miss)}${r.modifiers ? '　' + esc(r.modifiers) : ''}</option>`;
     }).join('');
-    if (!d.dirs || !d.dirs.length) { empty('リプレイの置き場が見つかりません（上の列の「リプレイ」の窓で場所を入れる）'); return; }
-    if (!d.viewer) { empty('BL のリプレイアプリ（app/static/blreplay/）がありません。tools/blreplay_fetch.py で写してください', true); return; }
-    if (!R.rows.length) { empty('この曲のリプレイはまだありません。Beat Saber に書き出して遊ぶと、ここに出ます（遊んだ後は ↻）'); return; }
+    if (!d.dirs || !d.dirs.length) { empty(t('rpane.noDir', 'リプレイの置き場が見つかりません（上の列の「リプレイ」の窓で場所を入れる）')); return; }
+    if (!d.viewer) { empty(t('ui.noBlViewer', 'BL のリプレイアプリ（app/static/blreplay/）がありません。tools/blreplay_fetch.py で写してください'), true); return; }
+    if (!R.rows.length) { empty(t('rpane.none', 'この曲のリプレイはまだありません。Beat Saber に書き出して遊ぶと、ここに出ます（遊んだ後は ↻）')); return; }
     const pick = R.rows.find(r => r.id === R.want && r.map !== 'none') || (R.cur && R.rows.find(r => r.id === R.cur.id)) || R.rows.find(r => r.map !== 'none');
     R.want = null;
-    if (!pick) { empty('どのリプレイも遊んだ時の譜面が見つかりません（この曲をまだ Beat Saber に書き出していない）'); return; }
+    if (!pick) { empty(t('rpane.noMap', 'どのリプレイも遊んだ時の譜面が見つかりません（この曲をまだ Beat Saber に書き出していない）')); return; }
     if (R.cur && R.cur.id === pick.id && R.frame) { $('rpSel').value = pick.id; link(); return; }
     openRow(pick);
-  } catch (e) { if (seq === R.lseq) msg('リプレイの一覧を読めなかった: ' + e.message, true); }
+  } catch (e) { if (seq === R.lseq) msg(tf('rpane.listFail', 'リプレイの一覧を読めなかった: {err}', {err: e.message}), true); }
 }
 
 async function openRow(r) {
   const seq = ++R.oseq, file = S.file;
   teardown(); R.cur = r; $('rpSel').value = r.id; msg('');
   matchDiff(r);
-  empty('BL のリプレイアプリを開いています…');
+  empty(t('rpane.opening', 'BL のリプレイアプリを開いています…'));
   try {
     if (!R.origin) R.origin = (await api('GET', '/api/blrview')).origin;
     const o = await api('POST', '/api/replays/open', {file, id: r.id});
     if (seq !== R.oseq || file !== S.file) return;
     R.note = o.note || '';
-    $('rpSel').title = `この曲を遊んだリプレイ（新しい順）\n今の物: ${R.note}`;
+    $('rpSel').title = tf('rpane.selTNow', 'この曲を遊んだリプレイ（新しい順）\n今の物: {note}', {note: R.note});
     frame(R.origin, o, S.t + lead());
-  } catch (e) { if (seq === R.oseq) empty('開けなかった: ' + e.message, true); }
+  } catch (e) { if (seq === R.oseq) empty(tf('ui.openFail', '開けなかった: {err}', {err: e.message}), true); }
 }
 const viewUrl = (org, o, egg) => `${org}/static/blreplay/index.html?link=${encodeURIComponent(org + o.link)}`
   + (o.mapLink ? `&mapLink=${encodeURIComponent(org + o.mapLink)}` : '') + `&time=${Math.max(0, Math.round(egg * 1000))}`;   // time＝開いた時の位置（ミリ秒・止めたまま）
 
 function frame(org, o, egg) {
   const f = document.createElement('iframe');
-  f.className = 'rpFrame'; f.title = 'BL のリプレイアプリ';
+  f.className = 'rpFrame'; f.title = t('rpane.frameT', 'BL のリプレイアプリ');
   // 自動再生（アプリの ▶ でリプレイの音を始める）と全画面を渡す。許す先は * にする: Chromium の許しのリストは IPv6 の名前（[::1]）の
   // オリジンに合わず、既定（src のオリジン）も名前を書いても許されなかった（2026-11-15 に見えない Edge で確かめた・127.0.0.1 なら合う）。
   // 中身はこちらのリプレイの窓だけ（sandbox で上の窓は動かせない）
@@ -116,8 +120,9 @@ function frame(org, o, egg) {
   f.src = viewUrl(org, o, egg);
   empty(''); $('rpBox').appendChild(f);
   R.frame = f; R.ready = false; mark();
-  clearTimeout(R.wd);   // 読み込めない（BL のリプレイアプリが止まった等）時は知らせる＝↻ で開き直せる
-  R.wd = setTimeout(() => { if (R.frame === f && !R.ready) msg('BL のリプレイアプリが 25 秒たっても読み込めていません。↻ で開き直してください', true); }, 25000);
+  clearTimeout(R.wd);   // 読み込めない（BL のリプレイアプリが止まった等）時は知らせる＝↻ で開き直せる。後で読み込めたら ready で消す（R.slow）
+  // ＝窓が隠れている（最小化・ほかの窓の後ろ）間は BL のリプレイアプリが音を読み込まず、前に出すと続きが動く（2026-12-06・見えない Edge で確かめた）
+  R.wd = setTimeout(() => { if (R.frame === f && !R.ready) { R.slow = true; msg(t('rpane.slow', 'BL のリプレイアプリが 25 秒たっても読み込めていません。↻ で開き直してください'), true); } }, 25000);
   clearInterval(R.hello); R.hello = setInterval(() => post({cmd: 'hello'}), 300);   // 伝言の受け手が動き始めるまで呼ぶ（ready まで）
 }
 // アプリの「見る」（帯「作った譜面」・3D・★に出す難易度・上の列の #viewDiff）を開いたリプレイの難易度に合わせる（2026-11-15 利用者「一覧から
@@ -128,8 +133,8 @@ function matchDiff(r) {
   const sel = $('viewDiff'), d = r && r.diff;
   if (!sel || !d || sel.value === d) return;
   const name = DIFF_TEXT[d] || d;
-  if (![...sel.options].some(o => o.value === d)) { msg(`このリプレイの難易度（${name}）の譜面は今の曲に無いので、帯・3D は ${DIFF_TEXT[sel.value] || sel.value} のまま`); return; }
-  if (sel.disabled) { msg(`履歴の版・別の案を見ている間は難易度を変えられないので、帯・3D は ${DIFF_TEXT[sel.value] || sel.value} のまま（リプレイは ${name}）`); return; }
+  if (![...sel.options].some(o => o.value === d)) { msg(tf('rpane.noDiff', 'このリプレイの難易度（{name}）の譜面は今の曲に無いので、帯・3D は {cur} のまま', {name, cur: DIFF_TEXT[sel.value] || sel.value})); return; }
+  if (sel.disabled) { msg(tf('rpane.lockedDiff', '履歴の版・別の案を見ている間は難易度を変えられないので、帯・3D は {cur} のまま（リプレイは {name}）', {name, cur: DIFF_TEXT[sel.value] || sel.value})); return; }
   sel.value = d;
   sel.dispatchEvent(new Event('change'));   // main.js の setView（譜面を読み直す）
 }
@@ -138,7 +143,7 @@ function teardown() {
   clearInterval(R.hello); R.hello = 0; clearTimeout(R.timer); R.timer = 0;
   if (R.frame) { R.frame.remove(); R.frame = null; }
   R.ready = false; R.hold = null; R.pend = null; R.t = null; R.playing = false; R.base = null; cancelAnimationFrame(R.raf); R.raf = 0;
-  R.stopEnd = null; R.stopSent = false; clearTimeout(R.wd);
+  R.stopEnd = null; R.stopSent = false; clearTimeout(R.wd); R.slow = false;
   empty(''); mark();
 }
 
@@ -148,7 +153,7 @@ async function openTab() {   // 別のタブで大きく（アプリと同じ番
     const o = await api('POST', '/api/replays/open', {file: S.file, id: R.cur.id});
     if (linked() && R.playing) L.pause();
     window.open(viewUrl(location.origin, o, S.t + lead()), '_blank', 'noopener');
-  } catch (e) { msg('開けなかった: ' + e.message, true); }
+  } catch (e) { msg(tf('ui.openFail', '開けなかった: {err}', {err: e.message}), true); }
 }
 
 // ---- 同期 ----
@@ -171,9 +176,9 @@ function seekReplay(egg) {
   if (!R.timer) fire();
 }
 function fire() {   // 位置を送る（0.12 秒に 1 回まで・最後の位置は必ず送る）
-  const t = R.pend; R.pend = null;
-  post({cmd: 'seek', t});
-  R.hold = {t, until: performance.now() + 1000};   // 動き終わるまで（その位置の時刻が来るか 1 秒）リプレイの前の時刻は使わない
+  const at = R.pend; R.pend = null;
+  post({cmd: 'seek', t: at});
+  R.hold = {t: at, until: performance.now() + 1000};   // 動き終わるまで（その位置の時刻が来るか 1 秒）リプレイの前の時刻は使わない
   R.timer = setTimeout(() => { R.timer = 0; if (R.pend != null) fire(); }, 120);
 }
 function onMessage(e) {
@@ -183,13 +188,19 @@ function onMessage(e) {
   if (R.log) R.log.push(d.ev);
   if (d.ev === 'hi') { clearInterval(R.hello); R.hello = 0; return; }
   if (d.ev === 'ready') {
-    R.ready = true; R.dur = +d.dur || 0; clearInterval(R.hello); R.hello = 0;
+    R.ready = true; R.dur = +d.dur || 0; clearInterval(R.hello); R.hello = 0; clearTimeout(R.wd);
+    if (R.slow) { R.slow = false; msg(''); }   // 25 秒の知らせを出した後に読み込めた（窓が隠れていた等）＝知らせを消す
     // 記録が曲の終わりより前で終わっている（途中でやめた・失敗して落ちた）＝そこで止める（2026-11-15 利用者「途中でキャンセルしたプレイは、
     // キャンセルしたところで再生を止めてほしい」）。end＝.bsor の最後のフレームの時刻（app/replays.py・automap/bsor.py）。ノーフェイルの失敗は
     // 記録が終わりまで続くので止めない
     const e = R.cur && R.cur.end;
     R.stopEnd = e != null && R.dur && e < R.dur - 1 ? e : null;
-    if (R.stopEnd != null) msg(`${R.cur.exit ? '途中でやめた' : R.cur.fail ? '失敗した' : '記録が途中で終わった'}プレイ: ${fmt(R.stopEnd - lead())}（リプレイの ${R.stopEnd.toFixed(1)} 秒）まで。そこで止めます`);
+    if (R.stopEnd != null) {
+      const v = {at: fmt(R.stopEnd - lead()), sec: R.stopEnd.toFixed(1)};
+      msg(R.cur.exit ? tf('rpane.stopQuit', '途中でやめたプレイ: {at}（リプレイの {sec} 秒）まで。そこで止めます', v)
+        : R.cur.fail ? tf('rpane.stopFail', '失敗したプレイ: {at}（リプレイの {sec} 秒）まで。そこで止めます', v)
+        : tf('rpane.stopEnd', '記録が途中で終わったプレイ: {at}（リプレイの {sec} 秒）まで。そこで止めます', v));
+    }
     link(); return;
   }
   if (d.ev !== 'time' || !isFinite(d.t)) return;

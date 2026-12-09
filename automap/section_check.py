@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """区間の点検（アプリのタイムラインの帯「区間の点検」・docs/アプリ仕様.md）: どの区間を作り直すかの目安に、区間ごとの数字を出す
 （境目は決めない＝数字と色をそのまま出し、人が判断する・2026-10-26 利用者）。
 

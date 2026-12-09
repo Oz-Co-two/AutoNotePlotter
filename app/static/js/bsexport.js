@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // Beat Saber へ直接書き出す（app/bsexport.py・docs/アプリ仕様.md 22 節）。main.js が init(app) を呼ぶ。
 // 2026-11-03 利用者: 直通の経路も用意する・足りない情報（マッパー名など）を入れられるように・プレイリストにまとめて入れたい・
 // NLM の形式（.nlmf）を作るのは今まで通り既定。画面の言葉は使う人に分かる物で（「書き出す」「フォルダ」「プレイリスト」）。
@@ -7,8 +8,10 @@
 // カバーは選ぶとすぐ結果のファイル（.nlmf）に入れる（POST /api/bsexport/cover・窓を閉じても残る・NLM で開いても同じ）。
 // 確かめ: #bxtest（=ok・=missing・=unsupported・=run・=done・=edit・=fail・=cover・=paste・=exists）＝作り物の中身で窓を出す（サーバーに書かない）
 // → #bxtestOut（--dump-dom）
+// 画面の字は i18n.js の t・tf・th で包む（キーの頭は bx.・共通の ui.・docs/開発メモ/多言語.md）。サーバーから来る文（理由・記録）はサーバーが訳す。
 import {$, api, S} from './store.js';
 import {coverPicker, onPasteImage, testImage} from './importer.js';
+import {t, tf, th, raw} from './i18n.js';
 
 let A = null, P = null, JOB = null, timer = 0, FAKE = null, CP = null;
 let MODE = 'ready';   // ready（書き出すを強調）・done（書き出した＝閉じるを強調）
@@ -16,9 +19,11 @@ let CV = 0;           // 今のカバーの画像の版（変えたら上げる�
 const EMB = '(.nlmf)';   // .nlmf に入っているだけのカバー（ファイルが無い）の札
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const DTEXT = {Easy: 'Easy', Normal: 'Normal', Hard: 'Hard', Expert: 'Expert', ExpertPlus: 'Expert+'};
-const INFO = [['songName', '曲名', true], ['songSubName', 'サブタイトル', false], ['songAuthorName', 'アーティスト', true],
-  ['levelAuthorName', 'マッパー（譜面の作者）', true]];
+// [項目, 札（呼ぶ時に訳す）, 要るか]
+const INFO = [['songName', () => t('bx.f.song', '曲名'), true], ['songSubName', () => t('bx.f.sub', 'サブタイトル'), false],
+  ['songAuthorName', () => t('bx.f.artist', 'アーティスト'), true], ['levelAuthorName', () => t('bx.f.mapper', 'マッパー（譜面の作者）'), true]];
 const NEW = '__new__';
+const SEP = () => t('ui.sep', '・');
 
 async function call(method, url, body) { return FAKE ? FAKE(method, url, body) : api(method, url, body); }
 const shown = () => !!$('bxDlg') && $('bxDlg').style.display === 'flex';
@@ -28,42 +33,39 @@ function build() {
   const d = document.createElement('div');
   d.id = 'bxDlg'; d.className = 'modal bx';
   d.innerHTML = `<div class="dlg">
-  <div class="dlgHead"><b>Beat Saber に書き出す</b><span class="sub" id="bxHeadSub"></span><button id="bxClose">閉じる</button></div>
+  <div class="dlgHead"><b>${th('bx.title', 'Beat Saber に書き出す')}</b><span class="sub" id="bxHeadSub"></span><button id="bxClose">${th('ui.close', '閉じる')}</button></div>
   <div class="dlgBody">
-    <p class="sub">この曲を Beat Saber で遊べる形（Info.dat・譜面・song.egg・カバー）にして、Beat Saber の曲のフォルダに書き出します。
-      NLM の形式（.nlmf）はそのまま残るので、あとから NLM で開いて直すこともできます。</p>
+    <p class="sub">${th('bx.intro', 'この曲を Beat Saber で遊べる形（Info.dat・譜面・song.egg・カバー）にして、Beat Saber の曲のフォルダに書き出します。 NLM の形式（.nlmf）はそのまま残るので、あとから NLM で開いて直すこともできます。')}</p>
     <div id="bxProblem" class="bxProblem" hidden></div>
-    <section><h3>曲の情報</h3>
+    <section><h3>${th('bx.h.info', '曲の情報')}</h3>
       <div class="bxGrid" id="bxInfo"></div>
-      <div class="bxGrid"><label for="bxPrevS">試聴</label><div class="bxNums"><input id="bxPrevS" inputmode="decimal"> 秒から
-        <input id="bxPrevD" inputmode="decimal"> 秒間<span class="sub">（曲を選ぶ画面で流れる所）</span></div>
-        <label class="bxTop">カバー画像</label><div><div id="bxCover" class="impCovers bxCovers"></div>
+      <div class="bxGrid"><label for="bxPrevS">${th('bx.prev', '試聴')}</label><div class="bxNums">${th('bx.prevRange', '{start} 秒から {dur} 秒間',
+        {start: raw('<input id="bxPrevS" inputmode="decimal">'), dur: raw('<input id="bxPrevD" inputmode="decimal">')})}<span class="sub">${th('bx.prevNote', '（曲を選ぶ画面で流れる所）')}</span></div>
+        <label class="bxTop">${th('bx.cover', 'カバー画像')}</label><div><div id="bxCover" class="impCovers bxCovers"></div>
           <div class="sub" id="bxCoverNote"></div><div class="sub" id="bxCoverMsg"></div></div></div>
-      <p class="sub">入れた情報は .nlmf にも書くので、NLM で開いても同じになります。マッパーは次の曲でも初めから入ります。</p>
+      <p class="sub">${th('bx.infoNote', '入れた情報は .nlmf にも書くので、NLM で開いても同じになります。マッパーは次の曲でも初めから入ります。')}</p>
     </section>
-    <section><h3>書き出す難易度</h3><div id="bxDiffs" class="bxDiffs"></div></section>
-    <section><h3>曲の音量</h3>
-      <label class="bxCheck"><input type="checkbox" id="bxLoud"> 曲の音量を自動でそろえる</label>
-      <div class="sub" id="bxLoudNote">音の小さい曲を、平均の音量（−9 LUFS＝カスタム曲によくある大きさ）まで上げます。音が割れない所で止め、大きい曲は下げません。
-        NLM の「自動調整」と同じ値で、.nlmf の音量補正にも書きます。</div>
-      <div class="bxSub"><label class="bxCheck"><input type="checkbox" id="bxLim"> 大きい瞬間を少し抑えて、もっと上げる（リミッター）</label>
-        <div class="sub">一番大きい瞬間に余裕が無くて上がらない曲も、大きい瞬間だけ少し抑えて −9 LUFS まで上げます（抑えるのは最大 8 dB まで・
-          −11 LUFS より小さい曲だけ）。音の形が少し変わります。この書き出しの song.egg だけに入り、NLM で書き出す時は入りません。10〜20 秒かかります。</div></div>
+    <section><h3>${th('bx.h.diffs', '書き出す難易度')}</h3><div id="bxDiffs" class="bxDiffs"></div><div id="bxMix" class="sub" style="color:var(--accent2);margin-top:6px" hidden></div></section>
+    <section><h3>${th('bx.h.loud', '曲の音量')}</h3>
+      <label class="bxCheck"><input type="checkbox" id="bxLoud"> ${th('bx.loud', '曲の音量を自動でそろえる')}</label>
+      <div class="sub" id="bxLoudNote">${th('bx.loudNote', '音の小さい曲を、平均の音量（−9 LUFS＝カスタム曲によくある大きさ）まで上げます。音が割れない所で止め、大きい曲は下げません。 NLM の「自動調整」と同じ値で、.nlmf の音量補正にも書きます。')}</div>
+      <div class="bxSub"><label class="bxCheck"><input type="checkbox" id="bxLim"> ${th('bx.lim', '大きい瞬間を少し抑えて、もっと上げる（リミッター）')}</label>
+        <div class="sub">${th('bx.limNote', '一番大きい瞬間に余裕が無くて上がらない曲も、大きい瞬間だけ少し抑えて −9 LUFS まで上げます（抑えるのは最大 8 dB まで・ −11 LUFS より小さい曲だけ）。音の形が少し変わります。この書き出しの song.egg だけに入り、NLM で書き出す時は入りません。10〜20 秒かかります。')}</div></div>
     </section>
-    <section><h3>書き出し先</h3>
-      <div class="bxGrid"><label for="bxLevels">Beat Saber の曲のフォルダ</label>
-        <div class="bxRow"><select id="bxLevels"></select><button id="bxLevelsPick">別のフォルダを選ぶ…</button></div>
-        <label for="bxFolder">フォルダ名</label><div><input id="bxFolder" spellcheck="false">
+    <section><h3>${th('bx.h.dest', '書き出し先')}</h3>
+      <div class="bxGrid"><label for="bxLevels">${th('bx.levels', 'Beat Saber の曲のフォルダ')}</label>
+        <div class="bxRow"><select id="bxLevels"></select><button id="bxLevelsPick">${th('bx.levelsPick', '別のフォルダを選ぶ…')}</button></div>
+        <label for="bxFolder">${th('bx.folder', 'フォルダ名')}</label><div><input id="bxFolder" spellcheck="false">
           <div class="sub" id="bxPath"></div><div class="sub bad" id="bxExists" hidden></div></div></div>
     </section>
-    <section><h3>プレイリスト</h3>
-      <label class="bxCheck"><input type="checkbox" id="bxPlOn" checked> プレイリストに入れる</label>
-      <div class="bxRow" id="bxPlRow"><select id="bxPl"></select><input id="bxPlNew" placeholder="新しいプレイリストの名前" hidden></div>
+    <section><h3>${th('bx.h.pl', 'プレイリスト')}</h3>
+      <label class="bxCheck"><input type="checkbox" id="bxPlOn" checked> ${th('bx.plOn', 'プレイリストに入れる')}</label>
+      <div class="bxRow" id="bxPlRow"><select id="bxPl"></select><input id="bxPlNew" placeholder="${th('bx.plNew', '新しいプレイリストの名前')}" hidden></div>
       <div class="sub" id="bxPlNote"></div>
     </section>
-    <div id="bxRun" class="bxRun" hidden><div class="bxRunHead">書き出しの記録</div><pre id="bxLog" class="bxLog"></pre><div id="bxRunLabel" class="bxRunNow"></div></div>
+    <div id="bxRun" class="bxRun" hidden><div class="bxRunHead">${th('bx.log', '書き出しの記録')}</div><pre id="bxLog" class="bxLog"></pre><div id="bxRunLabel" class="bxRunNow"></div></div>
     <div id="bxDone" class="bxDone" hidden></div>
-    <div class="bxFoot"><span id="bxFootMsg" class="sub"></span><button id="bxFootClose">閉じる</button><button id="bxGo" class="main">書き出す</button></div>
+    <div class="bxFoot"><span id="bxFootMsg" class="sub"></span><button id="bxFootClose">${th('ui.close', '閉じる')}</button><button id="bxGo" class="main">${th('bx.go', '書き出す')}</button></div>
   </div></div>`;
   document.body.appendChild(d);
   // 窓の中のキーは後ろ（タイムラインの操作）へ渡さない・Esc で閉じる。Enter はその時のボタン（書き出した後は「閉じる」に移す）
@@ -79,7 +81,7 @@ function build() {
   $('bxLevelsPick').onclick = pickLevels;
   $('bxPlOn').onchange = () => { $('bxPlRow').hidden = !$('bxPlOn').checked; };
   $('bxPl').onchange = () => { $('bxPlNew').hidden = $('bxPl').value !== NEW; };
-  CP = coverPicker($('bxCover'), {prefix: 'bxCov', api: call, url: coverUrl, name: c => c === nowKey() ? '今のカバー' : String(c).split(/[\\/]/).pop(),
+  CP = coverPicker($('bxCover'), {prefix: 'bxCov', api: call, url: coverUrl, name: c => c === nowKey() ? t('bx.cov.now', '今のカバー') : String(c).split(/[\\/]/).pop(),
     none: () => !P || !P.covers || P.covers.now == null, pick: pickCover, say: coverMsg, locked: () => !!JOB || !P || !P.covers});
   onPasteImage(() => shown() && !JOB && !!(P && P.covers), blob => CP.paste(blob));
 }
@@ -98,21 +100,21 @@ function renderCover() {
   const cv = P && P.covers;
   if (!cv) {   // 様子が分からない（前の版のサーバー・読めない .nlmf）＝前のとおり文字だけ
     const p = P && P.plan;
-    $('bxCover').innerHTML = p && p.info.cover ? `✓ ${esc(p.info.cover.split(/[\\/]/).pop())}` : p && p.info.cover_embedded ? '✓ .nlmf に入っている画像'
-      : '<span class="sub">なし（NLM で入れられます。無くても書き出せます）</span>';
+    $('bxCover').innerHTML = p && p.info.cover ? `✓ ${esc(p.info.cover.split(/[\\/]/).pop())}` : p && p.info.cover_embedded ? th('bx.cov.embedded', '✓ .nlmf に入っている画像')
+      : `<span class="sub">${th('bx.cov.none', 'なし（NLM で入れられます。無くても書き出せます）')}</span>`;
     $('bxCoverNote').textContent = '';
     return;
   }
   const l = coverList();
   CP.set(l.covers, l.sel);
-  const sz = cv.size ? `・${cv.size[0]}×${cv.size[1]}` : '';
-  $('bxCoverNote').textContent = (cv.now == null ? 'カバー画像はまだありません（無くても書き出せます）。画像'
-    : `今のカバー: ${cv.now ? cv.name : `.nlmf に入っている画像（${cv.name || '名前なし'}）`}${sz}。ほかの画像`)
-    + 'を選ぶ・貼り付けると、すぐ結果のファイル（.nlmf）に入ります（書き出しに使い、NLM で開いても同じ）。';
+  const sz = cv.size ? tf('bx.cov.size', '・{w}×{h}', {w: cv.size[0], h: cv.size[1]}) : '';
+  $('bxCoverNote').textContent = cv.now == null ? t('bx.cov.noteNone', 'カバー画像はまだありません（無くても書き出せます）。画像を選ぶ・貼り付けると、すぐ結果のファイル（.nlmf）に入ります（書き出しに使い、NLM で開いても同じ）。')
+    : tf('bx.cov.noteNow', '今のカバー: {name}{size}。ほかの画像を選ぶ・貼り付けると、すぐ結果のファイル（.nlmf）に入ります（書き出しに使い、NLM で開いても同じ）。',
+      {name: cv.now ? cv.name : tf('bx.cov.embName', '.nlmf に入っている画像（{name}）', {name: cv.name || t('bx.cov.noName', '名前なし')}), size: sz});
 }
 async function pickCover(c) {
   if (!c || c === nowKey()) return false;   // 「なし」は今がなしの時だけ出る（外す操作は無い）
-  coverMsg('カバーを入れています…');
+  coverMsg(t('bx.cov.setting', 'カバーを入れています…'));
   try {
     const r = await call('POST', '/api/bsexport/cover', {file: S.file, path: c});
     const np = r.plan || {};
@@ -121,31 +123,32 @@ async function pickCover(c) {
     if (P.plan && np.plan) { P.plan.info.cover = np.plan.info.cover; P.plan.info.cover_embedded = np.plan.info.cover_embedded; }
     CV++;
     renderCover(); renderProblem(); touched(); check();
-    coverMsg(`カバーを変えました（${String(r.cover || c).split(/[\\/]/).pop()}・結果のファイルに入れました）`);
-    if (A) A.status('カバー画像を変えた: ' + String(r.cover || c).split(/[\\/]/).pop());
+    const nm = String(r.cover || c).split(/[\\/]/).pop();
+    coverMsg(tf('bx.cov.changed', 'カバーを変えました（{name}・結果のファイルに入れました）', {name: nm}));
+    if (A) A.status(tf('bx.cov.status', 'カバー画像を変えた: {name}', {name: nm}));
     return coverList();
-  } catch (e) { coverMsg('カバーを変えられませんでした: ' + e.message, true); return false; }
+  } catch (e) { coverMsg(tf('bx.cov.fail', 'カバーを変えられませんでした: {err}', {err: e.message}), true); return false; }
 }
 
 // フォルダ名の決まり（NLM の sanitizeFolderName＝automap/bs_export.sanitize_folder と同じ・英数字と一部の記号だけ）
 const safe = s => String(s || '').replace(/[^A-Za-z0-9 \-_.()\[\]&'!+,]/g, '').trim().slice(0, 80);
-const BLOCK = {audio: '曲の音源が見つかりません（音源のファイルを動かした・消した？ NLM で開いて音源を選び直してください）',
-  ffmpeg: 'この音源の形式（m4a など）は ffmpeg が要ります（"winget install Gyan.FFmpeg" でインストールしてアプリを起動し直すか、flac・wav・mp3・ogg の音源で取り込み直してください）',
-  diffs: '書き出せる難易度がありません（ノーツのある難易度が無い）'};
+const BLOCK = () => ({audio: t('bx.block.audio', '曲の音源が見つかりません（音源のファイルを動かした・消した？ NLM で開いて音源を選び直してください）'),
+  ffmpeg: t('bx.block.ffmpeg', 'この音源の形式（m4a など）は ffmpeg が要ります（"winget install Gyan.FFmpeg" でインストールしてアプリを起動し直すか、flac・wav・mp3・ogg の音源で取り込み直してください）'),
+  diffs: t('bx.block.diffs', '書き出せる難易度がありません（ノーツのある難易度が無い）')});
 
 // 書き出せない理由（サーバーの blocking）。'diffs' は「書き出す印の付いた難易度が無い」＝ノーツのある難易度があれば下のチェックで選べるので止めない
 // （2026-11-17・前は印が全部外れているとチェックしても書き出せず、字も「ノーツのある難易度が無い」と違っていた）
-const blocks = p => (p.blocking || []).filter(k => BLOCK[k] && !(k === 'diffs' && (p.diffs || []).some(d => d.notes > 0)));
+const blocks = p => (p.blocking || []).filter(k => BLOCK()[k] && !(k === 'diffs' && (p.diffs || []).some(d => d.notes > 0)));
 function renderProblem() {
-  const p = P.plan;
-  const unsup = p ? [...(p.unsupported || []), ...blocks(p).map(k => BLOCK[k])] : [];
+  const p = P.plan, B = BLOCK();
+  const unsup = p ? [...(p.unsupported || []), ...blocks(p).map(k => B[k])] : [];
   const prob = $('bxProblem');
   prob.hidden = !(P.error || unsup.length || (p && (p.warnings || []).length));
   prob.className = 'bxProblem' + (P.error || unsup.length ? ' bad' : '');
   prob.innerHTML = P.error ? esc(P.error)
-    : (p.unsupported || []).length ? `<b>この譜面は NLM で書き出してください</b>（直接の書き出しにまだ対応していない物が入っています）<ul>${unsup.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
-    : unsup.length ? `<b>このままでは書き出せません</b><ul>${unsup.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
-    : (p.warnings || []).map(x => `<div>注意: ${esc(x)}</div>`).join('');
+    : (p.unsupported || []).length ? `${th('bx.prob.nlm', '{b}この譜面は NLM で書き出してください{/b}（直接の書き出しにまだ対応していない物が入っています）')}<ul>${unsup.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : unsup.length ? `${th('bx.prob.block', '{b}このままでは書き出せません{/b}')}<ul>${unsup.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`
+    : (p.warnings || []).map(x => `<div>${th('bx.warn', '注意: {x}', {x})}</div>`).join('');
 }
 
 function render() {
@@ -156,19 +159,20 @@ function render() {
   $('bxLim').checked = !!ld.limiter;
   $('bxLim').disabled = !ld.on;
   $('bxLoud').onchange = () => { $('bxLim').disabled = !$('bxLoud').checked; };
-  $('bxLoud').title = ld.gain_db ? `今の音量補正 ${ld.gain_db > 0 ? '+' : ''}${ld.gain_db} dB` : '今の音量補正 0 dB';
+  $('bxLoud').title = tf('bx.gainT', '今の音量補正 {db} dB', {db: ld.gain_db ? `${ld.gain_db > 0 ? '+' : ''}${ld.gain_db}` : '0'});
   renderProblem();
   if (!p) { $('bxGo').disabled = true; return; }
-  $('bxInfo').innerHTML = INFO.map(([k, t, req]) => `<label for="bx_${k}">${t}</label>
+  $('bxInfo').innerHTML = INFO.map(([k, lab, req]) => `<label for="bx_${k}">${esc(lab())}</label>
     <div><input id="bx_${k}" value="${esc(p.info[k] || '')}" class="${req && !p.info[k] ? 'need' : ''}">${
-      k === 'levelAuthorName' && P.plan.mapper_from_settings ? '<span class="sub">（前に入れた名前）</span>' : ''}${
-      req && !p.info[k] ? '<span class="needNote">入れてください</span>' : ''}</div>`).join('');
+      k === 'levelAuthorName' && P.plan.mapper_from_settings ? `<span class="sub">${th('bx.f.prevName', '（前に入れた名前）')}</span>` : ''}${
+      req && !p.info[k] ? `<span class="needNote">${th('bx.f.need', '入れてください')}</span>` : ''}</div>`).join('');
   INFO.forEach(([k, , req]) => { const el = $('bx_' + k); el.oninput = () => { el.classList.toggle('need', req && !el.value.trim()); check(); }; });
   $('bxPrevS').value = p.info.previewStart ?? ''; $('bxPrevD').value = p.info.previewDuration ?? '';
   coverMsg('');
   renderCover();
   $('bxDiffs').innerHTML = (p.diffs || []).filter(d => d.notes > 0).map(d => `<label class="bxCheck"><input type="checkbox" data-diff="${d.diff}"${d.export ? ' checked' : ''}>
-    ${esc(DTEXT[d.diff] || d.diff)}${d.label && d.label !== (DTEXT[d.diff] || d.diff) ? `（${esc(d.label)}）` : ''} <span class="sub">ノーツ ${d.notes}</span></label>`).join('') || '<span class="bad">ノーツのある難易度がありません</span>';
+    ${esc(DTEXT[d.diff] || d.diff)}${d.label && d.label !== (DTEXT[d.diff] || d.diff) ? th('bx.diffLabel', '（{label}）', {label: d.label}) : ''} <span class="sub">${th('bx.notesN', 'ノーツ {n}', {n: d.notes})}</span></label>`).join('')
+    || `<span class="bad">${th('bx.noDiffs', 'ノーツのある難易度がありません')}</span>`;
   $('bxDiffs').querySelectorAll('input').forEach(i => { i.onchange = check; });
   renderDest();
   $('bxFolder').value = p.folder || (P.last && P.last.folder) || safe(`${p.info.songAuthorName ? p.info.songAuthorName + '-' : ''}${p.info.songName || ''}`).replace(/^-+|-+$/g, '');
@@ -179,26 +183,27 @@ function render() {
 function renderDest() {
   const lv = $('bxLevels');
   const cands = P.candidates || [];
-  if (P.dest.levels && !cands.some(c => c.levels === P.dest.levels)) cands.unshift({levels: P.dest.levels, playlists: P.dest.playlists, kind: P.dest.kind || '設定'});
-  lv.innerHTML = cands.map(c => `<option value="${esc(c.levels)}"${c.levels === P.dest.levels ? ' selected' : ''}>${esc(c.levels)}（${esc(c.kind)}）</option>`).join('')
-    || '<option value="">（見つかりません。「別のフォルダを選ぶ」で選んでください）</option>';
+  if (P.dest.levels && !cands.some(c => c.levels === P.dest.levels)) cands.unshift({levels: P.dest.levels, playlists: P.dest.playlists, kind: P.dest.kind || t('bx.kind.cfg', '設定')});
+  lv.innerHTML = cands.map(c => `<option value="${esc(c.levels)}"${c.levels === P.dest.levels ? ' selected' : ''}>${th('bx.levelOpt', '{dir}（{kind}）', {dir: c.levels, kind: c.kind})}</option>`).join('')
+    || `<option value="">${th('bx.levelsNone', '（見つかりません。「別のフォルダを選ぶ」で選んでください）')}</option>`;
   const pls = P.playlists || [];
   const def = P.playlist_last || P.default_playlist.file;
   const hasDef = pls.some(x => x.file === P.default_playlist.file);
-  $('bxPl').innerHTML = (hasDef ? '' : `<option value="${esc(P.default_playlist.file)}" data-new="1">${esc(P.default_playlist.title)}（新しく作る）</option>`) +
-    pls.map(x => `<option value="${esc(x.file)}">${esc(x.title)}（${x.songs} 曲${x.anp ? `・このアプリで書き出した曲 ${x.anp}` : ''}）</option>`).join('') +
-    `<option value="${NEW}">新しいプレイリスト…</option>`;
+  $('bxPl').innerHTML = (hasDef ? '' : `<option value="${esc(P.default_playlist.file)}" data-new="1">${th('bx.pl.newDef', '{title}（新しく作る）', {title: P.default_playlist.title})}</option>`) +
+    pls.map(x => `<option value="${esc(x.file)}">${x.anp ? th('bx.pl.optAnp', '{title}（{n} 曲・このアプリで書き出した曲 {anp}）', {title: x.title, n: x.songs, anp: x.anp})
+      : th('bx.pl.opt', '{title}（{n} 曲）', {title: x.title, n: x.songs})}</option>`).join('') +
+    `<option value="${NEW}">${th('bx.pl.new', '新しいプレイリスト…')}</option>`;
   $('bxPl').value = [...$('bxPl').options].some(o => o.value === def) ? def : $('bxPl').options[0].value;
   $('bxPlNew').hidden = $('bxPl').value !== NEW;
-  $('bxPlNote').textContent = P.dest.playlists ? `プレイリストのフォルダ: ${P.dest.playlists}（同じフォルダ名で書き出し直した時は、プレイリストの中の前の行を置き換えます）` : '';
+  $('bxPlNote').textContent = P.dest.playlists ? tf('bx.pl.dir', 'プレイリストのフォルダ: {dir}（同じフォルダ名で書き出し直した時は、プレイリストの中の前の行を置き換えます）', {dir: P.dest.playlists}) : '';
 }
 
 function showPath() {
-  const lv = $('bxLevels').value, raw = $('bxFolder').value.trim(), f = safe(raw);
+  const lv = $('bxLevels').value, typed = $('bxFolder').value.trim(), f = safe(typed);
   const last = P && P.last, norm = s => String(s || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
   const again = last && last.folder === f && (!last.dir || norm(last.dir) === norm(`${lv}\\${f}`));   // 前回と同じ場所（曲のフォルダも同じ）
-  $('bxPath').textContent = (lv && f ? `→ ${lv}\\${f}` + (again ? `（前回 ${String(last.at || '').replace('T', ' ').slice(0, 16)} に書き出したフォルダ＝上書きします）` : '') : '') +
-    (raw && f !== raw ? `　※フォルダ名に使えるのは英数字と空白・- _ . ( ) [ ] & ' ! + , だけです（NLM と同じ決まり）。使えない字は落とします` : '');
+  $('bxPath').textContent = (lv && f ? `→ ${lv}\\${f}` + (again ? tf('bx.path.again', '（前回 {at} に書き出したフォルダ＝上書きします）', {at: String(last.at || '').replace('T', ' ').slice(0, 16)}) : '') : '') +
+    (typed && f !== typed ? t('bx.path.bad', '　※フォルダ名に使えるのは英数字と空白・- _ . ( ) [ ] & \' ! + , だけです（NLM と同じ決まり）。使えない字は落とします') : '');
   askExists(lv, f, !!again);
   check();
 }
@@ -218,8 +223,9 @@ function askExists(lv, f, again) {
     try { r = await call('GET', `/api/bsexport/exists?levels=${encodeURIComponent(lv)}&folder=${encodeURIComponent(f)}`); } catch (e) { r = null; }
     if (seq !== exSeq) return;
     exKey = key;
-    const inside = r && r.song ? `（中は「${r.song}」${r.author ? `・${r.author}` : ''}${r.anp ? '・このアプリで書き出した譜面' : ''}）` : '';
-    el.textContent = r && r.exists ? `同じ名前のフォルダがあります${inside}。ほかの譜面なら上書きされます。` : '';
+    const inside = r && r.song ? tf('bx.ex.in', '（中は{what}）', {what: [tf('bx.ex.song', '「{song}」', {song: r.song}), r.author || '',
+      r.anp ? t('bx.ex.anp', 'このアプリで書き出した譜面') : ''].filter(Boolean).join(SEP())}) : '';
+    el.textContent = r && r.exists ? tf('bx.ex.msg', '同じ名前のフォルダがあります{inside}。ほかの譜面なら上書きされます。', {inside}) : '';
     el.hidden = !(r && r.exists);
   }, EX_WAIT);
 }
@@ -239,15 +245,25 @@ function values() {
   return {changes: ch, diffs, playlist, folder: safe($('bxFolder').value), levels: $('bxLevels').value};
 }
 
+// 基準と作り方の違う派生（2026-11-30・サーバーの make_mix＝versions.derived_old）を基準と一緒に書き出そうとしている時の 1 行の注意（止めない）
+function mixNote(diffs) {
+  const m = P.make_mix, el = $('bxMix'); if (!el) return '';
+  const old = m && diffs.includes(m.base_diff) ? (m.diffs || []).filter(x => diffs.includes(x.diff)) : [];
+  el.textContent = old.length ? tf('bx.mix', '注意: {diffs} は前の作り方のまま（基準と作り方が違う）＝このまま書き出すと作り方の混ざった譜面になる。そろえるには「難易度を展開」で作り直してから書き出す（このまま書き出すこともできる）',
+    {diffs: old.map(x => x.text).join(SEP())}) : '';
+  el.hidden = !old.length;
+  return el.textContent;
+}
 function check() {
   if (!P || !P.plan) return;
-  const v = values(), miss = INFO.filter(([k, , req]) => req && !v.changes[k]).map(([, t]) => t);
-  const why = (P.plan.unsupported || []).length ? 'この譜面は NLM で書き出してください'
-    : blocks(P.plan).length ? 'このままでは書き出せません（上の理由）'
-    : !v.levels ? 'Beat Saber の曲のフォルダを選んでください' : !v.folder ? 'フォルダ名を入れてください（英数字と - _ . など）'
-    : !v.diffs.length ? '書き出す難易度を選んでください' : miss.length ? `入れてください: ${miss.join('・')}` : '';
+  const v = values(), miss = INFO.filter(([k, , req]) => req && !v.changes[k]).map(([, lab]) => lab());
+  mixNote(v.diffs);
+  const why = (P.plan.unsupported || []).length ? t('bx.why.nlm', 'この譜面は NLM で書き出してください')
+    : blocks(P.plan).length ? t('bx.why.block', 'このままでは書き出せません（上の理由）')
+    : !v.levels ? t('bx.why.levels', 'Beat Saber の曲のフォルダを選んでください') : !v.folder ? t('bx.why.folder', 'フォルダ名を入れてください（英数字と - _ . など）')
+    : !v.diffs.length ? t('bx.why.diffs', '書き出す難易度を選んでください') : miss.length ? tf('bx.why.miss', '入れてください: {list}', {list: miss.join(SEP())}) : '';
   $('bxGo').disabled = !!why || !!JOB;
-  $('bxFootMsg').textContent = JOB ? '書き出しています…' : why;
+  $('bxFootMsg').textContent = JOB ? t('bx.running', '書き出しています…') : why;
   $('bxFootMsg').classList.toggle('bad', !!why && !JOB);
   if (P.covers) $('bxCover').querySelectorAll('button').forEach(b => { b.disabled = !!JOB; });   // 書き出している間はカバーを変えられない
 }
@@ -258,8 +274,8 @@ function setMode(m) {
   const done = m === 'done';
   $('bxGo').classList.toggle('main', !done);
   $('bxFootClose').classList.toggle('main', done);
-  $('bxGo').textContent = done ? 'もう一度書き出す' : '書き出す';
-  $('bxGo').title = done ? '同じ設定でもう一度書き出す（前に書き出したフォルダは上書き）' : '';
+  $('bxGo').textContent = done ? t('bx.again', 'もう一度書き出す') : t('bx.go', '書き出す');
+  $('bxGo').title = done ? t('bx.againT', '同じ設定でもう一度書き出す（前に書き出したフォルダは上書き）') : '';
   if (done) $('bxFootClose').focus();   // Enter で押されるのも「閉じる」に（「書き出す」に当たったままだと Enter でまた書き出した）
 }
 function touched() { if (MODE === 'done' && !JOB) setMode('ready'); }
@@ -298,9 +314,9 @@ function showLog(j) {
   const b = body(), bEnd = b.scrollHeight - b.scrollTop - b.clientHeight < 48;   // 窓の中身も（記録が伸びても下の「書き出しています…」が見えるように）
   const lines = String(j.log || '').replace(/\s+$/, '').split('\n').filter((l, i, a) => l.trim() || (i && a[i - 1].trim()));
   let html = lines.map(l => l.startsWith('== ') ? `<span class="bxStep">▶ ${esc(l.slice(3))}</span>` : esc(l)).join('\n');
-  const took = j.took != null ? `（${j.took} 秒）` : '';
-  if (j.state === 'done') html += `\n<b class="ok">✓ 書き出しました${took}</b>`;
-  else if (j.state !== 'running') html += `\n<b class="bad">✗ ${j.cancelled ? '止めました' : '書き出せませんでした'}${took}</b>`;
+  const took = j.took != null ? tf('bx.took', '（{n} 秒）', {n: j.took}) : '';
+  if (j.state === 'done') html += `\n<b class="ok">${th('bx.log.done', '✓ 書き出しました{took}', {took})}</b>`;
+  else if (j.state !== 'running') html += `\n<b class="bad">${j.cancelled ? th('bx.log.stopped', '✗ 止めました{took}', {took}) : th('bx.log.fail', '✗ 書き出せませんでした{took}', {took})}</b>`;
   el.innerHTML = html;
   if (atEnd) el.scrollTop = el.scrollHeight;
   $('bxRunLabel').textContent = j.state === 'running' ? `${(j.steps || [])[j.step] || ''}…` : '';
@@ -314,16 +330,17 @@ function showDone(j) {
   if (j.state === 'done') {
     const r = j.result || {}, pl = j.playlist;
     box.className = 'bxDone ok';
-    box.innerHTML = `<div class="bxDoneHead"><span class="mk">✓</span><b>Beat Saber に書き出しました</b></div>
-      <div class="bxDoneGrid"><span>書き出したフォルダ</span><span class="bxDonePath">${esc(r.dir || '')}</span>
-      ${pl ? `<span>プレイリスト</span><span>「${esc(pl.title)}」に${pl.replaced ? '入れ直しました（前の行を置き換え）' : '入れました'}（${pl.songs} 曲）</span>` : ''}</div>
-      <div class="sub">Beat Saber を開いている時は、曲の一覧を読み直す（SongCore の Refresh・開き直す）と出てきます。</div>` +
-      ((r.warnings || []).length ? r.warnings.map(w => `<div class="bad">注意: ${esc(w)}</div>`).join('') : '');
+    box.innerHTML = `<div class="bxDoneHead"><span class="mk">✓</span><b>${th('bx.done.head', 'Beat Saber に書き出しました')}</b></div>
+      <div class="bxDoneGrid"><span>${th('bx.done.dir', '書き出したフォルダ')}</span><span class="bxDonePath">${esc(r.dir || '')}</span>
+      ${pl ? `<span>${th('bx.h.pl', 'プレイリスト')}</span><span>${pl.replaced ? th('bx.done.plRe', '「{title}」に入れ直しました（前の行を置き換え）（{n} 曲）', {title: pl.title, n: pl.songs})
+        : th('bx.done.plIn', '「{title}」に入れました（{n} 曲）', {title: pl.title, n: pl.songs})}</span>` : ''}</div>
+      <div class="sub">${th('bx.done.hint', 'Beat Saber を開いている時は、曲の一覧を読み直す（SongCore の Refresh・開き直す）と出てきます。')}</div>` +
+      ((r.warnings || []).length ? r.warnings.map(w => `<div class="bad">${th('bx.warn', '注意: {x}', {x: w})}</div>`).join('') : '');
   } else {
     const ls = String(j.log || '').trim().split('\n').map(s => s.trim()).filter(Boolean), why = j.cancelled ? '' : (ls[ls.length - 1] || '');
     box.className = 'bxDone bad';
-    box.innerHTML = `<div class="bxDoneHead"><span class="mk">✗</span><b>${j.cancelled ? '書き出しを止めました' : '書き出せませんでした'}</b></div>` +
-      (why ? `<div class="bxDoneWhy">${esc(why)}</div>` : '') + '<div class="sub">理由は上の記録の最後にあります。直してから、もう一度「書き出す」を押してください。</div>';
+    box.innerHTML = `<div class="bxDoneHead"><span class="mk">✗</span><b>${j.cancelled ? th('bx.done.stopped', '書き出しを止めました') : th('bx.done.fail', '書き出せませんでした')}</b></div>` +
+      (why ? `<div class="bxDoneWhy">${esc(why)}</div>` : '') + `<div class="sub">${th('bx.done.failHint', '理由は上の記録の最後にあります。直してから、もう一度「書き出す」を押してください。')}</div>`;
   }
   box.hidden = false;
 }
@@ -340,10 +357,10 @@ function watch(id) {
     JOB = null;
     showDone(j);
     if (j.state === 'done') {
-      if (A) A.status('Beat Saber に書き出した: ' + ((j.result || {}).dir || ''));
-      const t = new Date();   // この PC の時刻で（サーバーの記録＝<out>/.export と同じ・toISOString は世界時で 9 時間ずれた）
+      if (A) A.status(tf('bx.status', 'Beat Saber に書き出した: {dir}', {dir: (j.result || {}).dir || ''}));
+      const now = new Date();   // この PC の時刻で（サーバーの記録＝<out>/.export と同じ・toISOString は世界時で 9 時間ずれた）
       P.last = {folder: values().folder, dir: (j.result || {}).dir || '',   // dir＝書き出した場所（曲のフォルダも同じ時だけ「前回のフォルダ」）
-        at: new Date(t - t.getTimezoneOffset() * 60000).toISOString().slice(0, 19)};
+        at: new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19)};
       showPath();
       setMode('done');
     } else setMode('ready');
@@ -361,7 +378,7 @@ export async function open() {
     $('bxRun').hidden = true; $('bxLog').innerHTML = ''; $('bxDone').hidden = true;
     setMode('ready');
   }
-  $('bxGo').disabled = true; $('bxFootMsg').textContent = '読んでいます…';
+  $('bxGo').disabled = true; $('bxFootMsg').textContent = t('bx.reading', '読んでいます…');
   try { P = await call('GET', `/api/bsexport/plan?file=${encodeURIComponent(S.file)}`); render(); }
   catch (e) { $('bxFootMsg').textContent = e.message; }
 }
@@ -390,11 +407,17 @@ function fakeImg(key) {   // 作り物の画像（名前ごとに色を変えた
 }
 export async function selfTest(kind) {
   kind = String(kind || 'ok').split('&')[0];
+  if (kind === 'real') {   // 本物の答えで窓を開くだけ（書き出さない・画像用・2026-11-30）→ #bxtestOut
+    await open(); await new Promise(r => setTimeout(r, EX_WAIT + 150));
+    const out = document.createElement('pre'); out.id = 'bxtestOut'; out.style.display = 'none';
+    out.textContent = [`kind=real`, `mix=${$('bxMix').hidden ? '' : $('bxMix').textContent}`, `go=${$('bxGo').disabled ? 'disabled' : 'enabled'}`].join('\n');
+    document.body.appendChild(out); return;
+  }
   const nocover = kind === 'missing';
   const info = {songName: '桃源郷', songSubName: '', songAuthorName: 'yama', levelAuthorName: nocover ? '' : 'Oz', bpm: 129,
     previewStart: 40.6, previewDuration: 10, environment: 'DefaultEnvironment', cover: nocover ? null : 'C:\\x\\桃源郷.jpg'};
   const plan = {info, folder: nocover ? '' : 'yama-togenkyo', dest: '', missing: nocover ? ['levelAuthorName', 'folder', 'cover'] : [],
-    unsupported: kind === 'unsupported' ? ['Music の配置を切り貼りしている（NLM の曲の流れの画面）'] : [], warnings: [],
+    unsupported: kind === 'unsupported' ? [t('srv.bx.e.coverFit', 'カバー画像の補正（NLM の「カバー画像の補正」）は写していない')] : [], warnings: [],
     diffs: [{diff: 'ExpertPlus', label: '', notes: 812, export: true}, {diff: 'Expert', label: '', notes: 640, export: true},
             {diff: 'Hard', label: '', notes: 455, export: false}, {diff: 'Normal', label: '', notes: 0, export: false}]};
   const covers = nocover ? {now: null, name: '', size: null, cands: ['F:\\CD\\yama\\Cover.jpg']}
@@ -404,11 +427,18 @@ export async function selfTest(kind) {
     candidates: [{levels: 'D:\\BSManager\\SharedContent\\SharedMaps\\CustomLevels', playlists: 'D:\\BSManager\\SharedContent\\Playlists', kind: 'BSManager'}],
     playlists: [{file: '100989.bplist', title: 'PracticeSong1', author: 'BeatLeader', songs: 4, anp: 0}], playlist_last: null,
     mapper_name: 'Oz', last: ['done', 'edit'].includes(kind) ? {folder: 'yama-togenkyo', at: '2026-11-03T18:00:00'} : null,
-    default_playlist: {file: 'AutoNotePlotter.bplist', title: 'Auto Note Plotter'}, covers};
-  const steps = ['曲の情報を書く', '音量をそろえる', 'Beat Saber に書き出す', 'プレイリストに入れる'];
-  const log = ['== 曲の情報を書く', '曲の情報を .nlmf にも書いた（NLM で開いても同じ）', '== 音量をそろえる',
-    '音量: 平均 -10.2 LUFS・一番大きい瞬間 -0.3 dB → 補正 +0.0 dB（一番大きい瞬間が上限）。.nlmf の音量補正にも書いた（NLM の「自動調整」と同じ値）',
-    '== Beat Saber に書き出す', 'カバー画像: cover.jpg', 'song.egg: 作った（3 分 49 秒）', 'Info.dat・ExpertPlusStandard.dat・ExpertStandard.dat'];
+    default_playlist: {file: 'AutoNotePlotter.bplist', title: 'Auto Note Plotter'}, covers,
+    // =mix＝基準と作り方の違う派生（Expert）を基準と一緒に書き出す見本（1 行の注意・止めない）
+    make_mix: kind === 'mix' ? {base: [t('srv.ver.mk.drum', 'ドラムの両手'), t('srv.ver.mk.box', '手本の箱')].join(t('ui.sep', '・')), base_diff: 'ExpertPlus',
+      diffs: [{diff: 'Expert', text: 'Expert', was: t('srv.ver.mk.old', '前の作り')}]} : null};
+  // 段の名前と記録の行はサーバーの答えの写し＝本物と同じキー・同じ既定の文で引く（app/bsexport.py の start・automap/bs_export.py・2026-12-06）
+  const steps = [t('srv.bx.step.info', '曲の情報を書く'), t('srv.bx.step.loud', '音量をそろえる'), t('srv.bx.step.write', 'Beat Saber に書き出す'), t('srv.bx.step.pl', 'プレイリストに入れる')];
+  const DEST = 'D:\\BSManager\\SharedContent\\SharedMaps\\CustomLevels';
+  const log = [`== ${steps[0]}`, t('srv.bx.infoSaved', '曲の情報を .nlmf にも書いた（NLM で開いても同じ）'), `== ${steps[1]}`,
+    tf('srv.bx.loud.done', '音量: 平均 {lufs} LUFS・一番大きい瞬間 {peak} dB → 補正 {db} dB（{why}）。.nlmf の音量補正にも書いた（NLM の「自動調整」と同じ値）',
+      {lufs: '-10.2', peak: '-0.3', db: '+0.0', why: t('srv.bx.loud.by.noRoom', '一番大きい瞬間に余裕が無いので上げない')}),
+    `== ${steps[2]}`, tf('srv.bx.e.cover', 'カバー画像: {name}', {name: 'cover.jpg'}), tf('srv.bx.e.egg', 'song.egg を作る（{sec} 秒・{sr} Hz・{ch} ch）…', {sec: '229.4', sr: 44100, ch: 2}),
+    tf('srv.bx.e.done', '書き出した: {dir}（{files}）', {dir: DEST + '\\yama-togenkyo', files: 'Info.dat / ExpertPlusStandard.dat / ExpertStandard.dat'})];
   const posted = [], asked = [];
   FAKE = async (m, url, b) => {
     if (url.startsWith('/api/bsexport/plan')) return data;
@@ -427,9 +457,9 @@ export async function selfTest(kind) {
     if (url.startsWith('/api/job')) {
       if (kind === 'run') return {state: 'running', steps, step: 2, log: log.slice(0, 6).join('\n') + '\n'};
       if (kind === 'fail') return {state: 'error', steps, step: 2, took: 2.1,
-        log: log.slice(0, 5).join('\n') + '\n\n書き出し先のフォルダが無い: D:\\BSManager\\SharedContent\\SharedMaps\\CustomLevels'};
+        log: log.slice(0, 5).join('\n') + '\n\n' + tf('srv.bx.e.noRoot', '書き出し先のフォルダが無い: {dir}', {dir: DEST})};
       return {state: 'done', steps, step: 3, took: 4.2,
-        log: log.join('\n') + '\n== プレイリストに入れる\nプレイリスト「Auto Note Plotter」に入れた（1 曲）\n',
+        log: log.join('\n') + `\n== ${steps[3]}\n` + tf('srv.bx.pl.in', 'プレイリスト「{title}」に入れた（{n} 曲）', {title: 'Auto Note Plotter', n: 1}) + '\n',
         result: {dir: 'D:\\BSManager\\SharedContent\\SharedMaps\\CustomLevels\\yama-togenkyo', hash: 'abc', files: [], warnings: []},
         playlist: {title: 'Auto Note Plotter', songs: 1, replaced: false}};
     }
@@ -440,7 +470,7 @@ export async function selfTest(kind) {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   if (['run', 'done', 'edit', 'fail'].includes(kind)) { await go(); await wait(300); }
   if (kind === 'edit') { const f = $('bxFolder'); f.value = 'yama-togenkyo-2'; f.dispatchEvent(new Event('input', {bubbles: true})); await wait(50); }
-  if (kind === 'cover') { const t = [...$('bxCover').querySelectorAll('.impCov[data-c]')].find(b => b.dataset.c.endsWith('Cover.jpg')); if (t) t.click(); await wait(300); }
+  if (kind === 'cover') { const tg = [...$('bxCover').querySelectorAll('.impCov[data-c]')].find(b => b.dataset.c.endsWith('Cover.jpg')); if (tg) tg.click(); await wait(300); }
   if (kind === 'paste') { await CP.paste(await testImage()); await wait(300); }
   if (kind === 'exists') { const f = $('bxFolder'); for (const c of ['yama-t', 'yama-togen', 'yama-togenkyo']) {   // 続けて打つ＝聞くのは最後の 1 回だけ
     f.value = c; f.dispatchEvent(new Event('input', {bubbles: true})); await wait(60); } }
@@ -452,7 +482,7 @@ export async function selfTest(kind) {
     `mode=${MODE}`, `foot=${$('bxFootMsg').textContent}`,
     `path=${$('bxPath').textContent}`, `exists=${$('bxExists').hidden ? '' : $('bxExists').textContent}`, `asked=${asked.join(' | ')}`,
     `pl=${$('bxPl').selectedOptions[0] && $('bxPl').selectedOptions[0].textContent}`,
-    `problem=${$('bxProblem').hidden ? '' : $('bxProblem').textContent.replace(/\s+/g, ' ')}`,
+    `problem=${$('bxProblem').hidden ? '' : $('bxProblem').textContent.replace(/\s+/g, ' ')}`, `mix=${$('bxMix').hidden ? '' : $('bxMix').textContent}`,
     `cover=${CP.list().map(c => (c === CP.get() ? '*' : '') + String(c).split(/[\\/]/).pop()).join(' | ')}`,
     `coverNote=${$('bxCoverNote').textContent}`, `coverMsg=${$('bxCoverMsg').textContent}`, `posted=${posted.join(' | ')}`,
     `run=${$('bxRun').hidden ? '' : $('bxRunLabel').textContent}`, `logLast=${lg.textContent.trim().split('\n').pop()}`,

@@ -1,14 +1,36 @@
-// 分けた音（歌・ドラム・ベース・その他）を4つ同時に鳴らす。<audio> を4つ並べ、1つ目を時刻の基準にしてずれを直し続ける。
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
+// 分けた音（歌・ドラム・ベース・その他）を4つ同時に鳴らす。<audio> を4つ並べ、1つ目（歌）を時刻の基準にしてずれを直し続ける。
 // 埋め込みのリプレイとつないでいる間（P.link・js/replaypane.js・2026-11-15）は、時刻の元はリプレイ: 自分の音は鳴らさず、リプレイの時刻に
 // 合わせて S.t を動かす（follow）。再生・停止・位置を変える（seek・帯・キー・区間の再生）はリプレイへ送る（P.link.play／pause／seek）。
+// そろえ方（2026-12-01・利用者「再生中に目盛り・帯で位置を動かすと音楽とノーツの同期が取れない」）: 再生中に 1 つの音だけ currentTime を
+// 入れ直さない（入れたその音だけシークで止まり、止まった分また遅れて、次の直しでまた入れ直す、をくり返した＝見えない Edge で 0.3 秒ごとに
+// 3 つの音を入れ直し続け、歌から 60〜73ms 遅れたまま・直す閾値 40ms 未満の 20ms のずれは残ったまま）。再生中の位置の変更・▶・大きなずれは
+// 4 つを止めて同じ位置に入れ、4 つとも読めたら同じ処理の中で鳴らし始める（startAt）。小さなずれはその音の速さを少しだけ変えて寄せる。
 import {S, emit} from './store.js';
+import {W} from './uiwords.js';   // 画面の字（パートの名前＝共通の ui. の言葉・docs/開発メモ/多言語.md）
 
-export const STEM = [{k: 'vocals', n: '歌', c: '--voc'}, {k: 'drums', n: 'ドラム', c: '--drm'}, {k: 'bass', n: 'ベース', c: '--bas'}, {k: 'other', n: 'その他', c: '--oth'}];
+export const STEM = [{k: 'vocals', n: W.vocals(), c: '--voc'}, {k: 'drums', n: W.drums(), c: '--drm'},
+                     {k: 'bass', n: W.bass(), c: '--bas'}, {k: 'other', n: W.other(), c: '--oth'}];   // n＝画面の名前
 // link＝つないだリプレイ（{play(), pause(), seek(t)}・t＝この画面の時刻）・remote＝リプレイが再生中か（上の ▶ の形）
-export const P = {au: [], on: [true, true, true, true], playing: false, stopAt: null, vol: 1, link: null, remote: false};
+// wait＝4 つをそろえて鳴らし始めるのを待っている（startAt・playing は true のまま＝▶ の形は再生中・S.t は動かした先で止まる）
+export const P = {au: [], on: [true, true, true, true], playing: false, stopAt: null, vol: 1, link: null, remote: false, wait: false};
 let raf = 0;
+// seq＝一番新しいそろえの番号（続けて動かした時は一番新しい物だけが鳴らし始める・止める・曲を開く・つなぐで取り消す）・
+// from＝鳴らし始めた位置・steady＝鳴らし始めた後の時刻の進みが落ち着いた（sounding・watchSteady）・stat＝数（#pstest）
+const SYNC = {seq: 0, from: 0, t0: 0, steady: false, q: null, n: 0, since: 0, stat: {starts: 0, resyncs: 0, timeouts: 0, lastWait: 0}};
+const WAIT_MAX = 3000;       // 4 つが読めるのを待つ上限（ms）・過ぎたら読めた物から鳴らす（読めない音は下のずれ直しがそろえ直す）
+const READY_EV = ['seeked', 'canplay', 'canplaythrough', 'loadeddata', 'error'];
+const RESYNC_DRIFT = 0.15;   // 歌からこれより大きくずれた音があれば 4 つをそろえ直す（秒）
+const RESYNC_WAIT = 1000;    // 再生中にどれかが読み込み待ち（readyState＜3）のままこれより長ければそろえ直す（ms）
+// 小さなずれの寄せ方: ずれ RATE_ON 秒から寄せ始め RATE_OFF 秒で戻す・速さの差＝ずれ×RATE_GAIN（0.5% 刻み・上限 RATE_MAX）。鳴らし始めて
+// 時刻の進みが落ち着くまで（steady）は寄せない（進み始めは音ごとに 10ms ほど前後する）。速さを 1 から変えた時、その音は 20〜30ms 遅れる
+// （Chrome が音の高さを保って速さを変える処理に切り替わる・見えない Edge）＝遅れた音は一度さらに遅れてから寄る
+const RATE_ON = 0.012, RATE_OFF = 0.004, RATE_GAIN = 2, RATE_MAX = 0.05;
+// 落ち着いた: 歌の時刻と時計（performance.now）の差が STEADY_N コマ続けて STEADY_TOL 秒以内・進み始めて STEADY_MAX ms たったら必ず
+const STEADY_TOL = 0.003, STEADY_N = 3, STEADY_MAX = 500;
 
 export function load(D) {
+  SYNC.seq++; P.wait = false;
   P.au.forEach(a => { a.pause(); a.src = ''; });
   P.au = STEM.map(s => { const a = new Audio(window.anpUrl(D.src[s.k])); a.preload = 'auto'; return a; });   // ?k=＝合言葉（js/key.js）
   P.au[0].addEventListener('ended', ended);
@@ -20,33 +42,73 @@ export function now() { return P.link ? S.t : P.au[0] ? P.au[0].currentTime : 0;
 export function applyOn() { P.au.forEach((a, i) => { a.muted = !P.on[i]; a.volume = P.vol; }); emit('player'); }
 export function setVolume(v) { P.vol = Math.max(0, Math.min(1, v)); applyOn(); }
 export const busyPlaying = () => P.playing || (!!P.link && P.remote);   // 鳴っているか（自分の音かつないだリプレイ）
-export async function play() {
+// 自分の音が本当に鳴っているか（切る音の予約・preview.js の clickTick）: 再生中で、そろえて待っている間でなく、鳴らし始めた後の時刻の進みが
+// 落ち着いた（watchSteady）。play() の後しばらく時刻は止まり、進み始めの 0.1 秒ほどは時計より先に出てから止まる（見えない Edge で時計との差が
+// 落ち着いた後より 40〜50ms 大きい）＝その間に時計の差を取ると、1.5 秒先まで予約した音が 20〜88ms 早く鳴った（再生の始め・動かした後）
+export const sounding = () => P.playing && !P.wait && !P.link && !!P.au[0] && !P.au[0].paused && SYNC.steady;
+function watchSteady() {   // 毎コマ（loop の step）
+  const a0 = P.au[0];
+  if (SYNC.steady || P.wait || !a0 || a0.paused || a0.currentTime <= SYNC.from + 0.002) return;
+  const ms = performance.now(), q = a0.currentTime - ms / 1000;
+  if (!SYNC.since) SYNC.since = ms;
+  SYNC.n = SYNC.q != null && Math.abs(q - SYNC.q) < STEADY_TOL ? SYNC.n + 1 : 0;
+  SYNC.q = q;
+  if (SYNC.n >= STEADY_N || ms - SYNC.since > STEADY_MAX) SYNC.steady = true;
+}
+
+// 4 つを止めて同じ位置 t に入れ、4 つとも読めたら（seeked かつ readyState≥3・上限 WAIT_MAX）同じ処理の中で鳴らし始める
+function startAt(t) {
+  const my = ++SYNC.seq, au = P.au;
+  P.wait = true; SYNC.from = t; SYNC.t0 = performance.now(); SYNC.stat.starts++;
+  SYNC.steady = false; SYNC.q = null; SYNC.n = 0; SYNC.since = 0;
+  au.forEach(a => { a.pause(); a.playbackRate = 1; a.currentTime = t; });
+  let timer = 0;
+  const ready = a => !!a.error || (!a.seeking && a.readyState >= 3);
+  const quit = () => { clearTimeout(timer); au.forEach(a => READY_EV.forEach(ev => a.removeEventListener(ev, check))); };
+  function check() {
+    clearTimeout(timer);
+    if (my !== SYNC.seq || au !== P.au) { quit(); return; }   // 新しいそろえ・止めた・曲を開いた・つないだ
+    const waited = performance.now() - SYNC.t0;
+    if (waited < WAIT_MAX && !au.every(ready)) { timer = setTimeout(check, 40); return; }
+    quit();
+    if (waited >= WAIT_MAX) SYNC.stat.timeouts++;
+    SYNC.stat.lastWait = waited;
+    P.wait = false;
+    au.forEach(a => a.play().catch(() => {}));
+  }
+  au.forEach(a => READY_EV.forEach(ev => a.addEventListener(ev, check)));
+  timer = setTimeout(check, 0);
+}
+export function play() {
   if (P.link) { P.link.play(); return; }
-  if (!P.au.length) return;
-  const t = now(); P.au.forEach(a => { a.currentTime = t; });
-  await Promise.all(P.au.map(a => a.play().catch(() => {})));
+  if (!P.au.length || P.playing) return;
   P.playing = true; emit('player'); loop();
+  startAt(now());
 }
 // 曲の終わりまで鳴らしたら頭に戻って続ける（停止するまでくり返す・2026-11-02 利用者）。区間の再生（playRange）は区間の終わりで止める
 function ended() {
   if (!P.playing || P.stopAt != null) { pause(); return; }
-  seek(0); play();
+  seek(0);   // 再生中＝4 つをそろえて頭から（startAt）
 }
 export function pause() {
   if (P.link) P.link.pause();
-  P.au.forEach(a => a.pause()); P.playing = false; P.stopAt = null; emit('player'); emit('frame');
+  SYNC.seq++; P.wait = false;
+  P.au.forEach(a => { a.pause(); a.playbackRate = 1; }); P.playing = false; P.stopAt = null; emit('player'); emit('frame');
 }
 export function toggle() { busyPlaying() ? pause() : play(); }
 export function seek(t) {
   if (!S.D) return;
   t = Math.max(0, Math.min(S.D.dur - 0.05, t));
-  if (P.link) P.link.seek(t); else P.au.forEach(a => { a.currentTime = t; });
+  if (P.link) P.link.seek(t);
+  else if (P.playing) startAt(t);   // 再生中: 4 つを止めてそろえ、読めたら同時に鳴らし始める（続けて動かしたら一番新しい所から）
+  else P.au.forEach(a => { a.currentTime = t; });
   S.t = t; emit('frame');
 }
 export function playRange(t0, t1) { seek(Math.max(0, t0 - 0.3)); P.stopAt = t1 + 0.2; if (!busyPlaying()) play(); }
 // つなぐ・外す（js/replaypane.js）。つなぐ時は自分の音を止める。外す時は今の位置から自分の音で続けられるようにする（再生はしない）
 export function setLink(L) {
-  if (L) { P.au.forEach(a => a.pause()); P.playing = false; cancelAnimationFrame(raf); }
+  SYNC.seq++; P.wait = false;
+  if (L) { P.au.forEach(a => { a.pause(); a.playbackRate = 1; }); P.playing = false; cancelAnimationFrame(raf); }
   P.link = L || null; P.remote = false;
   if (!L) { P.stopAt = null; P.au.forEach(a => { a.currentTime = S.t; }); }
   emit('player'); emit('frame');
@@ -63,15 +125,112 @@ export function follow(t, playing) {
 function loop() {
   cancelAnimationFrame(raf);
   const step = () => {
-    S.t = now();
+    S.t = now(); watchSteady();
     if (P.stopAt != null && S.t >= P.stopAt) { pause(); return; }
     emit('frame');
     if (P.playing) raf = requestAnimationFrame(step);
   };
   raf = requestAnimationFrame(step);
 }
-setInterval(() => {   // 4つの音のずれを直す
-  if (!P.playing) return;
-  const t = now();
-  for (let i = 1; i < P.au.length; i++) if (Math.abs(P.au[i].currentTime - t) > 0.04) P.au[i].currentTime = t;
-}, 300);
+// 4 つの音のずれを直す（歌が基準）: 小さなずれはその音の速さを少しだけ変えて寄せ（currentTime は入れない）、大きなずれ・長い読み込み待ちは
+// 4 つをそろえ直す（startAt）
+const WAITING = new WeakMap();   // 音 → 読み込み待ちになった時刻（ms）
+setInterval(() => {
+  if (!P.playing || P.wait || P.link || !P.au.length) return;
+  const au = P.au, a0 = au[0];
+  if (a0.paused || a0.ended) return;
+  const t = a0.currentTime, ms = performance.now();
+  let resync = false;
+  au.forEach((a, i) => {
+    if (a.error) return;
+    if (a.seeking || a.readyState < 3) {
+      if (!WAITING.has(a)) WAITING.set(a, ms); else if (ms - WAITING.get(a) > RESYNC_WAIT) resync = true;
+      return;
+    }
+    WAITING.delete(a);
+    if (i === 0 || a.ended || a.paused) return;
+    const d = a.currentTime - t;   // 正＝歌より進んでいる
+    if (Math.abs(d) > RESYNC_DRIFT) { resync = true; return; }
+    if (!SYNC.steady && ms - SYNC.t0 < WAIT_MAX + 1000) return;
+    const r = Math.abs(d) <= RATE_OFF || (a.playbackRate === 1 && Math.abs(d) < RATE_ON) ? 1
+      : 1 - Math.max(-RATE_MAX, Math.min(RATE_MAX, Math.round(d * RATE_GAIN * 200) / 200));
+    if (a.playbackRate !== r) a.playbackRate = r;
+  });
+  if (resync) { SYNC.stat.resyncs++; startAt(t); }
+}, 200);
+
+// ---- 確かめ（#pstest・見えない Edge で実時間に・音の自動再生を許す起動の引数が要る） ----
+// 再生 → 再生中に位置を動かす（1 回・続けて 1 秒に 10 回）・▶・区間の再生・待っている間に止める・曲の終わり → 落ち着いた後（最後に
+// 動かしてから 2〜5 秒）の 4 つのずれの最大・動かしてから鳴り始める（sounding）までの時間・動かした後の currentTime の入れ直しの回数・
+// そろえ直しの回数 → document.title と #pstestOut
+export async function selfTest() {
+  const out = [], sleep = ms => new Promise(r => setTimeout(r, ms));
+  const until = async (fn, ms) => { const t0 = performance.now(); while (!fn()) { if (performance.now() - t0 > ms) return false; await sleep(10); } return true; };
+  const show = () => { const el = document.createElement('pre'); el.id = 'pstestOut'; el.style.display = 'none'; el.textContent = out.join('\n'); document.body.appendChild(el); document.title = 'pstest ' + out[0]; };
+  if (!S.D || !P.au.length || P.link) { out.push(P.link ? 'リプレイとつないでいる' : '曲が無い'); show(); return; }
+  let sets = 0;   // この 4 つの currentTime を入れた回数（入れ物の上に数える口をかぶせる・終わりに外す）
+  const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime');
+  const au = P.au;
+  au.forEach(a => Object.defineProperty(a, 'currentTime', {configurable: true, get() { return desc.get.call(this); }, set(v) { sets++; desc.set.call(this, v); }}));
+  const ready = () => P.au.every(a => !a.seeking && a.readyState >= 3);
+  const dur = S.D.dur;
+  const settle = async tAct => {   // 動かしてから鳴り始めるまで・2〜5 秒の 4 つのずれの最大・その間の入れ直し
+    const moved = () => P.playing && !P.wait && !P.au[0].paused && P.au[0].currentTime > SYNC.from + 0.002;
+    const ok = await until(moved, 5000), startMs = Math.round(performance.now() - tAct);
+    const okS = await until(sounding, 5000), steadyMs = Math.round(performance.now() - tAct);
+    const sets0 = sets, rs0 = SYNC.stat.resyncs;
+    await until(() => performance.now() - tAct >= 2000, 3000);
+    let dev = 0, n = 0, rate = 0;
+    while (performance.now() - tAct < 5000) {
+      if (!P.wait && P.au.every(a => !a.seeking && !a.paused)) {
+        const t = P.au[0].currentTime; n++;
+        P.au.forEach(a => { dev = Math.max(dev, Math.abs(a.currentTime - t)); rate = Math.max(rate, Math.abs(a.playbackRate - 1)); });
+      }
+      await sleep(50);
+    }
+    return `鳴り始めるまで ${ok ? startMs + 'ms' : '鳴らない'}（切る音の予約を始めるまで ${okS ? steadyMs + 'ms' : '始めない'}）・2〜5 秒のずれの最大 ${(dev * 1000).toFixed(1)}ms（${n} 回）・その後の入れ直し ${sets - sets0} 回・そろえ直し ${SYNC.stat.resyncs - rs0} 回・速さの差の最大 ${(rate * 100).toFixed(1)}%`;
+  };
+  const from = async t => { pause(); seek(t); await until(ready, 5000); await sleep(300); };
+  let bad = 0;
+  try {
+    await from(30);
+    let t = performance.now(); play();
+    out.push(`▶: ${await settle(t)}`);
+    t = performance.now(); seek(60);
+    out.push(`再生中に 1 回動かす: ${await settle(t)}`);
+    for (let k = 0; k <= 20; k++) { seek(80 + k * 0.15); t = performance.now(); if (k < 20) await sleep(100); }
+    const sc = await settle(t), el = (performance.now() - t) / 1000;
+    out.push(`続けて動かす（1 秒に 10 回・2 秒）: ${sc}・位置 ${P.au[0].currentTime.toFixed(2)}（最後に動かした 83.00 から ${el.toFixed(2)} 秒）`);
+    // 1 つの音だけ遅らせる（作り物＝前のずれ直しと同じくその音だけ currentTime を入れる）→ 速さで寄せて 10ms 以内に戻るまで
+    const a3 = P.au[3], rs1 = SYNC.stat.resyncs;
+    t = performance.now(); a3.currentTime = P.au[0].currentTime - 0.03;
+    let mx = 0, back = null;
+    while (performance.now() - t < 5000) {
+      await sleep(50);
+      if (P.wait || a3.seeking) continue;
+      const d = Math.abs(a3.currentTime - P.au[0].currentTime); mx = Math.max(mx, d);
+      if (d > 0.01) back = null; else if (back == null) back = performance.now() - t;
+    }
+    if (back == null) bad++;
+    out.push(`1 つの音を 30ms 遅らせる（作り物）: ずれの最大 ${(mx * 1000).toFixed(0)}ms・10ms 以内に戻った ${back != null ? (back / 1000).toFixed(1) + ' 秒後' : '戻らない NG'}・そろえ直し ${SYNC.stat.resyncs - rs1} 回`);
+    seek(100); pause(); await sleep(500);
+    const stopOk = !P.playing && !P.wait && P.au.every(a => a.paused) && Math.abs(S.t - 100) < 0.05;
+    if (!stopOk) bad++;
+    out.push(`待っている間に止める: 再生中=${P.playing} 待ち=${P.wait} 4 つとも止まった=${P.au.every(a => a.paused)} S.t=${S.t.toFixed(2)}${stopOk ? '' : ' NG'}`);
+    await from(70); playRange(70.3, 71.5); await until(() => !P.playing, 5000);
+    const rgOk = !P.playing && S.t >= 71.6 && S.t < 72.0 && P.au.every(a => a.paused);
+    if (!rgOk) bad++;
+    out.push(`区間の再生（70〜71.5 秒）: 止まった位置 ${S.t.toFixed(2)}（71.7 前後）${rgOk ? '' : ' NG'}`);
+    await from(dur - 3); play(); t = performance.now();
+    await until(() => P.au[0].currentTime < 2 && sounding(), 8000);
+    await sleep(500);
+    const endOk = P.playing && S.t > 0.2 && S.t < 3;
+    if (!endOk) bad++;
+    out.push(`曲の終わりで頭へ: 再生中=${P.playing} S.t=${S.t.toFixed(2)}（${((performance.now() - t) / 1000).toFixed(1)} 秒後）${endOk ? '' : ' NG'}`);
+    pause();
+  } finally {
+    au.forEach(a => { delete a.currentTime; });
+  }
+  out.unshift(`${bad ? 'NG' : 'ok'} そろえた回数 ${SYNC.stat.starts}・読み込みの待ちの上限を過ぎた ${SYNC.stat.timeouts} 回`);
+  show();
+}

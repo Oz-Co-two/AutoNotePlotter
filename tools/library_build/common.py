@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """型のライブラリの道具の共通の部品: 設定・置き場・記録・BeatSaver の版の hash・間を空けて取る HTTP。
 
 置き場（生データ）の場所は PC ごとの設定（app/config.local.json の library_root・git の管理外）か --root で渡す。

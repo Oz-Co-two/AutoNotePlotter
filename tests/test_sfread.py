@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """終わりだけが壊れた音源（最後のフレームが切れたまま ID3v1 のタグが続く MP3・2026-11-11 の取り込みで分ける段が落ちた）を読む約束。
 
 - libsndfile はその形で「Unspecified internal error」を出して全体を読まない → 読めた所まで使う（automap/sfread・tools/separate.py の写し）。

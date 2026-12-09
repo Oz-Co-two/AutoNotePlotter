@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """同じ振りの形の「案 k」・「珍しい型まで」・「★の帯」（docs/アプリ仕様.md 15 節）: 形の設定（intent.form_specs）・形の型の選び直し
 （__main__._form_pick・_motif_form_theme）・前の譜面に寄せる時の変わった所・形の別の案（app/versions.py の form）"""
 import json
@@ -38,8 +39,9 @@ def test_motif_forms_follow_the_screen():
 def test_form_specs_merge_like_form_set():
     """形の設定: 各回の同じ振りの指示（motif 以外）と、形の区間の中に収まる区間の指示を合わせる。回ごとに違えば付いている回の物・
     同じ種類なら後の回・別に付けた区間が勝つ。A と B は別々。形からはみ出す区間は入らない"""
-    it = _t(_m(4, rare=1), _m(12), _m(20, variant=2), _m(28, band=1))
-    assert intent.form_specs(it) == {('X', 'A'): {'k': 2, 'rare': True, 'band': None}, ('X', 'B'): {'k': 0, 'rare': False, 'band': 1}}
+    it = _t(_m(4, rare=1), _m(12), _m(20, variant=2), _m(28, band=1))   # ★の帯（band）・珍しい型まで（rare・2026-11-28）は除いた＝形の設定にならない
+    assert intent.form_specs(it) == {('X', 'A'): {'k': 2, 'rare': False}}
+    assert intent.form_specs(_t(_m(4, rare=1), _m(12))) == {}
     it = _t(_m(4, variant=2), _m(12), _m(20, variant=4))   # 回ごとに違う → 後の回
     assert intent.form_specs(it)[('X', 'A')]['k'] == 4
     it = _t(_m(4, variant=2), _m(12), _m(20), {'b0': 4.5, 'b1': 5.5, 'set': {'variant': 3}})   # 中に収まる区間が勝つ
@@ -53,8 +55,7 @@ def test_theme_ranges_leave_motif_forms_out():
     """小節のテーマを選び直す区間に、同じ振りの区間とその中に収まる区間は入れない（形の型で効く）。またぐ区間・ほかの区間は今まで通り"""
     it = _t(_m(4, rare=1), {'b0': 12, 'b1': 13, 'set': {'variant': 2}}, _m(12), {'b0': 0, 'b1': 16, 'set': {'band': 1}},
             {'b0': 20, 'b1': 24, 'set': {'variant': 3}})
-    assert intent.theme_ranges(it, band=True) == [(0, 16, 0, False, 1), (20, 24, 3, False, None)]
-    assert intent.theme_ranges(it) == [(20, 24, 3, False)]
+    assert intent.theme_ranges(it) == [(20, 24, 3, False)]   # ★の帯だけの区間（2026-11-26 に除いた）は入らない
 
 
 def test_form_mixed_lists_the_differing_occurrences():
@@ -71,29 +72,29 @@ class _Th(SimpleNamespace):
 
 
 def _pal_of():
-    """種 s・珍しい型まで・★の帯ごとに別のテーマの並び（記号 S・T）"""
+    """種 s・珍しい型までごとに別のテーマの並び（記号 S・T）"""
     calls = []
 
-    def pal_of(s, rare=False, band=None):
-        calls.append((s, rare, band))
-        tag = f's{s}' + ('r' if rare else '') + (f'b{band}' if band is not None else '')
+    def pal_of(s, rare=False):
+        calls.append((s, rare))
+        tag = f's{s}' + ('r' if rare else '')
         return None, {'S': [_Th(name=f'{tag}-{i}') for i in range(6)], 'T': [_Th(name=f'{tag}T-{i}') for i in range(6)]}
     return pal_of, calls
 
 
 def test_form_pick_uses_the_variant_rule():
-    """形の型: 案 k は variant_spec の (ずらし n, 種 s) で pal_of(s, …) の記号の並びの n 番目（小節の「案 k」と同じ決まり）。珍しい型まで・
-    ★の帯はその束から。指示が無ければ今まで通り chosen（同じ物）"""
+    """形の型: 案 k は variant_spec の (ずらし n, 種 s) で pal_of(s, …) の記号の並びの n 番目（小節の「案 k」と同じ決まり）。珍しい型までは
+    その束から。指示が無ければ今まで通り chosen（同じ物）"""
     pal_of, calls = _pal_of()
     chosen = {'S': _Th(name='base')}
     rep = []
     assert cli._form_pick('X', 'A', 'S', chosen, {}, pal_of, rep) is chosen['S'] and not calls and not rep
-    sp = {('X', 'A'): {'k': 2, 'rare': False, 'band': None}}
+    sp = {('X', 'A'): {'k': 2, 'rare': False}}
     assert cli._form_pick('X', 'A', 'S', chosen, sp, pal_of, rep).name == 's1-2'
-    sp = {('X', 'A'): {'k': 7, 'rare': True, 'band': 1}}   # 案 7＝ずらし 2・種 2
-    assert cli._form_pick('X', 'A', 'S', chosen, sp, pal_of, rep).name == 's2rb1-2' and calls[-1] == (2, True, 1)
-    sp = {('X', 'A'): {'k': 0, 'rare': True, 'band': None}}
-    assert cli._form_pick('X', 'A', 'S', chosen, sp, pal_of, rep).name == 's1r-0' and calls[-1] == (1, True, None)
+    sp = {('X', 'A'): {'k': 7, 'rare': True}}   # 案 7＝ずらし 2・種 2
+    assert cli._form_pick('X', 'A', 'S', chosen, sp, pal_of, rep).name == 's2r-2' and calls[-1] == (2, True)
+    sp = {('X', 'A'): {'k': 0, 'rare': True}}
+    assert cli._form_pick('X', 'A', 'S', chosen, sp, pal_of, rep).name == 's1r-0' and calls[-1] == (1, True)
 
 
 def test_motif_form_theme_a_and_b():
@@ -102,27 +103,31 @@ def test_motif_form_theme_a_and_b():
     chosen = {'S': _Th(name='base'), 'T': _Th(name='baseT')}
     a, b = {'group': 'X', 'variant': 'a'}, {'group': 'X', 'variant': 'b'}
     cache, rep = {}, []
-    sp = {('X', 'A'): {'k': 2, 'rare': False, 'band': None}}
+    sp = {('X', 'A'): {'k': 2, 'rare': False}}
     assert cli._motif_form_theme(a, 'S', chosen, sp, pal_of, cache, rep).name == 's1-2'
     assert cli._motif_form_theme(b, 'T', chosen, sp, pal_of, cache, rep).name == 's1-2'   # A に付けた → B も同じ型（左右入れ替えは呼ぶ側）
     assert rep[-1] == {'g': 'X', 'form': 'B', 'follow': True}
     cache, rep = {}, []
-    sp = {('X', 'B'): {'k': 3, 'rare': False, 'band': None}}
+    sp = {('X', 'B'): {'k': 3, 'rare': False}}
     assert cli._motif_form_theme(a, 'S', chosen, sp, pal_of, cache, rep) is chosen['S']   # A は今まで通り
     assert cli._motif_form_theme(b, 'T', chosen, sp, pal_of, cache, rep).name == 's1T-3'   # B は B の最初の打点の区間の記号の並びから
     cache = {}
     assert cli._motif_form_theme(b, 'T', chosen, {}, pal_of, cache, []) is chosen['T'] is cache[('X', 'A')]   # 指示なし＝今まで通り
-    lines = cli._form_theme_lines([{'g': 'X', 'form': 'A', 'sp': {'k': 2, 'rare': True, 'band': None}, 'th': _Th(name='n', a=[], b=[], maps=3, src='s'),
-                                    'base': _Th(name='o', a=[], b=[], maps=9, src='s'), 'n': 2, 's': 1}, {'g': 'X', 'form': 'B', 'follow': True}], {}, None)
+    lines = cli._form_theme_lines([{'g': 'X', 'form': 'A', 'sp': {'k': 2, 'rare': True}, 'th': _Th(name='n', a=[], b=[], maps=3, src='s'),
+                                    'base': _Th(name='o', a=[], b=[], maps=9, src='s'), 'n': 2, 's': 1}, {'g': 'X', 'form': 'B', 'follow': True}], None)
     assert lines[0].startswith('- 同じ振りの形のテーマ: X A は') and '案 2（ずらし 2・種 1）・ごく珍しい型まで' in lines[0] and 'X B は A の型の左右入れ替え' in lines[0]
 
 
 def test_changing_a_form_frees_the_whole_group():
-    """形の設定を変えた（A の全部の回に珍しい型まで）→ 前の譜面に寄せる時の変わった所は、同じ振りのグループの全部の回（B も・小節の頭と終わりまで）"""
+    """形の設定を変えた（A の全部の回に案 2）→ 前の譜面に寄せる時の変わった所は、同じ振りのグループの全部の回（B も・小節の頭と終わりまで）。
+    珍しい型まで（rare・2026-11-28 に除いた）だけの変化は変わった所にしない"""
     prev = _t(_m(4), _m(12), _m(20), _m(28), {'b0': 32, 'b1': 36, 'set': {'amount': 1}})
     cur = json.loads(json.dumps(prev))
     for r in intent.motif_forms(cur)['X']['A']:
         r['set']['rare'] = True
+    assert intent.changed_ranges(prev, cur, BARS, 40)[0] == []
+    for r in intent.motif_forms(cur)['X']['A']:
+        r['set']['variant'] = 2
     free, glob, why = intent.changed_ranges(prev, cur, BARS, 40)
     assert free == [(4, 8), (12, 16), (20, 24), (28, 32)] and not glob and any('同じ振り「X」' in w for w in why)
 
@@ -178,13 +183,13 @@ def test_form_candidates_body(app, monkeypatch):
     assert by[(4, 6)] == {'motif': {'group': 'X', 'mode': 'arrange'}, 'amount': 1, 'speed': 1, 'variant': 2, 'rare': True}
     assert by[(12, 14)]['variant'] == 2 and by[(12, 14)]['rare'] is True and 'variant' not in by[(8, 10)] and 'variant' not in by[(16, 18)]
     assert (12.5, 13) not in by and by[(20, 28)] == {'amount': 2}   # 中に収まる区間の「案」は外す（ほかの項目が無ければ区間ごと）
-    assert intent.form_specs(t) == {('X', 'A'): {'k': 2, 'rare': True, 'band': None}}
+    assert intent.form_specs(t) == {('X', 'A'): {'k': 2, 'rare': False}}   # 珍しい型まで（rare）は 2026-11-28 に除いた＝来ても効かない
     m = versions.cands_view(p)
     assert m['form']['group'] == 'X' and m['only'] == [4.0, 6.0] and m['current']['spans'] == 2
     c1 = m['cands'][0]
     assert {'notes', 'same', 'outside_diff', 'others_diff', 'far_diff', 'reset', 'warn'} <= set(c1) and c1['outside_diff'] == c1['far_diff'] == 0
     r = versions.choose(p, 1)
-    assert r['form']['group'] == 'X' and r['form']['form'] == 'A' and r['variant'] == 2 and r['rare'] is True and r['band'] is None
+    assert r['form']['group'] == 'X' and r['form']['form'] == 'A' and r['variant'] == 2 and r['rare'] is True and 'band' not in r   # ★の帯の案は 2026-11-26 に除いた
     e = versions.list_versions(p)['versions'][0]
     assert e['form']['group'] == 'X' and '「X」の A の形' in e['title']
 

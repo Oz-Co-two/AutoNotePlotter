@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """意思入れ（docs/意思入れ.md）: 利用者がページで作った意思入れの表（<曲>.intent.json）を、譜面づくり（compose --form --style --intent）に効かせる。
 
 自動で選んだ打点（rhythm.choose_hits＋form.apply_breaks）を、区間の指示で直す。順番:
@@ -10,34 +11,158 @@
 その形どうしは同じ（hit.motif['key'] が別のまとまり）。
 案 k（set.variant＝別の案で選んだ案の番号）: 打点は変えず、__main__ が区間と重なる小節のテーマを案 k と同じ決まり（variant_spec）で選ぶ
 （variants で区間を渡す）。
-同じ振りの形の「案 k」・「珍しい型まで」・「★の帯」（form_specs）: 形の設定＝その形の各回の同じ振りの区間の motif 以外の項目（と、形の区間の
+同じ振りの形の「案 k」・「珍しい型まで」（form_specs）: 形の設定＝その形の各回の同じ振りの区間の motif 以外の項目（と、形の区間の
 中に収まる同じ振りでない区間の指示・form_set と同じ決まり）。__main__ がその形の型（テーマ）を小節のテーマと同じ決まりで選び直す。
 形の区間の中のこれらの指示は小節のテーマには効かせない（theme_ranges に入れない）。
 珍しい型まで（set.rare＝1）: 打点は変えず、__main__ が区間と重なる小節のテーマを、テーマに使う型のしきい値を「珍しい」まで下げた型の束
 （theme.load_themes(…, freq='珍しい')・少ない曲にしか出ない型も）から選び直す（theme_ranges で区間を渡す。案 k と一緒なら広げた束の中で
-案 k のずらし方）。決め（set.kime＝1 入れる・−1 入れない）: 珍しい型の「決め」（kime.py・型のデータベースの曲だけ）をその区間に入れる・
-入れない（kime_ranges。珍しい型までの区間は、決めの指示が無ければ入れる側）。同じ振りの区間の中の決めは効かない。
-★の帯（set.band＝−1 1段やさしく・+1 1段難しく・[下, 上] 帯を直接）: 打点は変えず、__main__ が区間と重なる小節のテーマを、★の帯だけ
-変えた型のデータベースの書き出し（library_use.export_band）で選び直す（theme_ranges(…, band=True)。
-珍しい型まで・案 k と一緒なら、その帯の束の中で広げる・ずらす）。同じ振りの区間の中は、上の形の設定として効く。
+案 k のずらし方）。型の幅はほかの段も選べる（set.rare＝「定番」「よくある」「やや珍しい」「珍しい」・rare_of・2026-11-24）: くじで、その区間は
+盛り上がりで段を下げずにその段までの型から選ぶ（1＝ごく珍しいまでは前と同じ答え）。
+決め（set.kime＝1 入れる・−1 入れない）: 珍しい型の「決め」（kime.py・型のデータベースの曲だけ）をその区間に入れる・
+入れない（kime_ranges。ごく珍しい型までの区間は、決めの指示が無ければ入れる側）。同じ振りの区間の中の決めは効かない。
+★の帯（set.band）は 2026-11-26 に除いた（振りにくさの段 set.tough に置き換え・来ても効かない＝compose の報告に 1 行・docs/除いた物.md）。
+振りにくさ（set.tough＝曲の段からの差 −3〜+3）: 置き方の指示（PLACE）と同じ道（打点の mods・同じ振りの形・派生）で、__main__._mark_tough が
+打点の段（flow.Event.tough）にする。
 そのまま残す（set.keep）: 打点は変えず、__main__ がその区間の前の譜面（結果のファイルの作ったノーツ）を NLM の「固定」と同じに残す
 （keep_ranges。結果のファイルが無い時は効かない）。
 前の譜面に寄せる（docs/アプリ仕様.md 11 節）: 前の作り直しの表と今の表を比べ、指示が変わった所（changed_ranges）だけ自由に作り、
 ほかは前の譜面に弱く寄せる（__main__ の --prev-intent）。
 """
 import json
+import math
 from bisect import bisect_right
 from pathlib import Path
 
 import numpy as np
 
-from . import rhythm
+from . import library_db, library_setting, rhythm
 
 NOT_YET = {}   # まだ効かない指示（読むが使わない＝報告に出す）。2026-10-26 に「そのまま残す」（keep）が効くようになって空
-PLACE = ('move', 'width', 'height', 'diag', 'turn', 'bigmove')   # 置き方の指示 → 打点の mods → flow.Event.mods（流れの計算の重みを区間の中だけ変える）
+PLACE = ('move', 'width', 'height', 'diag', 'turn', 'bigmove', 'side', 'pair', 'open', 'tough')   # 置き方の指示 → 打点の mods → flow.Event.mods（流れの計算の重みを区間の中だけ変える）
+# open＝手の開き（−1 狭く・+1 広く＝両手が同時に左右の外へ開く所・同時のうち両端と 1 秒以内の両手の外・2026-11-26・flow.MOD_W['open']）
+# tough＝振りにくさの差（−3〜+3 の整数・0 か無ければ曲の段のまま）: その区間の打点の段＝曲の段（compose --tough）＋差を −2〜+3 に
+# （__main__._mark_tough・flow.TOUGH・2026-11-26・docs/方針.md 6.40）。tough だけの区間は自動の同じ振りの組を壊さない（__main__ の avoid）
+TOUGH_ONLY = ('tough', 'comment')   # この項目だけの区間は「置き方の段だけ」＝自動の同じ振り・続けて左右反転が避けない
+
+
+def tough_of(st):
+    """指示（set）の振りにくさの差 → −3〜+3 の整数か None（無い・0・使えない）"""
+    v = (st or {}).get('tough')
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or v == 0:
+        return None
+    return max(-3, min(3, int(v)))
+
+
+def tough_at(it, b):
+    """拍 b にかかる区間の振りにくさの差（表の順＝後の区間が勝つ・無ければ None）"""
+    out = None
+    for r in (it or {}).get('ranges') or []:
+        if r['b0'] - 1e-6 <= b < r['b1'] - 1e-6:
+            d = tough_of(r.get('set'))
+            if d is not None:
+                out = d
+    return out
+
+
+def split_tough(it):
+    """意思入れの表 → (振りにくさの差を外した表, 振りにくさの差だけの表)。前の譜面に寄せる作り直しで、段だけが変わった所を分けて見る
+    （段だけの変化は自動の同じ振りの組・続けて左右反転の続き・往復の区間を組み直さない＝__main__._prev_groups・2026-11-26）"""
+    it = it or {}
+    wo, only = [], []
+    for r in it.get('ranges') or []:
+        st = r.get('set') or {}
+        rest = {k: v for k, v in st.items() if k != 'tough'}
+        if rest:
+            wo.append(dict(r, set=rest))
+        if 'tough' in st:
+            only.append(dict(r, set={'tough': st['tough']}))
+    return dict(it, ranges=wo), dict(it, ranges=only, line=[])
+# side＝横の振り（−1 入れない・+1 増やす・+2 できるだけ横）・pair＝両手同時の 45°・135° のずれ（−1 避ける・+1 許す）＝振りにくさの段の決まり
+# （+2 から斜めのずれを少し・+3 で横も＝flow.TOUGH の kskew・kside）より区間の指示が勝つ（2026-11-26・flow.Style.w_no_side・w_pair_skew）
 # 量 → (目盛り＝1/n 拍, 打点の強さの下限)。打点の間は目盛りの幅より詰めない
 AMOUNT = {-2: (1, 0.6), -1: (2, 0.5), 0: (2, 0.4), 1: (2, 0.25), 2: (4, 0.15)}
 MIN_GAP = {-1: 0.20, 1: 0.12}   # 振りの速さの上限 → 同じ手の振りの最短の間（秒・今の既定は flow.Style.min_gap）
+# 量 + を付けたのに増やせなかった区間（2026-11-30 利用者「自動では足さない。案内を出して、歌以外の音を足すよう人に促す」）: 報告の行
+# （SHORT_LINE＋JSON・アプリの app/shortfall.py が parse_short で読む＝形を変えたら読む側とテストも）。増えた数が指示の前の打点の
+# SHORT_GROW の割合（と 1 つ）に届かない区間。元にする音（無ければ歌・歌の無い区間はドラムと楽器）の拾える打点（量 +2 の目盛りと下限で）の
+# 8 割以上を拾っていれば「拾い切った」（exhausted）・届かなければ「音が小さくて拾えない」（weak）
+SHORT_LINE = '- 量を増やせなかった区間（作る側が書く・アプリが読む＝intent.parse_short）: '
+SHORT_GROW = {1: 0.1, 2: 0.2}
+SHORT = []   # 直前の apply の量 + の区間の全部（意思入れの段の数・compose が、できた譜面のノーツで増えたかを決めて報告に書く＝short_entries）
+SHORT_WHO = {'vocal': '歌の音符', 'kick': 'ドラムの音', 'snare': 'ドラムの音', 'bass': 'ベースの音', 'other': 'その他の楽器の音'}
+
+
+def short_who(kinds):
+    """元にした音の種類 → 使う人の言葉（「歌の音符」「ドラムの音・ベースの音」）"""
+    out = []
+    for k in kinds:
+        w = SHORT_WHO.get(k, k)
+        if w not in out:
+            out.append(w)
+    return '・'.join(out)
+
+
+def parse_short(md):
+    """報告 → 増やせなかった区間の並び（行が無ければ None・読めない行は []）。行には量 + の区間の全部が入る（ok＝増やせた・
+    ok の無い前の形は全部が増やせなかった区間）"""
+    v = parse_amount(md)
+    return None if v is None else [x for x in v if not x.get('ok')]
+
+
+def parse_amount(md):
+    """報告 → 量 + の区間の全部（行が無ければ None・読めない行は []）"""
+    for ln in (md or '').splitlines():
+        if ln.startswith(SHORT_LINE):
+            try:
+                v = json.loads(ln[len(SHORT_LINE):])
+            except ValueError:
+                return []
+            return [x for x in v if isinstance(x, dict) and {'b0', 'b1', 'amount'} <= set(x)] if isinstance(v, list) else []
+    return None
+
+
+def short_entries(notes, prev_md=None, prev_notes=None):
+    """量 + の区間ごとに、できた譜面のノーツが増えたか（2026-11-30 利用者「できるだけ指示どおり」・案内の決め方はできた譜面のノーツ）→ 報告の行の並び。
+    before＝指示を付ける前のその区間のノーツ: 前の報告に同じ区間があればその before（指示を付けた後の作り直しでも同じ物差し）・無ければ前の譜面
+    （作り直す前の結果のファイル）の区間のノーツ・前の譜面も無ければ意思入れの段の指示の前の数。after＝できた譜面の区間のノーツ。
+    増やせなかった訳: exhausted（元にした音を拾い切った）・weak（音が小さくて拾えない）・doubles（打点＝打つ数は増えたが、打点が詰まって両手同時が
+    減り、ノーツが増えなかった）・other（意思入れの段では増やしたが、ほかの決まりで打点も増えなかった）。打点（hits_*）と両手同時（dbl_*）の前後も書く"""
+    prev = {(round(float(x['b0']), 4), round(float(x['b1']), 4)): x for x in (parse_amount(prev_md) or [])}
+    rows = [ln for ln in (prev_md or '').splitlines() if ln.startswith('| ')]
+    had = lambda b0, b1: any(f'| {b0:g}〜{b1:g} |' in ln and '量 +' in ln for ln in rows)   # 前の版の意思入れの表に同じ区間の量 + があった
+    out = []
+    def tally(ns, b0, b1):   # (ノーツ, 打点＝打つ拍の数, 両手同時)
+        ev = {}
+        for n in ns:
+            if b0 - 1e-6 <= n['beat'] < b1 - 1e-6:
+                ev.setdefault(round(n['beat'], 4), set()).add(n.get('c'))
+        return sum(len(v) for v in ev.values()), len(ev), sum(len(v) == 2 for v in ev.values())
+
+    for x in SHORT:
+        b0, b1 = x['b0'], x['b1']
+        p = prev.get((round(float(b0), 4), round(float(b1), 4)))
+        # 前の譜面がもうその指示で作ってあった（行を書く前の版）時は前の譜面の数は指示の後＝意思入れの段の指示の前の数
+        if p and isinstance(p.get('before'), (int, float)):
+            before, hb, db = int(p['before']), p.get('hits_before'), p.get('dbl_before')
+        elif prev_notes is not None and not had(b0, b1):
+            before, hb, db = tally(prev_notes, b0, b1)
+        else:
+            before, hb, db = x['m0'], x['n0'], x['m0'] - x['n0']
+        after, ha, da = tally(notes, b0, b1)
+        grow = SHORT_GROW[x['amount']]
+        up = lambda a, b: a >= b + max(1, math.ceil(b * grow))
+        ok = up(after, before)
+        why = None
+        if not ok:
+            if hb is not None and up(ha, hb):
+                why = 'doubles'
+            elif x['m1'] >= x['m0'] + max(1, math.ceil(x['m0'] * grow)):
+                why = 'other'
+            else:
+                why = 'exhausted' if x['n1'] >= 0.8 * x['have'] else 'weak'
+        out.append({'b0': b0, 'b1': b1, 'amount': x['amount'], 'kinds': x['kinds'], 'before': before, 'after': after, 'have': x['have'],
+                    'hits_before': hb, 'hits_after': ha, 'dbl_before': db, 'dbl_after': da, 'ok': ok, 'why': why})
+    return out
 THEME_KEYS = ('motif', 'comment', 'variant', 'rare', 'kime', 'keep', 'band')   # 打点の指示ではない物（同じ振りの形の手本に効かせ直さない）
 VARIANT_ROT = 5   # 案 k: 小節ごとのテーマを 1+(k-1)%VARIANT_ROT 個ずらす（性格ごとのテーマは 6 個）。VARIANT_ROT 個ごとに種も1つ進める
 
@@ -59,10 +184,31 @@ def variant_of(st):
     return int(v)
 
 
+RARE_NAMES = library_db.RARITY[:-1]   # 型の幅で選べる段の名前（ごく珍しいは 1・True＝前からの値）
+
+
 def rare_of(st):
-    """指示（set）の「珍しい型まで」→ True／False（1・True 等の真の値）"""
+    """指示（set）の「型の幅」→ True（ごく珍しいまで＝1・True 等の真の値・「ごく珍しい」）・段の名前（「定番」「よくある」「やや珍しい」
+    「珍しい」＝その段までの型だけ・2026-11-24 利用者「いくつか選択できるように」）・False（無い・使えない）"""
     v = (st or {}).get('rare')
+    if isinstance(v, str):
+        return True if v == library_db.RARITY[-1] else v if v in RARE_NAMES else False
     return bool(v) and not (isinstance(v, (int, float)) and not isinstance(v, bool) and v <= 0)
+
+
+def rare_level(v):
+    """rare_of の値 → 珍しさの段の番号（library_db.RARITY・True＝ごく珍しい）・無ければ None"""
+    if v is True:
+        return len(library_db.RARITY) - 1
+    return library_db.RARITY.index(v) if isinstance(v, str) and v in RARE_NAMES else None
+
+
+def rare_text(v):
+    """rare_of の値 → 報告の短い名前（「ごく珍しい型まで」「定番の型だけ」…）"""
+    lv = rare_level(v)
+    if lv is None:
+        return '型の幅: 切'
+    return '定番の型だけ' if lv == 0 else f'{library_db.RARITY[lv]}型まで'
 
 
 def kime_of(st):
@@ -73,48 +219,10 @@ def kime_of(st):
     return 1 if v > 0 else -1
 
 
-def band_of(v):
-    """★の帯の指示（set.band・compose --band の文字）→ 段の数（−3〜3 の 0 以外の整数・+＝難しく）か [下, 上]（★）。使えなければ None。
-    文字は「+1」「-1」「6,10」。[下, 上] の下は 0 より下げない・上が下以下なら使えない"""
-    if isinstance(v, bool) or v is None:
-        return None
-    if isinstance(v, str):
-        t = v.strip().replace('〜', ',')
-        try:
-            v = [float(x) for x in t.split(',')] if ',' in t else float(t)
-        except ValueError:
-            return None
-    if isinstance(v, (int, float)):
-        if v != int(v) or v == 0:
-            return None
-        return max(-3, min(3, int(v)))
-    if isinstance(v, (list, tuple)) and len(v) == 2:
-        try:
-            lo, hi = sorted(float(x) for x in v)
-        except (TypeError, ValueError):
-            return None
-        lo = max(0.0, lo)
-        if hi <= lo:
-            return None
-        return [int(x) if x.is_integer() else x for x in (lo, hi)]
-    return None
-
-
-def band_text(v):
-    """★の帯の指示 → 報告・画面の短い名前（「★1段難しく」「★6〜10」）"""
-    b = band_of(v)
-    if b is None:
-        return '★の帯（値が使えない）'
-    if isinstance(b, list):
-        lo, hi = b
-        return '★全部' if lo <= 0 and hi >= 99 else f'★〜{hi:g}' if lo <= 0 else f'★{lo:g}〜' if hi >= 99 else f'★{lo:g}〜{hi:g}'
-    return f'★{abs(b)}段' + ('難しく' if b > 0 else 'やさしく')
-
-
-def theme_ranges(it, band=False):
+def theme_ranges(it):
     """テーマを選び直す区間（「案 k」か「珍しい型まで」）→ [(拍の始まり, 終わり, k（無ければ 0）, 珍しい型まで)]
     （表の順＝重なる小節は後の物が勝つ。案と珍しい型までは小節ごとに別々に勝ち負けを決める。休みの区間は除く）。
-    band＝True なら「★の帯」の区間も入れて、5 つ目に★の帯（band_of の値・無ければ None）。
+    ★の帯（set.band）は 2026-11-26 に除いた（振りにくさの段 set.tough に置き換え・来ても効かない）。
     同じ振りの区間と、その中に収まる区間は除く（形の設定＝form_specs で形の型を選び直す。小節のテーマに効かせると、同じ小節の
     形の外の打点まで変わる）"""
     rs = (it or {}).get('ranges') or []
@@ -122,16 +230,15 @@ def theme_ranges(it, band=False):
     out = []
     for r in rs:
         st = r.get('set') or {}
-        k, rare = variant_of(st), rare_of(st)
-        b = band_of(st.get('band')) if band else None
-        if (k or rare or b is not None) and not st.get('rest'):
+        k = variant_of(st)   # 型の幅（set.rare）は 2026-11-28 に除いた（来ても効かない・library_setting.SET_DROPPED）
+        if k and not st.get('rest'):
             if st.get('motif') or any(x - 1e-6 <= r['b0'] and r['b1'] <= y + 1e-6 for x, y in occ):
                 continue
-            out.append((r['b0'], r['b1'], k or 0, rare, b) if band else (r['b0'], r['b1'], k or 0, rare))
+            out.append((r['b0'], r['b1'], k, False))
     return out
 
 
-FORM_THEME = ('variant', 'rare', 'band')   # 同じ振りの形の型（テーマ）を選び直す指示
+FORM_THEME = ('variant', 'rare')   # 同じ振りの形の型（テーマ）を選び直す指示（★の帯は 2026-11-26 に除いた）
 
 
 def form_set(it, g, rs, keep):
@@ -173,7 +280,7 @@ def motif_forms(it):
 
 
 def form_specs(it):
-    """同じ振りの形ごとの型の指示 → {(グループ, 'A'|'B'): {'k': 案 k（無ければ 0）, 'rare': 珍しい型まで, 'band': ★の帯（band_of の値か None）}}
+    """同じ振りの形ごとの型の指示 → {(グループ, 'A'|'B'): {'k': 案 k（無ければ 0）, 'rare': 珍しい型まで}}
     （指示のある形だけ）。形の設定＝その形の各回の同じ振りの区間の motif 以外の項目と、形の区間の中に収まる区間の指示（form_set の決まり:
     回ごとに違えば、付いている回の物が形の全部に効く・同じ振りの区間とは別に付けた指示が勝つ・同じ種類なら後の回が勝つ）。
     A と B は別々の形（B に指示が無ければ、作る側は A の型を左右入れ替えて使う＝今まで通り）"""
@@ -185,9 +292,9 @@ def form_specs(it):
             if not f[name]:
                 continue
             s = form_set(it, g, f[name], lambda k: k in FORM_THEME)
-            k, rare, b = variant_of(s), rare_of(s), band_of(s.get('band'))
-            if k or rare or b is not None:
-                out[(g, name)] = {'k': k or 0, 'rare': rare, 'band': b}
+            k = variant_of(s)   # 形の設定の「珍しい型まで」（set.rare）は 2026-11-28 に除いた
+            if k:
+                out[(g, name)] = {'k': k, 'rare': False}
     return out
 
 
@@ -206,16 +313,14 @@ def form_mixed(it):
 
 
 def kime_ranges(it):
-    """決めの指示の区間 → (入れる区間 [(b0, b1)], 入れない区間 [(b0, b1)])。決め 1 と、決めの指示の無い「珍しい型まで」の区間は
-    入れる側（少ない曲にしか出ない型を使いたい区間＝1回だけの珍しい並びも入れる）。休みの区間は除く"""
+    """決めの指示の区間 → (入れる区間 [(b0, b1)], 入れない区間 [(b0, b1)])。決め 1 と、決めの指示の無い「ごく珍しい型まで」の区間は
+    入れる側（少ない曲にしか出ない型を使いたい区間＝1回だけの珍しい並びも入れる・型の幅をほかの段にした区間は既定のまま）。休みの区間は除く"""
     want, avoid = [], []
     for r in (it or {}).get('ranges') or []:
         st = r.get('set') or {}
         if st.get('rest'):
             continue
-        k = kime_of(st)
-        if k is None and rare_of(st):
-            k = 1
+        k = kime_of(st)   # 前は決めの指示の無い「ごく珍しい型まで」の区間も入れる側（型の幅は 2026-11-28 に除いた）
         if k == 1:
             want.append((r['b0'], r['b1']))
         elif k == -1:
@@ -235,17 +340,42 @@ def vsnap_ranges(it):
     return on, off
 
 
+HANDS_SET = ('hands', 'snare', 'kick')   # 両手を決める指示（選び直した打点の両手の自動の決め方より勝つ）
+HANDS_KEYS = ('hands', 'snare', 'kick', 'rest', 'keep', 'motif')   # ドラムで両手が入れ替えない区間（両手を決める指示・休み・そのまま残す・同じ振り・2026-11-28）
+HIT_KEYS = ('source', 'amount', 'snare', 'kick', 'fill', 'hands', 'rest', 'keep', 'motif')   # 打点・両手そのものを決める指示
+# （元にする音・量・スネア／キック・空きを埋める・両手の増減・休み・そのまま残す・同じ振り）。置き方・型・速さ・決め・コメントは打点を変えない
+_HIT_PRESENT = ('source', 'amount', 'hands', 'vsnap')   # 有れば効く（_apply_set と同じ・vsnap は false も効く・ほかは真の値の時だけ効く）
+
+
+def hit_ranges(it, keys=HIT_KEYS):
+    """打点・両手そのものを決める指示（keys のどれかが効く）の付いた区間 [(拍, 拍)]（表の順）。ドラムの種類で両手（--drum-map）が両手を
+    入れ替えない所（2026-11-28・前は置き方・型・速さ・決め・コメントだけの区間でも入れ替えを止め、BURN で入れ替えた両手が 92 → 56）"""
+    on = lambda st, k: (k in st) if k in _HIT_PRESENT else bool(st.get(k))
+    return [(float(r['b0']), float(r['b1'])) for r in (it or {}).get('ranges') or []
+            if any(on(r.get('set') or {}, k) for k in keys)]
+
+
+def rest_spans(it):
+    """休みの区間 [(拍, 拍)]: 区間の指示の休み（set.rest）と自動の休み（apply が it['_rest'] に控えた小節）。compose の自動の調整（同じ振りの
+    入りの前に打点を足す＝__main__._motif_breath）はここに打点を足さない（2026-11-28・こだまの拍 148〜196 を休みにすると拍 195.5 が残った）"""
+    it = it or {}
+    out = [(float(r['b0']), float(r['b1'])) for r in it.get('ranges') or [] if (r.get('set') or {}).get('rest')]
+    return out + [(float(a), float(b)) for a, b in it.get('_rest') or []]
+
+
 def keep_ranges(it):
     """「そのまま残す」の区間 → [(拍の始まり, 終わり)]（表の順・休みの区間も含む＝前の譜面のまま）"""
     return [(r['b0'], r['b1']) for r in (it or {}).get('ranges') or [] if (r.get('set') or {}).get('keep')]
 
 
-DIFF_SKIP = ('comment',)   # 作り方を変えない指示（前の表との比べに入れない）。そのまま残すは比べる（消した区間は自由に作り直す＝消すと戻る）
+# 作り方を変えない指示（前の表との比べに入れない）。そのまま残すは比べる（消した区間は自由に作り直す＝消すと戻る）。★の帯（band）は
+# 2026-11-26 に除いた＝来ても効かない（前の作業ファイルに残っていても・画面が外しても、前の譜面に寄せる所を変えない）
+DIFF_SKIP = ('comment', 'band', 'rare', 'variety')   # 型の幅（rare）・型の変わり方（variety）も 2026-11-28 に除いた（腕の高さ +1 は _rkey が外す）
 
 
 def _rkey(r):
     """区間の指示の比べる形（作り方を変えない指示だけの区間は None）"""
-    st = {k: v for k, v in (r.get('set') or {}).items() if k not in DIFF_SKIP}
+    st = {k: v for k, v in library_setting.drop_set(r.get('set') or {}).items() if k not in DIFF_SKIP}
     if not st:
         return None
     return round(float(r['b0']), 4), round(float(r['b1']), 4), json.dumps(st, sort_keys=True, ensure_ascii=False)
@@ -367,28 +497,33 @@ def _sec_of(secs, b):
     return max(0, len(secs) - 1)
 
 
+SOURCE_KINDS = {'vocal': ['vocal'], 'drums': ['kick', 'snare'], 'bass': ['bass'], 'inst': ['other']}   # 元にする音 → 打点の候補の種類
+
+
 def _kinds(source, vocal):
-    if source == 'vocal':
-        return ['vocal']
-    if source == 'drums':
-        return ['kick', 'snare']
-    if source == 'inst':
-        return ['other']
-    if source == 'bass':
-        return ['bass']
-    if source == 'vocal+drums':
-        return ['vocal', 'kick', 'snare']
+    """元にする音（'vocal'・'drums'・'bass'・'inst' を '+' でつないだ物・2026-11-23 から重ねられる＝'vocal+drums+bass' 等）→ 打点の候補の種類。
+    無い・読めない＝おまかせ（歌のある所は歌・無い所はドラムと楽器）"""
+    ks = [k for p in str(source or '').split('+') for k in SOURCE_KINDS.get(p.strip(), [])]
+    if ks:
+        return list(dict.fromkeys(ks))
     return ['vocal'] if vocal else ['kick', 'snare', 'other']
 
 
-def pick(ons, b0, b1, kinds, amount, taken=()):
+def pick(ons, b0, b1, kinds, amount, taken=(), local=False):
     """b0〜b1 の打点を選ぶ: kinds の音の打点で、量の目盛りに乗り強さが下限以上の物を、強い順に、目盛りの幅より詰めずに。
-    歌は 1/4 拍まで（量 −2・−1 は目盛りに従う）。→ [Onset]"""
+    歌は 1/4 拍まで（量 −2・−1 は目盛りに従う）。→ [Onset]
+    local＝強さの下限をその区間の中で測る（区間の指示の選び直し・2026-11-23 利用者）: 下限（AMOUNT）に、区間の中のその音の一番強い打点の
+    強さを掛ける。打点の強さは曲全体のその音の強い方から 5% を 1 とした割合なので、静かな所の音は低く出て、耳では鳴っているのに下限に
+    届かなかった（偽顔の拍 78〜80 のベースは 0.10〜0.33・79 の 0.10 が量 +2 の 0.15 に届かない）。1 を超えない＝今より下限は上がらない
+    （作業ファイルの指示の区間 27 で測ると、変わるのは 2 区間の 2 打点だけ＝偽顔の 79・桃源郷の 334）"""
     grid, smin = AMOUNT[max(-2, min(2, amount))]
     cand = []
     for k in kinds:
         g = max(grid, 4) if (k == 'vocal' and amount >= 0) else grid
-        th = smin * (0.75 if k == 'vocal' else 1.0)
+        ref = 1.0
+        if local:
+            ref = min(1.0, max((o.s for o in ons.get(k, []) if b0 - 1e-6 <= o.beat < b1 - 1e-6), default=1.0))
+        th = smin * ref * (0.75 if k == 'vocal' else 1.0)
         cand += [o for o in ons.get(k, []) if b0 - 1e-6 <= o.beat < b1 - 1e-6 and o.s >= th and _on_grid(o.beat, g)]
     gap = 1.0 / grid if amount < 0 else 0.25 if amount >= 2 or 'vocal' in kinds else 0.5
     got, beats = [], list(taken)
@@ -410,7 +545,7 @@ def _line_k(line, b):
     return float(np.interp(b, xs, ks))
 
 
-def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
+def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None, plan=None):
     """区間 r に指示 st を効かせる（打点を選び直す・足す・両手・置き方・速さ・同じ振りの印）→ (打点, したこと)。
     scale＝量の目安で合わせた倍率を掛ける関数（amount.make_scale・選び直した打点に掛ける＝区間の量 ±は目安に対する割合）"""
     b0, b1 = r['b0'], r['b1']
@@ -419,7 +554,7 @@ def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
     if 'source' in st or 'amount' in st:   # 区間の打点を選び直す
         kinds = _kinds(st.get('source'), vocal_at(b0))
         amt = int(st.get('amount', 0))
-        got = pick(ons, b0, b1, kinds, amt)
+        got = pick(ons, b0, b1, kinds, amt, local=True)   # 強さはこの区間の中で比べる（歌の間を埋めるドラム・空き埋め・アレンジは今まで通り）
         if 'vocal' in kinds and amt >= 1:   # 歌の間（1拍以上）をドラムで埋める
             bs = [b0] + [o.beat for o in got] + [b1]
             for a, b in zip(bs, bs[1:]):
@@ -433,6 +568,12 @@ def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
             repicked = True
     hits.sort(key=lambda h: h.beat)
     inr = lambda: [h for h in hits if _in(h.beat, r)]
+    if repicked and plan is not None and not any(k in st for k in HANDS_SET) and not st.get('motif'):
+        # 選び直した打点にも、指示の無い所と同じ決め方で両手（rhythm.auto_hands・2026-11-28・前は片手だけで区間の両手が 0）。両手の指示
+        # （両手・スネア・キック）がある区間はそちらが決める・同じ振りの区間は今まで通り
+        n2 = rhythm.auto_hands(inr(), ons, secs, plan, b0)
+        if n2:
+            did.append(f'両手 {n2}（指示の無い所と同じ決め方）')
     def add(os_, force=False, lab=''):
         nonlocal hits
         n = 0
@@ -440,6 +581,7 @@ def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
             h = next((h for h in hits if abs(h.beat - o.beat) < 0.126), None)
             if h is None:
                 h = _mk(o, secs)
+                h.picked = (b0, b1)   # 指示で足した打点（下の repicked と同じ印）
                 hits.append(h)
                 n += 1
             if force:
@@ -479,15 +621,19 @@ def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
         n_s = len(inr())
         hits = scale(hits, b0, b1)
         did.append(f'量の目安の倍率（{n_s} → {len(inr())}）')
-    pm = {k: st[k] for k in PLACE if k in st}
+    if repicked:   # 指示で選び直した打点の印（区間）: compose の自動の調整（同じ振りの入りの前を抜く _motif_breath・振りの数の偶奇合わせ
+        # _prev_parity）は抜かない（2026-11-23・偽顔の拍 78〜80 のベース 3 つのうち 2 つを抜き、利用者には「ベースを拾えていない」に見えた）
+        for h in inr():
+            h.picked = (b0, b1)
+    pm = {k: st[k] for k in PLACE if k in st and not (k == 'height' and 'height' in library_setting.set_dropped(st))}   # 腕の高さ +1 は除いた（2026-11-28）
+    if 'height' in st and 'height' not in pm:
+        did.append('腕の高さを上げるは除いた（効かない）')
     if pm:
         for h in inr():
             h.mods = dict(getattr(h, 'mods', None) or {}, **pm)
         did.append('置き方: ' + '・'.join(f'{k} {v}' for k, v in pm.items()))
-    if 'variety' in st:   # 型の変わり方: __main__._bar_theme がテーマの切り替えを変える（区間の頭も渡す）
-        for h in inr():
-            h.variety = {'v': st['variety'], 'b0': b0}
-        did.append(f'型の変わり方 {st["variety"]:+d}')
+    if 'variety' in st:   # 型の変わり方は 2026-11-28 に除いた（効かない・報告の「除いた指示」の行。__main__._bar_theme の口は残した）
+        did.append('型の変わり方は除いた（効かない）')
     if 'speed' in st:
         for h in inr():
             h.min_gap = MIN_GAP.get(st['speed'])
@@ -503,11 +649,10 @@ def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
             did.append(f'案 {k}（テーマのずらし {n}・種 {s}）')
         else:
             did.append(f'案の番号が使えない（{st["variant"]!r}）ので既定の作り方')
-    if 'rare' in st:   # 珍しい型まで: テーマは __main__ が広げた型の束から小節ごとに選ぶ（打点は変えない）
-        did.append('ごく珍しい型まで（テーマを少ない曲（2 曲以上）にしか出ない型まで広げた束から）' if rare_of(st) else 'ごく珍しい型まで: 切')
-    if 'band' in st:   # ★の帯: テーマは __main__ が★の帯を変えた型の束から小節ごとに選ぶ（打点は変えない）
-        did.append(f'{band_text(st["band"])}（テーマをその★の帯の型から選び直す）' if band_of(st['band']) is not None
-                   else f'★の帯の値が使えない（{st["band"]!r}）ので既定')
+    if 'rare' in st:   # 型の幅は 2026-11-28 に除いた（効かない・報告の「除いた指示」の行）
+        did.append('型の幅は除いた（効かない）')
+    if 'band' in st:   # ★の帯は 2026-11-26 に除いた（振りにくさの段 set.tough に置き換え）
+        did.append('★の帯は除いた（効かない・振りにくさに置き換え）')
     if 'kime' in st:   # 決め: __main__ が kime.choose に渡す（打点は変えない）
         k = kime_of(st)
         did.append('決めを入れる' if k == 1 else '決めを入れない' if k == -1 else f'決めの値が使えない（{st["kime"]!r}）ので既定')
@@ -522,20 +667,30 @@ def _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale=None):
     return hits, did
 
 
-def apply(hits, ons, secs, it, bars, end_beat, scale=None, line=True):
+def apply(hits, ons, secs, it, bars, end_beat, scale=None, line=True, plan=None):
     """意思入れの表を打点に効かせる → (打点, 報告の行)。ons＝rhythm.analyze の打点の候補・secs＝form.sections・bars＝小節の頭の拍。
     scale＝量の目安（amount.make_scale）: 区間の量 ±・元にする音で選び直した打点に、目安で合わせた倍率を掛ける（無い＝今のまま）。
     line=False＝全体の量のラインはここでは効かせない（compose は自動のくり返しの後に apply_line で効かせる）"""
     hits = sorted(hits, key=lambda h: h.beat)
     rep = []
+    SHORT.clear()
     vocal_at = lambda b: secs[_sec_of(secs, b)].vocal
+    notes_in = lambda r: sum(h.hands for h in hits if _in(h.beat, r))   # ノーツの数（両手同時は 2）
     for idx, r in enumerate(it['ranges']):
         st = r.get('set') or {}
-        n0 = sum(_in(h.beat, r) for h in hits)
+        n0, m0 = sum(_in(h.beat, r) for h in hits), notes_in(r)
         if st.get('rest'):
             continue   # 休みは最後に
-        hits, did = _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale)
-        rep.append((r, n0, sum(_in(h.beat, r) for h in hits), did))
+        hits, did = _apply_set(hits, r, st, idx, ons, secs, bars, vocal_at, scale, plan)
+        n1, m1 = sum(_in(h.beat, r) for h in hits), notes_in(r)
+        amt = st.get('amount')
+        # 量 + の区間（増やせたかは compose ができた譜面のノーツで決める＝short_entries）。同じ振りの区間は手本の写し・アレンジの量で決まる＝入れない
+        if isinstance(amt, (int, float)) and not isinstance(amt, bool) and amt >= 1 and not st.get('keep') and not st.get('motif'):
+            amt = int(min(2, amt))
+            kinds = _kinds(st.get('source'), vocal_at(r['b0']))
+            have = len(pick(ons, r['b0'], r['b1'], kinds, 2, local=True))
+            SHORT.append({'b0': r['b0'], 'b1': r['b1'], 'amount': amt, 'kinds': list(kinds), 'n0': n0, 'm0': m0, 'm1': m1, 'n1': n1, 'have': have})
+        rep.append((r, n0, n1, did))
     # 同じ振り: 手本（グループで一番前の区間）の打点の並びを、ほかの区間へ写す。アレンジは1回目・3回目…が手本の形、
     # 2回目・4回目…がアレンジの形（手本の並び＋打点を足す＝利用者「アレンジの所は打ち込みを増やす」）で、アレンジの形は2回目の区間で作って写す
     groups = {}
@@ -724,21 +879,25 @@ def motif_families(it, hits):
     return out
 
 
-def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=()):
+def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=(), sets=()):
     """全体の量のライン（compose は続けて左右反転・自動の同じ振りの後に呼ぶ）→ (打点, 報告の行 or None)。小節ごとに打点の数を倍率に近づける
     （足す時は強い音から・減らす時は弱い裏から・小節の頭は残す・量・元にする音・休みの区間は触らない＝前と同じ決まり）。
     2026-11-08 利用者「量のラインがあまり反映されていない」: 前は意思入れの中（自動のくり返しの前）で効かせていて、続けて左右反転のセットと
     自動の同じ振りがリズムを手本から写し直すので、減らした分が戻った（パピヨンの拍 360〜 の ×0.9 が 0.97）。
     くり返しの組（先頭が手本の窓の並び）: inner＝続けて左右反転のセット（先に）・outer＝自動の同じ振り・利用者の同じ振り。組の中でラインの値が
-    同じ窓は、手本で決めた足し・抜き（内側の組の分も含む）を全部の窓の同じ位置に写す＝くり返しを崩さない。値が違う窓は、その窓だけで合わせる。"""
+    同じ窓は、手本で決めた足し・抜き（内側の組の分も含む）を全部の窓の同じ位置に写す＝くり返しを崩さない。値が違う窓は、その窓だけで合わせる。
+    sets＝くり返しのセットの続き（compose --rep-sets・一番先に）: ラインの値が窓どうしで違っても、一番大きく変わる窓で決めた足し・抜きを全部の
+    単位の同じ位置に（後ろの単位だけにラインを引くと前の単位も同じ所が減る＝左右逆を崩さない・2026-11-30・前は後ろの単位だけ間引いて外れた）"""
     if not it['line'] or not len(bars):
         return hits, None
     hits = sorted(hits, key=lambda h: h.beat)
     E = 1e-6
     bars = list(bars)
     edges = bars + [end_beat]
+    # 触らない区間: 元にする音だけの区間・休み。量の区間にはラインも掛ける（2026-11-30 利用者「できるだけ指示どおり」: 前は量の区間をラインの外にしていて、
+    # ラインが 1 より大きい所に量 +1 を付けると、ラインで増えていた分が無くなり、できた譜面のノーツが減った＝量 ±はラインに掛けた量に対する割合）
     fixed = [(r['b0'], r['b1']) for r in it['ranges']
-             if 'source' in (r.get('set') or {}) or 'amount' in (r.get('set') or {}) or (r.get('set') or {}).get('rest')] + list(it.get('_rest') or [])
+             if ('source' in (r.get('set') or {}) and 'amount' not in (r.get('set') or {})) or (r.get('set') or {}).get('rest')] + list(it.get('_rest') or [])
     blocked = lambda a, b: any(x < b - E and y > a + E for x, y in fixed)
     cand = sorted((o for kd in ('kick', 'snare', 'other', 'hihat', 'vocal') for o in ons.get(kd, []) if o.s >= 0.2), key=lambda o: o.beat)
     cb = [o.beat for o in cand]
@@ -835,6 +994,26 @@ def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=()):
             for h in at(w0, w1, False):
                 done.add(id(h))
 
+    def family_sets(ws):   # くり返しのセット: 一番大きく変わる窓で決めて全部の単位へ
+        ws = [w for w in ws if w[1] > w[0] + E]
+        if len(ws) < 2 or any(abs((w1 - w0) - (ws[0][1] - ws[0][0])) > E for w0, w1 in ws) or any(blocked(*w) for w in ws):
+            return
+        dev = [sum(abs(k - 1) for k in klist(*w)) for w in ws]
+        if max(dev) < 0.08:
+            return
+        t0, t1 = ws[dev.index(max(dev))]
+        mark = len(log)
+        put(plan(t0, t1, len(ws)), win=(t0, t1))
+        ch = log[mark:]
+        for w0, w1 in ws:
+            if abs(w0 - t0) > E:
+                put([(b, kd, src) for b, kd, src in ch], w0, t0, (w0, w1))
+        for w0, w1 in ws:
+            for h in at(w0, w1, False):
+                done.add(id(h))
+
+    for ws in sets:
+        family_sets(ws)
     for ws in inner:
         family(ws, False)
     for ws in outer:

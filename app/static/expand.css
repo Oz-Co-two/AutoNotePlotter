@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 難易度の展開（js/expand.js）の窓。窓の枠は app.css の .modal・.dlg を使う。色は app.css の --accent 等（紫などを直に書かない・
    薄い地は color-mix(in srgb,var(--accent) N%,transparent)） */
 #expandBtn.xpBusy{border-color:var(--accent);color:var(--accent-text)}
@@ -72,10 +73,31 @@
 .xpSteps li.now{color:var(--text);font-weight:700}
 .xpRes{padding:.55rem .9rem;border-left:3px solid var(--green);background:#56ffc10f;border-radius:.4rem}
 .xpResHead{margin-bottom:.2rem}
+/* ★の内訳（Pass・Tech・Acc・2026-11-26）: 今の一覧と結果の表は★の隣の列（★より控えめの字）・進み具合の表は★の升の中に小さく */
+.xp .xpPart{color:var(--textdim);font-variant-numeric:tabular-nums;font-size:.92em}
+.xp .xpPartH{cursor:help;color:var(--textdim);font-weight:400}
+.xpParParts{font-size:.85rem;line-height:1.25}
+.xpParParts .rtParts{justify-content:flex-start}
 .xpDet{margin:.25rem 0}
 .xpDet summary{cursor:pointer;color:var(--textdim)}
 .xpDet .li{padding-left:1rem;font-size:.9rem}
 .xpDet pre{max-height:18rem;overflow:auto}
+/* 結果の表の警告（崩れ・NLM の警告・2026-11-24）: 数字を押すと表の下に場所の一覧・見出しの ? に重ねると説明 */
+.xpQ{display:inline-block;width:1.05rem;height:1.05rem;line-height:1.05rem;border-radius:50%;background:var(--widget);color:var(--textdim);font-size:.75rem;text-align:center;cursor:help}
+.xp .xpIss{padding:.05rem .45rem;background:transparent;border:1px solid var(--line, #555);border-radius:.3rem;cursor:pointer;font:inherit;color:inherit;white-space:nowrap}
+.xp .xpIss.bad{color:var(--red);border-color:color-mix(in srgb,var(--red) 60%,transparent)}
+.xp .xpIss:hover,.xp .xpIss.on{background:color-mix(in srgb,var(--red) 14%,transparent)}
+.xpIssMore{font-size:.78rem;color:var(--textdim)}
+.xpIssRow>td{padding:0 0 .4rem}
+.xpIssBox{padding:.45rem .7rem;border-left:3px solid var(--red);background:color-mix(in srgb,var(--red) 7%,transparent);border-radius:.3rem}
+.xpIssHead{display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem .7rem;margin-bottom:.3rem}
+.xpIssHead .sub{flex:1;min-width:14rem;font-size:.85rem}
+.xpIssClose{padding:0 .5rem;font-size:.85rem}
+.xpIssList{max-height:14rem;overflow:auto;margin-bottom:.3rem}
+.xpIssItem{display:flex;align-items:center;gap:.7rem;padding:.12rem 0;font-size:.9rem;border-bottom:1px solid color-mix(in srgb,var(--textmute) 20%,transparent)}
+.xpIssAt{font-variant-numeric:tabular-nums;min-width:10.5rem}
+.xpIssItem .sub{margin-left:auto;font-size:.82rem}
+.xpIssGo{padding:0 .55rem;font-size:.85rem}
 .xpFoot{display:flex;gap:.5rem;align-items:center}
 .xpSpacer{flex:1}
 .xpStep{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .5rem;margin:.1rem 0 .4rem}

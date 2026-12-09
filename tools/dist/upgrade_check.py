@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """前の版から今の版へ更新しても困らないかの確かめ（2026-11-21 利用者「バージョンアップした場合に問題は起きないかチェックして」・
 docs/アプリ仕様.md 23 節）。checkset.py release の「更新」の段は、今の版を次の番号にしただけの物（同じ中身）への更新＝前の版の更新の仕組みと、
 前の版で作ったデータを今の版が読めるかは見ない。ここでは:
@@ -12,6 +13,7 @@ docs/アプリ仕様.md 23 節）。checkset.py release の「更新」の段は
 
 使い方（.venv の Python・先に checkset.py release で今の版の配布物を作る）:
   .venv/Scripts/python.exe tools/dist/upgrade_check.py --from <前の版の zip か、zip と update.json のフォルダ> [--to <今の版の release>] [--port 8784]
+      [--quiet-apply]（更新の差し替えの小さな窓を出さない＝前の版の「更新」の差し替えだけ、同じ引数＋ --quiet で起動用の exe を起こす）
 置き場は checkset.py と同じ（--dir か app/config.local.json の check_dir）。結果は <置き場>/upgrade/report.md（upgrade/ は毎回まっさら・
 通ったら入れたアプリの写しは消す）。前の版の zip は置き場の published/<版>/ に控えておく（release を流すと build/ は今の版で書き換わる）。"""
 import argparse
@@ -102,38 +104,20 @@ def bs_hash(dst):
     return hashlib.sha1((dst / 'Info.dat').read_bytes() + b''.join((dst / x).read_bytes() for x in names)).hexdigest().upper(), names
 
 
-HARD_LAST = '難しい'   # 置き方の難しさの一番上（＝絞らない・library_db.HARD の最後）
+BAND_RANGE = (48, 56)   # 前の版で区間の★の帯（−1）を付けた所＝今の版では振りにくさの差 −1
 
 
-def lib_of(t, pl, lib_default):
-    """展開の窓（app/static/js/expand.js の libOf）と同じ決まりで、保存した行の型の範囲: 既定の行（plan）は今の既定・★の帯の行は今の既定に
-    行の★・全部の行は★を外す・行の型の頻度（over.freq・over.rarity）と置き方の難しさ（over.hard）を重ねる"""
-    import copy
-    mode = t.get('mode') if t.get('mode') in ('band', 'all') else 'plan'
-    over = t.get('over') or {}
-    if mode == 'band' and (t.get('library') or {}).get('stars'):
-        f = dict(copy.deepcopy((pl or {}).get('library') or lib_default or {}), stars=list(t['library']['stars']))
-    elif mode == 'all':
-        f = copy.deepcopy((pl or {}).get('library') or lib_default or {})
-        f.pop('stars', None)
-    else:
-        f = copy.deepcopy(pl['library']) if pl and pl.get('library') else None
-    if not f:
-        return f
-    if 'freq' in over:
-        f.pop('rarity', None)
-        if over['freq']:
-            f['freq'] = over['freq']
-        else:
-            f.pop('freq', None)
-        if over.get('rarity'):
-            f['rarity'] = over['rarity']
-    if 'hard' in over:
-        if over['hard'] and over['hard'] != HARD_LAST:
-            f['hard'] = over['hard']
-        else:
-            f.pop('hard', None)
-    return f
+def tough_line(md, song_tough, band_range):
+    """報告の「振りにくさ」の行が、読み替えた曲の段と区間の段（★の帯 −1 → 振りにくさ −1）で、「除いた指示」の行が無いことを確かめる → その行"""
+    from automap import library_setting
+    dl = [ln for ln in md.splitlines() if ln.startswith('- 除いた指示')]
+    need(not dl, f'読み替えずに作った（除いた指示の行）: {dl[:1]}')
+    tl = next((ln for ln in md.splitlines() if ln.startswith('- 振りにくさ: ')), '')
+    sg = lambda k: f'{k:+d}' if k else '0'
+    k = library_setting.tough_of(song_tough + library_setting.tough_of(-1))
+    want = (f'- 振りにくさ: 曲の段 {sg(song_tough)}（', f'拍 {band_range[0]:g}〜{band_range[1]:g} は {sg(k)}')
+    need(tl.startswith(want[0]) and want[1] in tl, f'報告の振りにくさの行が読み替えた値と違う（{want}）: {tl or "行が無い"}')
+    return tl
 
 
 def expand(srv, file, base, downs, what):
@@ -154,6 +138,9 @@ def main(argv=None):
     ap.add_argument('--to', help='今の版の release（zip と update.json）・既定は置き場の build/release')
     ap.add_argument('--dir', help='置き場（既定は app/config.local.json の check_dir）')
     ap.add_argument('--port', type=int, default=8784)
+    ap.add_argument('--quiet-apply', action='store_true',
+                    help='差し替えの小さな窓を出さない（前の版の /api/update/apply の代わりに、同じ引数＋ --quiet で新しい版の起動用の exe を起こす・'
+                         'ダウンロードと展開は前の版の仕組みのまま）')
     a = ap.parse_args(argv)
     import psutil  # noqa: F401  （後片付けに使う）
     root = CS.check_root(a.dir)
@@ -228,12 +215,14 @@ def main(argv=None):
             w['ranges'] = [{'b0': 16, 'b1': 24, 'set': {'amount': 1, 'rare': 1}},
                            {'b0': 32, 'b1': 40, 'set': {'motif': {'group': '確かめ', 'mode': 'same'}}},
                            {'b0': 64, 'b1': 72, 'set': {'motif': {'group': '確かめ', 'mode': 'same'}}},
-                           {'b0': 80, 'b1': 88, 'set': {'amount': -1, 'speed': 1}}]
-            # 展開の設定（前の版の画面が保存する形）: 1 つ目は既定（plan）・2 つ目は★の帯を選んで型の頻度を重ねた行（前の版の頻度は 3 段）
+                           {'b0': 80, 'b1': 88, 'set': {'amount': -1, 'speed': 1}},
+                           {'b0': 48, 'b1': 56, 'set': {'band': -1}}]   # 区間の★の帯（今の版は振りにくさ −1 に読み替える・BAND_RANGE）
+            # 展開の設定（前の版の画面が保存する形）: 1 つ目は既定（plan）・2 つ目は★の帯を選んで型の頻度と置き方の難しさ（やさしいまで＝今の版は
+            # その行の振りにくさを既定より 1 段下に読み替える）を重ねた行（前の版の頻度は 3 段）
             w['expand'] = {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'from': base, 'base': base, 'up': 0, 'down': 2, 'step_pct': 10,
                            'targets': [{'diff': downs[0], 'ratio': None, 'auto_ratio': True, 'mode': 'plan', 'library': w.get('library')},
                                        {'diff': downs[1], 'ratio': None, 'auto_ratio': True, 'mode': 'band',
-                                        'library': dict(w.get('library') or {}, stars=[0, 6.5]), 'over': {'freq': 'よくある'}}]}
+                                        'library': dict(w.get('library') or {}, stars=[0, 6.5]), 'over': {'freq': 'よくある', 'hard': 'やさしい'}}]}
             CS.api(srv.base, 'PUT', f'/api/work?file={q(file)}', w)
             r = srv.post('/api/generate', {'file': file})
             srv.wait_job(r['id'], timeout=1800, what='作り直し: ')
@@ -264,9 +253,12 @@ def main(argv=None):
             r = srv.post('/api/update/download')
             srv.wait_job(r['id'], timeout=900, what='更新: ')
             need((app / '_update' / 'new' / CS.BE.NAME / CS.BE.EXE).is_file(), '展開した新しい版が無い')
-            r = srv.post('/api/update/apply')
-            need(r.get('ok'), f'差し替えを始められない: {r}')
-            srv.stop()
+            if a.quiet_apply:
+                CS.quiet_apply(srv, app)
+            else:
+                r = srv.post('/api/update/apply')
+                need(r.get('ok'), f'差し替えを始められない: {r}')
+                srv.stop()
             logf = app / '_update' / 'apply.log'
             t = time.time()
             while time.time() - t < 300:
@@ -279,7 +271,8 @@ def main(argv=None):
             (R.logs / 'apply.log').write_text(txt, encoding='utf-8')
             need('できた:' in txt, f'差し替えに失敗: {txt[-600:]}')
             need(CS.ver_of(app) == B and CS.ver_of(app / f'_previous_{A}') == A, f'差し替えた後の版: {CS.ver_of(app)}・前の版 {CS.ver_of(app / f"_previous_{A}")}')
-            s['note'] = f'zip {CS.mb(new_m["zip"]["size"])}・変更点 {len(c.get("notes")[0].get("ja") or [])} 行・配布元への要求 {len(rels.hits)}'
+            s['note'] = (f'zip {CS.mb(new_m["zip"]["size"])}・変更点 {len(c.get("notes")[0].get("ja") or [])} 行・配布元への要求 {len(rels.hits)}'
+                         + ('・差し替えは起動用の exe を --quiet で（窓を出さない）' if a.quiet_apply else ''))
 
         # 4. 今の版で同じ曲を続ける
         with R.step(f'今の版（{B}）で起動（更新の知らせ・準備・同梱物・曲の一覧）') as s:
@@ -291,6 +284,9 @@ def main(argv=None):
             lib = st['library']
             need(lib['ok'] and lib.get('dist') and Path(lib['path']).resolve() == (app / 'data' / 'library-dist.sqlite').resolve(), f'型のライブラリ: {lib}')
             need(st['rating'].get('ok') and st['rating'].get('bundled'), f'★を測る部品: {st["rating"]}')
+            bx = st.get('box') or {}   # 手本の箱の表（2026-11-28 から同梱・前の版には無い＝更新で data/ ごと届く）
+            need(bx.get('ok') and bx.get('bundled') and bx.get('dist') and Path(bx['path']).resolve() == (app / 'data' / CS.BE.BOX_NAME).resolve(),
+                 f'手本の箱の表: {bx}')
             t = time.time()
             while (app / '_update').exists() and time.time() - t < 60:
                 time.sleep(0.3)
@@ -298,7 +294,8 @@ def main(argv=None):
             need(any(x['song'] == SONG for x in srv.get('/api/songs')), '曲の一覧にデモ曲が無い')
             nb_new = CS.flow_cache(app)
             need(any(k.endswith('.nbi') for k in nb_new), '流れの計算（Numba）のコンパイル済みの控えが無い')
-            s['note'] = (f'型のライブラリ {lib.get("maps")} 曲（ScoreSaber {"あり" if lib.get("ss") else "なし"}）・音を分ける部品 {st["sep"].get("stage") or "ok"}・'
+            s['note'] = (f'型のライブラリ {lib.get("maps")} 曲（ScoreSaber {"あり" if lib.get("ss") else "なし"}）・手本の箱の表 {bx.get("songs")} 曲・'
+                         f'音を分ける部品 {st["sep"].get("stage") or "ok"}・'
                          f'流れの計算の控え {len(nb_old)} → {len(nb_new)} 個')
 
         with R.step('前の版で作った曲を開く（曲のデータ・作業ファイル・履歴・未反映の知らせ・型の数）') as s:
@@ -307,19 +304,24 @@ def main(argv=None):
             took = time.time() - t
             need(sd.get('bpm'), f'曲のデータ: {list(sd)[:10]}')
             w2 = srv.get(f'/api/work?file={q(file)}')
-            for k in ('ranges', 'library', 'expand', 'line'):
-                need(json.dumps(w2.get(k), sort_keys=True, ensure_ascii=False) == json.dumps(work_old.get(k), sort_keys=True, ensure_ascii=False),
-                     f'作業ファイルの {k} が変わった: {json.dumps(work_old.get(k), ensure_ascii=False)[:200]} → {json.dumps(w2.get(k), ensure_ascii=False)[:200]}')
+            # 前の版の作業ファイルは今の版が読む時に読み替える（★の帯の境目・曲の設定の★の帯と置き方の難しさ・展開の行の★の帯・区間の★の帯＝
+            # 振りにくさへ・2026-11-26・automap/rating_scale.migrate_work と library_setting.migrate_work）＝読み替えた物と同じなら良い
+            from automap import library_setting, rating_scale
+            work_mig = library_setting.migrate_work(rating_scale.migrate_work(work_old))
+            for k in ('ranges', 'expand', 'line', 'place'):   # 前の型のライブラリ（library）は 2026-11-28 から読む時に外す
+                want = work_mig.get(k)
+                need(json.dumps(w2.get(k), sort_keys=True, ensure_ascii=False) == json.dumps(want, sort_keys=True, ensure_ascii=False),
+                     f'作業ファイルの {k} が変わった: {json.dumps(want, ensure_ascii=False)[:200]} → {json.dumps(w2.get(k), ensure_ascii=False)[:200]}')
             vers = srv.get(f'/api/versions?file={q(file)}')
             need(len(vers['versions']) == len(vers_old) and vers['current'], f'履歴: {len(vers_old)} → {len(vers["versions"])}・今の版 {vers.get("current")}')
             pend = srv.get(f'/api/versions/pending?file={q(file)}')
-            need(pend.get('state') == 'none', f'更新しただけで未反映の知らせが出る: {pend}')
-            cnt = srv.post('/api/library/count', {'library': w2.get('library'), 'file': file})
-            need(cnt.get('available') is not False and not cnt.get('block'), f'型が足りなくて作れない: {cnt.get("warns")} {cnt.get("error")}')
+            # 前の版（前の作り）から更新した直後は「作り方が新しくなった」だけ出てよい（2026-11-28 から新しい作り＝versions.make_change）
+            need(pend.get('state') == 'none' or (pend.get('make') and not pend.get('items') and not pend.get('settings')),
+                 f'更新しただけで未反映の知らせが出る: {pend}')
             ch = srv.get(f'/api/chart?file={q(file)}')
             need(len(ch.get('notes') or []) == len(notes_old), f'帯の作った譜面: {len(ch.get("notes") or [])}・前 {len(notes_old)}')
             s['note'] = (f'曲のデータを作り直して {took:.0f} 秒・作業ファイルはそのまま・履歴 {len(vers["versions"])} 版・未反映なし・'
-                         f'テーマに使える型 {cnt.get("themes")}（{cnt.get("pick")}・前の選び方なら {cnt.get("fit_themes")}）・知らせ {cnt.get("warns") or "なし"}')
+                         f'作り方の知らせ {(pend.get("make") or {}).get("why") or "なし"}')
 
         with R.step('今の版で ★・作り直し（変えた所だけ＝前の譜面に寄せる）') as s:
             rt = srv.get(f'/api/rating?file={q(file)}&wait=120', timeout=180)
@@ -328,13 +330,16 @@ def main(argv=None):
             srv.wait_job(r['id'], timeout=1800, what='作り直し: ')
             rp = (work / 'out' / f'{SONG}.intent-s1.report.md').read_text(encoding='utf-8')
             need('データベースが使えない' not in rp, '型のデータベースが使えなかった')
+            mk = CS.box_made(rp)   # 今の版の作り直しは同梱の手本の箱の表で（新しい作り）
+            tl = tough_line(rp, library_setting.place_tough(w2), BAND_RANGE)   # 読み替えた振りにくさで作った（除いた指示の行は出ない）
             notes_new = notes_of(work / 'out' / file, base)
             beats = lambda ns: [n[0] for n in ns]
             nb2 = CS.flow_cache(app)
             need(nb2 == nb_new, f'流れの計算をコンパイルした（控えが変わった: {sorted(set(nb2.items()) ^ set(nb_new.items()))[:6]}）')
             lot = [ln for ln in rp.splitlines() if 'くじ' in ln][:1]
             s['note'] = (f'★{rt.get("stars")}・基準 {len(notes_old)} → {len(notes_new)} ノーツ・前と同じ置き方 {same_rate(notes_old, notes_new):.0%}・'
-                         f'同じ打点 {same_rate(beats(notes_old), beats(notes_new)):.0%}・流れの計算はコンパイルしなかった・{lot[0][:80] if lot else "くじの行なし"}')
+                         f'同じ打点 {same_rate(beats(notes_old), beats(notes_new)):.0%}・流れの計算はコンパイルしなかった・{lot[0][:80] if lot else "くじの行なし"}・'
+                         f'{tl[2:]}・{mk}')
 
         with R.step('今の版で難易度の展開（前の版の画面が保存した展開の設定を、展開の窓と同じ決まりで読む）・書き出し（同じフォルダ）') as s:
             ex2 = srv.get(f'/api/expand?file={q(file)}')
@@ -344,16 +349,17 @@ def main(argv=None):
             tg, rows = [], []
             for t in last_t:
                 pl = plans.get(t['diff'])
-                lib_t = lib_of(t, pl, srv.get('/api/library').get('default'))
                 ratio = pl['ratio'] if (t.get('auto_ratio') or t.get('ratio') is None) else t['ratio']
-                c = srv.post('/api/library/count', {'library': lib_t, 'file': file})
-                need(c.get('available') is not False and not c.get('block'), f'{t["diff"]} の型が足りなくて作れない: {lib_t} {c.get("warns")}')
-                tg.append({'diff': t['diff'], 'ratio': round(ratio, 4), 'library': lib_t})
-                rows.append(f'{t["diff"]}（{t.get("mode")}）{c.get("short")} 型 {c.get("themes")}' + (f' 知らせ {len(c.get("warns"))}' if c.get('warns') else ''))
+                tg.append({'diff': t['diff'], 'ratio': round(ratio, 4), 'tough': t.get('tough')})   # 行の振りにくさ（無い＝既定・型の範囲も段から＝2026-11-28）
+                rows.append(f'{t["diff"]}（振りにくさ {t.get("tough", "既定")}・型 {pl.get("types")}）')
             r = srv.post('/api/expand/start', {'file': file, 'from': base, 'base': base, 'targets': tg})
             j = srv.wait_job(r['id'], timeout=1800, what='展開: ')
             res = {x['diff']: x for x in j.get('results') or []}
             need(all(res.get(d, {}).get('notes') for d in downs), f'派生ができていない: {[(d, res.get(d, {}).get("notes"), res.get(d, {}).get("error")) for d in downs]}')
+            for t in tg:   # 派生の報告の振りにくさ＝行の振りにくさ（読み替えた値）か既定
+                want_t = t['tough'] if t['tough'] is not None else library_setting.tough_default(base, t['diff'], library_setting.place_tough(w2))
+                rows.append(f'{t["diff"]} の報告: ' + tough_line((work / 'out' / f'{SONG}.intent-s1.{t["diff"]}.report.md').read_text(encoding='utf-8'),
+                                                                   want_t, BAND_RANGE)[2:])
             ts = downs
             ds, _ = export(srv, file, levels, 2)
             dst = levels / FOLDER

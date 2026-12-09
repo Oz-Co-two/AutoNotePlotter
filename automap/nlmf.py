@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """NLM のプロジェクトファイル（.nlmf）の読み書き。
 
 形は NLM の保存形式 version 2（editor-app.js の `_ENC`・`encArr`・`encSec`・`encDiff`）に合わせる。
@@ -15,6 +16,8 @@
 import hashlib
 import json
 from datetime import datetime, timezone
+
+from . import namewords
 
 NOTE_F = ['beat', 'x', 'y', 'c', 'd']
 N_KEYS = ['notes', 'bombs', 'walls', 'arcs', 'chains']   # ノーツ系（lk='n'）の中身。ライトは 'lights'
@@ -146,8 +149,8 @@ def items_between(sec, b0, b1):
     return out
 
 
-APP_LABEL = '自動'   # 作ったクリップの名前の頭
-KEEP_WORD = '固定'   # クリップの名前に入れると、作り直しでも残す（NLM で利用者が付ける）
+APP_LABEL = namewords.APP_LABEL   # 作ったクリップの名前の頭（日本語の画面の字・書く字は namewords.app_label・読むのは is_app_clip）
+KEEP_WORD = namewords.KEEP_WORD   # クリップの名前に入れると、作り直しでも残す（NLM で利用者が付ける・別名 #keep も＝namewords.has_keep）
 _B36 = '0123456789abcdefghijklmnopqrstuvwxyz'
 
 
@@ -186,9 +189,9 @@ def clip_id(dkey, sec):
 
 
 def is_app_clip(sec):
-    """作ったクリップの印（id が 'au'＋7 文字・名前の頭が「自動」）。中身が直されていても True"""
+    """作ったクリップの印（id が 'au'＋7 文字・名前の頭が「自動」か Auto＝namewords.is_app_label）。中身が直されていても True"""
     i = str(sec.get('id') or '')
-    return i.startswith('au') and len(i) == 9 and str(sec.get('label') or '').startswith(APP_LABEL)
+    return i.startswith('au') and len(i) == 9 and namewords.is_app_label(sec.get('label'))
 
 
 def note_clips(st):
@@ -208,7 +211,7 @@ def classify(proj, dkey, as_written=False):
             st = 'user'
         else:
             lanes[s.get('track') or 0] = lanes.get(s.get('track') or 0, 0) + 1
-            if KEEP_WORD in str(s.get('label') or ''):
+            if namewords.has_keep(s.get('label')):   # 「固定」か #keep
                 st = 'fixed'
             elif s['id'] == clip_id(dkey, s) or (as_written and not new_fmt):   # 手元の指紋で見るのは前の形式の時だけ
                 st = 'app'   # （新しい形式で手元の指紋に頼ると、前の作り直しで残した「手で直した」クリップを次の作り直しで入れ替えてしまう）
@@ -288,7 +291,7 @@ def _add_clip(st, dkey, cl, track):
             st.setdefault(key, []).append(f_)
     for key in content:
         content[key].sort(key=lambda t: t[0])
-    sec = {'id': '', 'beat': _r(b0), 'track': track, 'lk': 'n', 'len': _r(L), 'label': cl.get('label') or APP_LABEL,
+    sec = {'id': '', 'beat': _r(b0), 'track': track, 'lk': 'n', 'len': _r(L), 'label': cl.get('label') or namewords.app_label(),
            'col': 0, 'colHex': cl.get('colHex'), 'kind': 'sheet', 'content': content}
     sec['id'] = clip_id(dkey, sec)
     st.setdefault('sections', []).append(sec)

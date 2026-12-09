@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """書き出しの「曲の音量を自動でそろえる」（app/bsexport.normalize・automap/loudness.py・2026-11-08）"""
 import sys
 from pathlib import Path

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """同じ音楽の区間は譜面ごとくり返す（同じ振りの自動版・2026-11-08 利用者「くり返しの多い曲にしたい・1 と 2 を入れて」・docs/方針.md 6.30・6.31）。
 
 人の譜面（Kings & Queens）は 2 回目のサビを 1 回目と同じリズムの並びにし、置き方を丸ごと左右反転していた。人のランク譜面（★5〜8.5）の
@@ -16,10 +17,68 @@ MAX_BARS = 16
 MEL_MATCH = 0.7   # 歌の記号が同じ小節の割合（歌の記号は伴奏より揺れる・歌の無い小節どうしは同じ）
 IDX0 = 100000     # 自動の同じ振りの番号（意思入れの区間の番号と重ならない・__main__ の gid＝500000＋番号）
 EPS = 1e-6
+# くり返しのセット（compose --rep-sets・docs/方針.md 6.50）の時の切り替え（compose が作り直しのたびに入れ直す・既定は前と同じ答え）
+LONG = False      # True＝組を _find_long で探す（小節が合う＝伴奏の記号が同じか歌の記号が同じ・1 小節の食い違いは許す・4 小節以上）
+FLIP0 = False     # True＝どの組も 2 回目を左右反転（手本・反転・同じ・反転…）。前はグループごとに交互（反転ばかりだと左右反転の 4 拍が多すぎた）が、
+                  # セットの中の短い左右逆が増えた分、組の 2 回目は反転で見せる（2026-11-29 試し3 の b-1）
+LONG_MIN = 4      # _find_long の組の長さの下限（小節）
+
+
+def _find_long(mu, avoid=()):
+    """くり返しのセット（LONG）の組の探し方: 小節 i と j が合う（4 拍の小節・伴奏の記号が同じか、歌の記号が同じ）並びを、1 小節の食い違いまで
+    許して延ばし（MAX_BARS まで・食い違いの後に 1 小節も合わなければそこまで）、LONG_MIN 小節以上で合う小節が 75%・歌の記号が 60% 以上の物。
+    8 小節以上は同じ扱いで、早く出た手本（1 回目のサビ等）から＝1 回目と 2 回目を組に（回は 2 つまで）→ find と同じ形"""
+    bars = list(mu['bars'])
+    if not bars:
+        return []
+    edges = bars + [bars[-1] + 4]
+    acc, mel = mu['lab']['acc'], mu['lab']['mel']
+    n = len(bars)
+    ok = [abs(edges[i + 1] - edges[i] - 4) < EPS and acc[i] >= 0
+          and not any(edges[i] < y - EPS and edges[i + 1] > x + EPS for x, y in avoid) for i in range(n)]
+
+    def m(i, j):
+        return ok[i] and ok[j] and (acc[i] == acc[j] or (mel[i] >= 0 and mel[i] == mel[j]))
+    cands = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            if not m(i, j) or (i > 0 and m(i - 1, j - 1)):
+                continue
+            L, last, miss = 1, 1, 0
+            while i + L < j and j + L < n and L < MAX_BARS and ok[i + L] and ok[j + L]:
+                if m(i + L, j + L):
+                    L += 1
+                    last, miss = L, 0
+                else:
+                    miss += 1
+                    if miss > 1:
+                        break
+                    L += 1
+            L = last
+            if L < LONG_MIN:
+                continue
+            got = sum(m(i + k, j + k) for k in range(L))
+            mr = sum(mel[i + k] == mel[j + k] for k in range(L)) / L
+            if got >= 0.75 * L and mr >= 0.6:
+                cands.append((L, i, j))
+    cands.sort(key=lambda c: (-min(c[0], 8), c[1], -c[0], c[2]))
+    used, groups = set(), []
+    for L, i, j in cands:
+        span = lambda s: set(range(s, s + L))
+        if span(i) & used or span(j) & used:
+            continue
+        used |= span(i) | span(j)
+        groups.append({'name': '', 'bars': L, 'occ': [(edges[i], edges[i + L]), (edges[j], edges[j + L])]})
+    groups.sort(key=lambda g: g['occ'][0][0])
+    for k, g in enumerate(groups):
+        g['name'] = f'自動{k + 1}'
+    return groups
 
 
 def find(mu, avoid=()):
     """→ [グループ {'name', 'bars': 長さ（小節）, 'occ': [(拍の始まり, 終わり)]（始まりの順）}]"""
+    if LONG:
+        return _find_long(mu, avoid)
     bars = list(mu['bars'])
     if not bars:
         return []
@@ -94,7 +153,8 @@ def carry(prev, touch, mu):
             while e < L and not bad[e]:
                 e += 1
             if e - o >= MIN_BARS:
-                out.append({'name': '', 'bars': e - o, 'occ': [(edges[i + o], edges[i + e]) for i in starts], 'flip': g.get('flip', 0)})
+                out.append({'name': '', 'bars': e - o, 'occ': [(edges[i + o], edges[i + e]) for i in starts], 'flip': g.get('flip', 0),
+                            **({'occ_kinds': list(g['occ_kinds'])} if g.get('occ_kinds') else {})})
             else:
                 dropped.extend((edges[i + o], edges[i + e]) for i in starts)
             o = e
@@ -161,7 +221,8 @@ def regrow(groups, fresh, touch, avoid, mu):
         add = [(b, c) for b, c in gaps] + [(lo2, lo), (hi, hi2)]
         grown += [(edges[i + r0], edges[i + r1]) for i in sf for r0, r1 in add if r1 > r0]
         g0 = out[mem[0][0]]
-        merged = {'name': g0['name'], 'bars': hi2 - lo2, 'occ': [(edges[i + lo2], edges[i + hi2]) for i in sf], 'flip': g0.get('flip', 0)}
+        merged = {'name': g0['name'], 'bars': hi2 - lo2, 'occ': [(edges[i + lo2], edges[i + hi2]) for i in sf], 'flip': g0.get('flip', 0),
+                  **({'occ_kinds': list(g0['occ_kinds'])} if g0.get('occ_kinds') else {})}
         out = [g for k, g in enumerate(out) if k not in ks] + [merged]
     out.sort(key=lambda g: g['occ'][0][0])
     for k, g in enumerate(out):
@@ -170,7 +231,8 @@ def regrow(groups, fresh, touch, avoid, mu):
 
 
 def parse_line(md):
-    """報告の「同じ音楽の区間」の行（report_line）→ [{'bars', 'occ', 'flip'}]（行が無ければ None・見つからなかったは []）"""
+    """報告の「同じ音楽の区間」の行（report_line）→ [{'bars', 'occ', 'flip'[, 'occ_kinds']}]（行が無ければ None・見つからなかったは []）。
+    回ごとの種類が番号の偶奇の決まり（flip）と違う組（くり返しのセットが回を足した組＝nest.ext_occ）は occ_kinds も（repeat.apply が読む）"""
     import re
     line = next((x for x in md.splitlines() if x.startswith('- 同じ音楽の区間（')), None)
     if line is None:
@@ -182,7 +244,12 @@ def parse_line(md):
         if len(occ) < 2:
             continue
         b0s = [float(b) for b, _ in occ]
-        out.append({'bars': L, 'occ': [(b, b + 4 * L) for b in b0s], 'flip': 0 if occ[1][1] == '左右反転' else 1})
+        flip = 0 if occ[1][1] == '左右反転' else 1
+        g = {'bars': L, 'occ': [(b, b + 4 * L) for b in b0s], 'flip': flip}
+        kinds = [KIND.get(k, 'same') for _, k in occ]
+        if kinds != ['model'] + ['mirror' if k % 2 != flip else 'same' for k in range(1, len(occ))]:
+            g['occ_kinds'] = kinds
+        out.append(g)
     return out
 
 
@@ -235,10 +302,13 @@ def apply(hits, groups, secs):
         idx = IDX0 + gi
         # 左右反転の回はグループごとに交互（反転ばかりだと左右反転の 4 拍が人の上位を超えた）。前の版から引き継いだ組（carry）はその向き
         flip = g['flip'] if 'flip' in g else len(used) % 2
+        if FLIP0:   # くり返しのセット（--rep-sets）: どの組も 2 回目を左右反転
+            flip = 0
         # 手本（occ 0）は反転しない。前は occ % 2 != flip で、flip=1 のグループの手本に反転の印が付き、手本が 1 回目の置き方の左右反転に
         # なって写した「同じ」の回が手本の左右反転になった（パピヨンの拍 199 → 312・The Cup of Life の「同じ」の回で中身まで同じが 5%）
+        ok_ = g.get('occ_kinds')   # 回ごとの種類（くり返しのセットが続きのすぐ後ろの単位を回として足した組・nest.ext_occ／前の版の報告から）
         mk = lambda b0, occ: {'group': g['name'], 'key': g['name'], 'variant': 'a', 'mode': None, 'idx': idx, 'b0': b0, 'occ': occ,
-                              'mirror': occ > 0 and occ % 2 != flip, 'auto': True}
+                              'mirror': (ok_[occ] == 'mirror') if ok_ else (occ > 0 and occ % 2 != flip), 'auto': True}
         for h in model:
             h.motif = mk(m0[0], 0)
         for k, r in enumerate(g['occ'][1:], 1):

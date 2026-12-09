@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """型のライブラリ（tools/library_build/・automap/library_db.py）: 今の tools/library_themes.py と同じ型・同じ数が出ること（docs/ライブラリ仕様.md 7 節の 3）"""
 import json
 import os

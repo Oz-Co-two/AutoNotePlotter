@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """NLM を見えない状態で動かして（NLM の開発用の窓口・tools/nlm_cdp.py）、.nlmf を作る・確かめる。
 
 NLM の serve.py を読み込むので、NLM の .venv-build の Python で動かす（NLM のフォルダに何も書かないよう PYTHONDONTWRITEBYTECODE=1）:
@@ -53,12 +54,21 @@ SET_FIELD_JS = """(id,val)=>{ const el=document.getElementById(id), v=el&&el.que
   inp.value=String(val); inp.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true})); if(v.querySelector('input')) inp.blur(); return true; }"""
 
 
-def markers_from_analysis(an):
+# 解析の区間の名前 → NLM の英語の画面の名前（automap/namewords.SECTION_EN の写し＝この道具は automap を読み込まない・tests で同じかを確かめる。
+# 元は NLM の js/analysis/song-analysis.js の AUTO_NAMES と lang/en.json の ana.nm.*）
+SECTION_EN = {'イントロ': 'Intro', 'Aメロ': 'Verse', 'Bメロ': 'Pre-chorus', 'サビ': 'Chorus', '間奏': 'Interlude', 'Cメロ': 'Bridge',
+              'アウトロ': 'Outro'}
+
+
+def markers_from_analysis(an, lang='ja'):
     """NLM の構成解析の区間 → マーカー [{beat, name}]。名前は解析の名前（イントロ・Aメロ・サビ…・無ければ番号）。
-    同じ名前が続く区間（「サビ S4」「サビ S5」のような前半・後半）は1つにまとめる＝区間の表（コード譜から）と同じ粒度"""
+    同じ名前が続く区間（「サビ S4」「サビ S5」のような前半・後半）は1つにまとめる＝区間の表（コード譜から）と同じ粒度。
+    lang が日本語でなければ解析の名前を NLM の英語の画面の名前に（SECTION_EN・automap/new_project.markers_from_analysis と同じ決まり）"""
+    ja = str(lang).lower().startswith('ja')
     out = []
     for s in sorted((an.get('structure') or {}).get('sections') or [], key=lambda s: s['start']):
-        name = (s.get('name') or s.get('label') or '').strip()
+        nm = s.get('name')
+        name = (((nm if ja else SECTION_EN.get(nm, nm)) if nm else None) or s.get('label') or '').strip()
         if out and out[-1]['name'] == name:
             continue
         out.append({'beat': s['start'], 'name': name})
@@ -121,7 +131,7 @@ def make(a):
         secs = json.loads(Path(a.sections).read_text(encoding='utf-8'))['sections']
         pj['markers'] = [{'beat': s['beat'], 'name': s['name']} for s in secs]
     else:
-        pj['markers'] = markers_from_analysis(pj.get('analysis') or {})
+        pj['markers'] = markers_from_analysis(pj.get('analysis') or {}, a.lang)
         print('マーカー（NLM の構成解析の区間から）:', ' / '.join(f"{m['beat']:g} {m['name']}" for m in pj['markers']))
     out = Path(a.out)
     if out.exists() and not a.force:
@@ -179,6 +189,7 @@ def main(argv=None):
     m.add_argument('--title')
     m.add_argument('--artist')
     m.add_argument('--force', action='store_true')
+    m.add_argument('--lang', default='ja', help='マーカーの区間の名前の言語（ja＝解析の名前のまま・ほか＝NLM の英語の画面の名前）')
     m.set_defaults(func=make)
     c = sub.add_parser('check')
     c.add_argument('nlmf')

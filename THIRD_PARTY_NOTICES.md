@@ -74,11 +74,11 @@ GPLv3 にしているのは、Non-Linear Mapper（NLM）Oz-Co2 版から写し�
 |---|---|
 | 出どころ | BeatSaber-Web-Replays https://github.com/BeatLeader/BeatSaber-Web-Replays （supermedium の beatsaver-viewer から分かれた物）。組み立て済みの物は BL の公開ページ https://replay.beatleader.com/ から |
 | 写した物 | `app/static/blreplay/`（index.html・`build/`＝webpack でまとめた本体と見た目・`vendor/`＝A-Frame ほか・`assets/`＝模型・画像・音・字） |
-| 写した元 | 素材の一覧は GitHub のコミット `cb3e9b81776d41cfdc25fa410ce4fdd9811662ed`、ファイルは 2026-11-12 の公開ページ（ファイルごとの SHA-256 は `MANIFEST.json`） |
+| 写した元 | 素材の一覧は GitHub のコミット `cb3e9b81776d41cfdc25fa410ce4fdd9811662ed`、ファイルは 2026-11-12 の公開ページ（2026-11-28 に同じ版から写し直した・ファイルごとの SHA-256 は `MANIFEST.json`） |
 | ライセンス | MIT（Copyright © 2018 Supermedium・本文は `app/static/blreplay/LICENSE.txt` と付録 A） |
 | 中に入っている部品 | A-Frame（MIT・`vendor/aframe-master.min.js`＝中に three.js（MIT））・本体にまとめた npm の部品 JSZip（MIT と GPLv3 の選択・こちらは MIT で使う）・drag-drop（MIT）・NoSleep.js（MIT）・字の Teko（SIL OFL 1.1・`assets/fonts/Teko-OFL.txt`） |
 | 一緒に写した物 | Font Awesome Free 6.4.0（`app/static/blreplay/fontawesome/`・アイコン CC BY 4.0・字 SIL OFL 1.1・コード MIT・ページは CDN から読んでいた物を写した） |
-| 変えた所 | サーバーの頭からの場所 2 つ（`/assets/…`）をページからの場所に・Font Awesome を写した物から読む（`tools/blreplay_fetch.py` の PATCHES） |
+| 変えた所 | サーバーの頭からの場所 2 つ（`/assets/…`）をページからの場所に・Font Awesome を写した物から読む・A-Frame の点検の道具（inspector＝版を固定していない CDN から読む）の属性を消す（`tools/blreplay_fetch.py` の PATCHES） |
 | 記録 | [app/static/blreplay/SOURCE.md](app/static/blreplay/SOURCE.md)・写し直しは `tools/blreplay_fetch.py` |
 
 ---
@@ -101,6 +101,8 @@ NLM と同じ GPLv3 なので、ライセンスの上の問題はありません
 | `automap/analyze_song.py` | 曲の解析の呼び方と目盛り（`anaAtGrid`・`audioPosAtBeat`）・結果の整え方 |
 | `automap/stats.py` | 振りの続きの警告（`swingConflicts`） |
 | `automap/diffs.py`・`automap/njs.py` | 書き出す難易度の印・NJS の項目の扱い |
+| `automap/i18n.py`・`app/static/js/i18n-boot.js`・`app/static/js/i18n.js` | 訳の当て方の形（記号のキー＋日本語の既定の文・穴 `{name}`・`data-i18n` 系・平らな JSON の言語パック）。コードは写していない |
+| `automap/namewords.py` | 取り込みで書く区間の英語の名前（NLM の `js/analysis/song-analysis.js` の `AUTO_NAMES` と `lang/en.json` の `ana.nm.*` と同じ名前） |
 
 ### 2.2 BS Map Check / bsmap（MIT）の譜面チェックの条件
 
@@ -141,7 +143,7 @@ Windows の配布物に入れる Python の部品です。版は `requirements.t
 
 | 部品 | 版 | ライセンス | 備考 |
 |---|---|---|---|
-| Python（CPython） | 3.14.7 | PSF-2.0 | https://www.python.org/ ・組み込みの OpenSSL（Apache-2.0）・libffi（MIT）・zlib・expat・bzip2・libmpdec・SQLite（public domain）ほか。Microsoft Visual C++ ランタイムの DLL を含む。ふつうの Python には Tcl/Tk（tkinter・BSD 型）も入る（埋め込み用の Python には入っていない）。ライセンスの本文は Python の `LICENSE.txt`（https://docs.python.org/3.14/license.html ） |
+| Python（CPython） | 3.14.10 | PSF-2.0 | https://www.python.org/ ・組み込みの OpenSSL（Apache-2.0）・libffi（MIT）・zlib・expat・bzip2・libmpdec・SQLite（public domain）ほか。Microsoft Visual C++ ランタイムの DLL を含む。ふつうの Python には Tcl/Tk（tkinter・BSD 型）も入る（埋め込み用の Python には入っていない）。ライセンスの本文は Python の `LICENSE.txt`（https://docs.python.org/3.14/license.html ） |
 
 ### 3.2 本体（`requirements.txt`）
 
@@ -158,12 +160,12 @@ Windows の配布物に入れる Python の部品です。版は `requirements.t
 | joblib | 1.6.0 | BSD-3-Clause | scikit-learn が使う |
 | cloudpickle | 3.1.2 | BSD-3-Clause | joblib が使う |
 | narwhals | 2.27.1 | MIT | scikit-learn が使う |
-| numba | 0.68.0 | BSD-2-Clause | librosa が使う（同梱物は `LICENSES.third-party`） |
+| numba | 0.68.1 | BSD-2-Clause | librosa が使う（同梱物は `LICENSES.third-party`） |
 | llvmlite | 0.50.0 | BSD-2-Clause AND Apache-2.0 WITH LLVM-exception | numba が使う（LLVM を含む・`LICENSE.thirdparty`） |
 | soxr | 1.1.0 | **LGPL-2.1-or-later** | librosa が使う（libsoxr（LGPL-2.1-or-later）・PFFFT（BSD 型）を含む） |
 | lazy-loader | 0.6 | BSD-3-Clause | librosa が使う |
 | decorator | 5.3.1 | BSD-2-Clause | librosa が使う |
-| msgpack | 1.2.3 | Apache-2.0 | librosa が使う |
+| msgpack | 1.2.4 | Apache-2.0 | librosa が使う |
 | pooch | 1.9.0 | BSD-3-Clause | librosa が使う |
 | platformdirs | 4.13.5 | MIT | pooch が使う |
 | packaging | 26.3 | Apache-2.0 OR BSD-2-Clause | pooch が使う |
@@ -203,14 +205,14 @@ Windows の配布物に入れる Python の部品です。版は `requirements.t
 | PyYAML | 6.0.3 | MIT | demucs・huggingface_hub が使う |
 | tqdm | 4.70.1 | MPL-2.0 AND MIT | 進み具合の表示 |
 | colorama | 0.4.6 | BSD-3-Clause | tqdm・click が使う |
-| filelock | 3.32.3 | MIT | torch が使う |
+| filelock | 4.3.3 | MIT | torch が使う |
 | fsspec | 2026.7.0 | BSD-3-Clause | torch が使う |
 | Jinja2 | 3.1.6 | BSD-3-Clause | torch が使う |
 | MarkupSafe | 3.0.3 | BSD-3-Clause | Jinja2 が使う |
 | networkx | 3.6.1 | BSD-3-Clause | torch が使う |
 | sympy | 1.14.0 | BSD-3-Clause | torch が使う |
 | mpmath | 1.3.0 | BSD-3-Clause | sympy が使う |
-| setuptools | 78.1.0 | MIT（同梱の部品は各ライセンス） | torch が使う |
+| setuptools | 84.2.1 | MIT（同梱の部品は各ライセンス） | torch が使う |
 | numpy・soundfile・cffi・pycparser・packaging・typing_extensions | 3.2 と同じ | 3.2 と同じ | |
 
 ### 3.4 Demucs の学習済みの重み（htdemucs_ft）

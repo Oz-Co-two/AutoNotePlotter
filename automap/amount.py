@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """量の目安（docs/アプリ仕様.md 8 節の 9・2026-10-26 利用者と決めた）: 自動で選んだ打点（意思入れの前）の量を、曲ごとの設定
 「量の目安」（1秒のノーツの数）に合わせる。compose の --nps-target（アプリは作業ファイルの amount → app/library.py が数にして渡す）。
 
@@ -14,9 +15,16 @@
 - 意思入れの量のライン（50〜150%）は合わせた後の打点に掛かる。区間の量 ±（と元にする音）で選び直した打点も、合わせた倍率
   （ratio＝合わせた後の打点の数 ÷ 前）を掛ける（intent.apply の scale・make_scale）＝どちらも目安に対する割合。同じ振りの区間には
   掛けない（形の打点の並びは手本とアレンジの量で決める）。
+- 両手も増やす（compose --dbl-scale・既定は入り＝2026-11-28 利用者が採用・--no-dbl-scale で前の作り＝両手の数は今のまま・手本の外の 20 譜面の比べ）: 打点を増やした倍率
+  （合わせた後の打点の数 ÷ 前）に両手の数も合わせる（add_doubles）。人の譜面は同じ★・同じ 1 秒のノーツの数で両手が出来事の 17%、
+  作った譜面は 8.8%（打点を 1.3〜2 倍にしても両手は「81 → 81」のまま＝割合が半分に薄まった）。区間ごとに今の両手の数の割合で配り、
+  片手のうち前後 1/2 拍（と DBL_SEC 秒）が空いている打点を両手にする: 曲の両手の種類（--drum-map の種類＝スネアかキック）がはっきり鳴っている所
+  → 小節の頭・真ん中・拍の頭 → 強さの順。両手を置く所は後の drummap.apply がその種類の所へ入れ替える（数は変えない）。減らす時・量の目安が
+  無い曲は今のまま（両手の数は変えない）。派生（展開）は基準の両手から間引く・足す（derive.py）ので、ここは通らない。
 """
 import bisect
 import math
+from dataclasses import replace
 
 T_MIN = 1.6          # これより前（秒）には打たない（compose の hotStart よけと同じ）
 GAP_BEAT = 0.25      # 足す打点と前後の打点の間（拍）
@@ -169,9 +177,64 @@ def scale(hits, k, bars, end, cands, secs, tempo=None, lo=None, hi=None):
     return out, st
 
 
-def fit(hits, ons, secs, bars, end, target, tempo, avoid=()):
+DBL_FREE = 0.5       # 両手にする片手の打点の前後の空き（拍・rhythm.choose_hits・drummap.FREE と同じ）
+
+
+def add_doubles(hits, n_add, ons, tempo, bars, avoid=(), kind=None):
+    """--dbl-scale: 片手の打点を n_add 個まで両手にする（区間 sec_i ごとに今の両手の数の割合で配る・両手の無い区間には足さない）。
+    kind＝曲の両手の種類（'snare'・'kick'・None）→ (打点（拍の順・変えた打点は写し）, 両手にした数)"""
+    if n_add <= 0 or not hits:
+        return hits, 0
+    from . import drummap
+    look = drummap.Look(ons)
+    hs = sorted(hits, key=lambda h: h.beat)
+    secs_ = [tempo.sec(h.beat) for h in hs]
+    cand = []
+    for i, h in enumerate(hs):
+        if h.hands != 1 or any(a0 - 1e-6 <= h.beat < a1 + 1e-6 for a0, a1 in avoid):
+            continue
+        if i and (h.beat - hs[i - 1].beat < DBL_FREE - 1e-6 or secs_[i] - secs_[i - 1] < DBL_SEC - 1e-9):
+            continue
+        if i + 1 < len(hs) and (hs[i + 1].beat - h.beat < DBL_FREE - 1e-6 or secs_[i + 1] - secs_[i] < DBL_SEC - 1e-9):
+            continue
+        if secs_[i] < T_MIN:
+            continue
+        st = look.strength(kind, h.beat) if kind else 0.0
+        cand.append(((-(st >= drummap.S_STRONG), -st, drummap._pos_tier(h.beat, bars), -h.s, h.beat), i))
+    have = {}
+    for h in hs:
+        if h.hands == 2:
+            have[h.sec_i] = have.get(h.sec_i, 0) + 1
+    tot = sum(have.values())
+    if not tot or not cand:
+        return hits, 0
+    # 区間ごとの割り当て（最大剰余）
+    raw = {s: n_add * v / tot for s, v in have.items()}
+    quota = {s: int(v) for s, v in raw.items()}
+    for s in sorted(raw, key=lambda s: (-(raw[s] - quota[s]), s))[:n_add - sum(quota.values())]:
+        quota[s] += 1
+    cand.sort()
+    done, left = set(), 0
+    for _, i in cand:
+        s = hs[i].sec_i
+        if quota.get(s, 0) > 0:
+            quota[s] -= 1
+            done.add(i)
+    left = sum(quota.values())
+    for _, i in cand:   # 足りなかった区間の分は、両手のある区間の残りの候補へ（同じ順）
+        if left <= 0:
+            break
+        if i not in done and hs[i].sec_i in have:
+            done.add(i)
+            left -= 1
+    out = [replace(h, hands=2) if i in done else h for i, h in enumerate(hs)]
+    return out, len(done)
+
+
+def fit(hits, ons, secs, bars, end, target, tempo, avoid=(), dbl=False, kind=None):
     """打点の1秒のノーツの数を目安 target に合わせる → (打点, 報告用の数 {target, before, after, k, ratio, add, del, short,
-    n0, n1, dbl0, dbl1, far})。target が無い・打点が無い時は打点をそのまま返す"""
+    n0, n1, dbl0, dbl1, far})。target が無い・打点が無い時は打点をそのまま返す。dbl＝両手も打点を増やした倍率に合わせる
+    （--dbl-scale・add_doubles・kind＝曲の両手の種類）。dbl を切った時は前と 1 ビットも同じ答え"""
     base = measure(hits, tempo)
     info = {'target': target, 'before': base, 'after': base, 'k': 1.0, 'ratio': 1.0, 'add': 0, 'del': 0, 'short': 0,
             'n0': len(hits), 'n1': len(hits), 'dbl0': sum(h.hands == 2 for h in hits), 'dbl1': sum(h.hands == 2 for h in hits),
@@ -186,6 +249,10 @@ def fit(hits, ons, secs, bars, end, target, tempo, avoid=()):
         if kk in tried:
             break
         out, st = scale(hits, k, bars, end, cands, secs, tempo)
+        if dbl and len(out) > len(hits):   # 両手も増やす（--dbl-scale）: 合わせる前の両手 × 打点を増やした倍率まで（両手は 2 ノーツ＝量に入れて倍率を探す）
+            want = round(sum(h.hands == 2 for h in hits) * len(out) / len(hits))
+            out, got = add_doubles(out, want - sum(h.hands == 2 for h in out), ons, tempo, bars, avoid, kind)
+            st = dict(st, dbl_want=want, dbl_add=got)
         v = measure(out, tempo)
         tried[kk] = v
         if best is None or abs(v - target) < abs(best[1] - target) - 1e-12:
@@ -202,6 +269,8 @@ def fit(hits, ons, secs, bars, end, target, tempo, avoid=()):
     out, v, k, st = best
     info.update(after=v, k=k, ratio=len(out) / max(1, len(hits)), add=st['add'], **{'del': st['del']}, short=st['short'],
                 n1=len(out), dbl1=sum(h.hands == 2 for h in out), far=abs(v - target) > FAR * target)
+    if 'dbl_add' in st:
+        info.update(dbl_want=st['dbl_want'], dbl_add=st['dbl_add'])
     return out, info
 
 
@@ -222,7 +291,9 @@ def report_line(info, src=None):
     t, v = info['target'], info['after']
     s = (f'- 量の目安: 1秒 {t:.2f} ノーツ' + (f'（{src}）' if src else '') +
          f'。自動の打点 {info["before"]:.2f} → {v:.2f}（打点 {info["n0"]} → {info["n1"]}・足し {info["add"]}・減らし {info["del"]}・'
-         f'小節ごとの倍率 {info["k"]:.2f}・両手 {info["dbl0"]} → {info["dbl1"]}）。量のライン・区間の量 ±はこの量に対する割合')
+         f'小節ごとの倍率 {info["k"]:.2f}・両手 {info["dbl0"]} → {info["dbl1"]}' +
+         (f'＝打点を増やした倍率に合わせて {info["dbl_add"]} を両手に（目安 {info["dbl_want"]}・--dbl-scale）' if 'dbl_add' in info else '') +
+         '）。量のライン・区間の量 ±はこの量に対する割合')
     if info['far']:
         why = '拾える打点が足りない（1/4 拍の目盛りまで足した）' if v < t else '減らせない打点（小節の頭・両手・区間の最初）が多い'
         s += f'。**目安 {t:.2f} に対して {v:.2f}**（{why}）'

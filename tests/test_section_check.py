@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """区間の点検（automap/section_check.py）: 作り物のノーツで、振りの並び・ライブラリの数・区間どうしの似かた・崩れと警告の数え方を確かめる"""
 import sys
 from pathlib import Path

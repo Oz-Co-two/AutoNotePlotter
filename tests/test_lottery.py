@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """くじで型を選ぶ（automap/lottery.py）: 段ごとの候補の数（窓の数・止める判定・2026-11-17 くじに一本化）"""
 from automap import lottery
 

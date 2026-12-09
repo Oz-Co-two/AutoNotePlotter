@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """続けて左右反転（2026-11-08 利用者「短いセットを決めて、すぐ次に左右反転して入れる。右へ出たら次は左、左へ出たら右と連続性を持って。
 くり返す範囲の長さは曲の流れに合わせて可変に」・docs/方針.md 6.33）。
 
@@ -40,6 +41,17 @@ UNITS = (2.0, 4.0, 8.0, 16.0)   # セットの長さ（拍）＝2 拍・1・2・
 RHY_DIFF = 0.34      # 流れの計算の印だけ付ける時の、リズムがほぼ同じとみる違い（違う位置の数÷多い方の打点の数）
 UNIFY_DIFF = 0.45    # リズムをそろえてよい違い（リズムの型 groove.THETA と同じ）
 RUN_MAX = 4          # 前のセットを片手にする片手の打点の数の上限（長い片手の続きにしない）
+ECHO_MIN_SEC = 0.0   # 反転の印（Event.echo）も、前後のセットの片手の打点の間がこの秒より短い所には付けない（試し・compose --echo-min-sec・0＝今のまま）。
+                     # 速い連打のセットの反転は、手を入れ替えられずに同じ手のまま続いた（Hopes and Dreams の 2:34〜 で「右右右右｜右右右右｜…」・反転 0/12）
+ERUN_MIN_SEC = 0.0   # 前のセットを片手にする片手の打点の間の下限（秒・試し・compose --erun-min-sec・0＝handoff.G_MIN のまま＝前と同じ答え）。
+                     # 人の譜面（手本の外の 20 譜面）で次の振りが同じ手になるのは 0.15〜0.20 秒で 16%・0.20〜0.25 秒で 32%・それより遅いと 37〜48%、
+                     # 作った譜面は 0.25 秒未満で 40〜50%（前のセットを片手にした 1/2 拍の連打が続いた・2026-11-28）
+# くり返しのセット（compose --rep-sets・automap/nest.py・docs/方針.md 6.50）の時の切り替え（compose が作り直しのたびに入れ直す・既定は前と同じ答え）
+SETS = False         # True＝流れの計算の印（plan）を付けない（続きの左右逆はくり返しのセットの印 nest.mark が受け持つ・前のセットを片手にもしない）。
+                     # リズムをそろえる unify は今まで通り・報告の表には unify で選んだ続きを全部出す（次の「変えた所だけ」が同じ続きを引き継ぐ）
+HOLE = 0.0           # リズムをそろえる時、型のセットの打点の間が HOLE 拍以上の「型の空き」の中にあるほかのセットの打点は抜かずに残す（0＝前と同じ）。
+                     # --rep-sets は 2.5（2026-11-30・桃源郷 2:28 で打点の少ない 2 回目を型にして 1 回目の歌の 4 打点を抜き、裏も鳴っているのに
+                     # 途切れた＝7 曲で「鳴っているのに急に空く所」28 → 25。2 拍にするとハロの 2 拍ちょうどの空きに足して右手の 0.18 秒ごとの 3 振りができた）
 GRID = 48
 EPS = 1e-6
 
@@ -207,11 +219,26 @@ def unify(hits, mu, ons, avoid=(), regions=(), keep=None, touch=(), grow=()):
                 continue
         drop = set()
         add = []
+        keep_id = set()
+        if HOLE > 0:   # 型の空き（型のセットの打点の隣どうしの間・セットの頭と終わりも端に数える・HOLE 拍以上）の中のほかのセットの打点は残す
+            tp = sorted(tmpl)
+            edges = [0] + tp + [round(U * GRID)]
+            holes = [(x, y) for x, y in zip(edges, edges[1:]) if y - x >= HOLE * GRID - 1e-6]
+            for j in range(k):
+                if j == t:
+                    continue
+                kp = [h for p, h in units[j].items() if p not in tmpl and any(x < p < y for x, y in holes)]
+                sg = [h for h in kp if h.hands == 1]
+                if len(sg) % 2:   # 残す片手が奇数: 一番弱い片手を 1 つ抜く（手を入れ替えた反転の偶奇を変えない）
+                    w = min(sg, key=lambda h: h.s)
+                    kp = [h for h in kp if h is not w]
+                keep_id |= {id(h) for h in kp}
+                rep['kept'] = rep.get('kept', 0) + len(kp)
         for j in range(k):   # どのセットも型の写しに（足す・抜く・両手か片手か・強さ）
             b0 = s + j * U
             have = units[j]
-            drop |= {id(h) for p, h in have.items() if p not in tmpl}
-            rep['removed'] += sum(1 for p in have if p not in tmpl)
+            drop |= {id(h) for p, h in have.items() if p not in tmpl and id(h) not in keep_id}
+            rep['removed'] += sum(1 for p, h in have.items() if p not in tmpl and id(h) not in keep_id)
             for p, (hands, st, ref) in tmpl.items():
                 h = have.get(p)
                 if h is None:   # 足す: 何の音か・高さは近くの打点の候補から（無ければ型の打点から）
@@ -239,6 +266,9 @@ def plan(events, mu, chains=None, min_gap=0.15, anchored_free=False):
     anchored_free＝前の譜面に弱く寄せた打点（Event.anchored・compose の --prev-intent）も自由とみる（モジュールの説明の 5.）"""
     if not events or not mu or not mu.get('bars'):
         return {'chains': [], 'marked': 0, 'lead': {}}
+    if SETS:   # くり返しのセット（--rep-sets）: 印は付けない（nest.mark が受け持つ）。報告の表には unify で選んだ続きを全部出す
+        # （次の「変えた所だけ」が同じ続きのリズムをそろえ直す＝くり返しの見つけ方に渡る打点が前と同じ）
+        return {'chains': list(chains or []), 'marked': 0, 'lead': {}}
     gmin = max(G_MIN, min_gap + 0.02)
 
     def free(e):
@@ -254,16 +284,23 @@ def plan(events, mu, chains=None, min_gap=0.15, anchored_free=False):
     used, marked, lead = [], 0, {}
     for s, U, k in chains:
         units = [seg(s + j * U, s + (j + 1) * U) for j in range(k)]
-        got = 0
+        got, fast = 0, False
         for j in range(1, k):
             if not units[j - 1] or not units[j] or not all(id(e) in ok for e in units[j - 1] + units[j]):
                 continue
+            if ECHO_MIN_SEC > 0:   # 速い所の反転の印は付けない（試し）
+                sg = [e for e in units[j - 1] + units[j] if e.hands == 1]
+                if any(b.sec - a.sec < ECHO_MIN_SEC - EPS for a, b in zip(sg, sg[1:])):
+                    fast = True
+                    continue
             prev = {_pos(e.beat, s + (j - 1) * U): e for e in units[j - 1]}
             for e in units[j]:
                 r = prev.get(_pos(e.beat, s + j * U))
                 if r is not None and r.hands == e.hands:
                     e.echo = U
                     got += 1
+        if not got and fast:   # 速くて印を付けなかった続きも報告の表に残す（リズムはそろえてある＝次の「変えた所だけ」が同じ続きを引き継ぐ。
+            used.append((s, U, k))   # 残さないと引き継げずに打点がそろわず、前の譜面に寄せられなかった＝前のまま 39〜58%）
         if got:
             used.append((s, U, k))
             marked += got
@@ -271,7 +308,7 @@ def plan(events, mu, chains=None, min_gap=0.15, anchored_free=False):
             # 両手同時が奇数のセットは片手にしない: 手ごとの振りの数が両方奇数になり、両手同時で向きがそろうので、後ろのセットの反転を置けない
             # （「両右右」→「両左左」が 9 割崩れた）
             if (U <= 4 and 2 <= len(singles) <= RUN_MAX and (len(units[0]) - len(singles)) % 2 == 0 and all(id(e) in ok for e in units[0])
-                    and all(b.sec - a.sec >= gmin - EPS for a, b in zip(singles, singles[1:]))):
+                    and all(b.sec - a.sec >= max(gmin, ERUN_MIN_SEC) - EPS for a, b in zip(singles, singles[1:]))):
                 for e in singles:
                     e.erun = s
                 lead[s] = True
@@ -311,20 +348,29 @@ def report_line(pl, events, notes, urep=None):
 
 def parse_table(md):
     """報告の「続けて左右反転の場所」の表（table）→ [(拍の始まり, セットの長さ, セットの数)]（表が無ければ None）。表に出るのは印を付けた続きだけ"""
-    import re
     if '## 続けて左右反転の場所' not in md:
         return [] if md.count('- 続けて左右反転（') else None
+    return [c for c, _ in parse_rows(md)]
+
+
+def parse_rows(md):
+    """報告の「続けて左右反転の場所」の表の行 → [((拍の始まり, セットの長さ, セットの数), 行の字)]（表が無ければ []）。区間だけ作り直した
+    報告が、作り直さなかった所の続きを前の版の報告からそのまま書き写すのに使う（table の extra）"""
+    import re
     out = []
-    for m in re.finditer(r'^\| ([-\d.]+)〜([-\d.]+)(?:（[^）]*）)? \| (2 拍|(\d+) 小節)×(\d+)', md, re.M):
+    for m in re.finditer(r'^\| ([-\d.]+)〜([-\d.]+)(?:（[^）]*）)? \| (2 拍|(\d+) 小節)×(\d+).*$', md or '', re.M):
         U = 2.0 if m.group(3) == '2 拍' else 4.0 * int(m.group(4))
-        out.append((float(m.group(1)), U, int(m.group(5))))
+        out.append(((float(m.group(1)), U, int(m.group(5))), m.group(0)))
     return out
 
 
-def table(pl, events, notes, tempo=None):
-    """報告の表（続きの場所・セット・手の並び・反転になった数）の行。tempo（拍→秒）があれば時刻も"""
-    if not pl or not pl['chains']:
+def table(pl, events, notes, tempo=None, extra=()):
+    """報告の表（続きの場所・セット・手の並び・反転になった数）の行。tempo（拍→秒）があれば時刻も。extra＝ほかの続きの行
+    [((拍の始まり, セットの長さ, セットの数), 行の字)]（区間だけ作り直した時の、作り直さなかった所の前の版の行・拍の順に混ぜる）"""
+    if not (pl and pl['chains']) and not extra:
         return []
+    if not (pl and pl['chains']):
+        return ['| 拍（時刻） | セット | 手の並び（｜＝セットの区切り） | 反転になった |', '|---|---|---|---|'] + [r for _, r in sorted(extra)]
     at = {}
     for n in notes:
         at.setdefault(round(n['beat'], 4), {})[n['c']] = (n['x'], n['y'], n['d'])
@@ -333,6 +379,7 @@ def table(pl, events, notes, tempo=None):
     mm = (lambda b: f'{int(tempo.sec(b) // 60)}:{tempo.sec(b) % 60:04.1f}') if tempo else None
     ev = {round(e.beat, 4): e for e in events if e.echo}
     rows = ['| 拍（時刻） | セット | 手の並び（｜＝セットの区切り） | 反転になった |', '|---|---|---|---|']
+    body = []
     for s, U, k in pl['chains']:
         seq = '｜'.join(''.join(hand(at[b]) for b in keys if s + j * U - EPS <= b < s + (j + 1) * U - EPS) for j in range(k))
         tot = okn = 0
@@ -345,5 +392,5 @@ def table(pl, events, notes, tempo=None):
         name = '2 拍' if U == 2 else f'{int(U // 4)} 小節'
         side = '・前を片手に' if (pl.get('lead') or {}).get(s) else ''
         when = f'{s:g}〜{s + U * k:g}' + (f'（{mm(s)}〜{mm(s + U * k)}）' if mm else '')
-        rows.append(f'| {when} | {name}×{k}{side} | {seq} | {okn}/{tot} |')
-    return rows
+        body.append(((s, U, k), f'| {when} | {name}×{k}{side} | {seq} | {okn}/{tot} |'))
+    return rows + [r for _, r in sorted(body + list(extra))]

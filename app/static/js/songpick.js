@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 曲を選ぶ窓（2026-11-09 利用者「曲が 20〜30 曲を超えると上の列の選びが使いにくい」→ 小さい窓。機能を増やしすぎない＝手間を抑える）。
 // main.js が init(app) を呼ぶ。上の列の曲名（#songBtn）を押すか Ctrl+O で開く。
 // - 検索（曲名・アーティスト・曲の名前＝out/ のファイルの頭。全角半角・大文字小文字・カタカナひらがなをそろえて、空白で区切った語を全部含む曲）
@@ -13,15 +14,16 @@
 // 確かめ: #sptest（窓を開く・検索・並び替え・選ぶ・アーカイブ・開いている曲の保存で印が消えない・戻す → document.title と #sptestOut）・
 // #sptest=arcview（1 曲アーカイブしてアーカイブの一覧を出したまま＝画像用・戻さない）・#sptest=q=字（検索した所で止める）
 import {$, S, api, lsGet, lsSet} from './store.js';
+import {t, tf, th} from './i18n.js';   // 画面の字（docs/開発メモ/多言語.md・キーの頭 sp.）
 
 let A = null;   // main.js から渡された口
 const RECENT_MAX = 100;
-const SORTS = [['recent', '最近開いた順'], ['name', '名前順'], ['mtime', '更新日順']];
+const SORTS = [['recent', () => th('sp.sortRecent', '最近開いた順')], ['name', () => th('sp.sortName', '名前順')], ['mtime', () => th('sp.sortDate', '更新日順')]];   // [値, 画面の字]
 const SP = {open: false, sort: 'recent', arc: false, sel: null, rows: [], imgs: new Map(), seq: 0};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const norm = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[ァ-ヶ]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x60));
 const two = n => String(n).padStart(2, '0');
-const dateText = t => { if (!t) return ''; const d = new Date(t * 1000);
+const dateText = sec => { if (!sec) return ''; const d = new Date(sec * 1000);
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 const recent = () => { const r = lsGet('automap-recent', []); return Array.isArray(r) ? r : []; };
 const songOf = name => S.songs.find(q => q.song === name);
@@ -32,14 +34,14 @@ export function init(app) {
   const s = lsGet('automap-songsort', 'recent'); SP.sort = SORTS.some(([k]) => k === s) ? s : 'recent';
   const d = document.createElement('div'); d.id = 'spDlg'; d.className = 'modal sp';
   d.innerHTML = `<div class="dlg spDlg" role="dialog" aria-modal="true" aria-labelledby="spHead">
-    <div class="dlgHead"><b id="spHead">曲を選ぶ</b><span class="sub" id="spCount"></span><button id="spClose">閉じる</button></div>
+    <div class="dlgHead"><b id="spHead">${th('sp.title', '曲を選ぶ')}</b><span class="sub" id="spCount"></span><button id="spClose">${th('ui.close', '閉じる')}</button></div>
     <div class="spBar">
-      <input type="search" id="spQ" placeholder="曲名・アーティストで探す" autocomplete="off" spellcheck="false" aria-controls="spList">
-      <div class="seg spSort" id="spSort">${SORTS.map(([k, t]) => `<button data-k="${k}" tabindex="-1">${t}</button>`).join('')}</div>
-      <label class="spArcCk" title="アーカイブした曲だけを出す（戻すのもここから）"><input type="checkbox" id="spArc" tabindex="-1">アーカイブ<span id="spArcN" class="sub"></span></label>
+      <input type="search" id="spQ" placeholder="${th('sp.searchPh', '曲名・アーティストで探す')}" autocomplete="off" spellcheck="false" aria-controls="spList">
+      <div class="seg spSort" id="spSort">${SORTS.map(([k, label]) => `<button data-k="${k}" tabindex="-1">${label()}</button>`).join('')}</div>
+      <label class="spArcCk" title="${th('sp.arcCkT', 'アーカイブした曲だけを出す（戻すのもここから）')}"><input type="checkbox" id="spArc" tabindex="-1">${th('sp.arcCk', 'アーカイブ')}<span id="spArcN" class="sub"></span></label>
     </div>
-    <div id="spList" class="spList" role="listbox" aria-label="曲"></div>
-    <div class="spFoot sub">↑↓＝選ぶ・Enter＝開く・Esc＝閉じる・Ctrl+O＝この窓。アーカイブは作業ファイルに印を付けるだけ（ファイルは動かさない・「アーカイブ」に切り替えると見えて戻せる）</div>
+    <div id="spList" class="spList" role="listbox" aria-label="${th('sp.listAria', '曲')}"></div>
+    <div class="spFoot sub">${th('sp.foot', '↑↓＝選ぶ・Enter＝開く・Esc＝閉じる・Ctrl+O＝この窓。アーカイブは作業ファイルに印を付けるだけ（ファイルは動かさない・「アーカイブ」に切り替えると見えて戻せる）')}</div>
   </div>`;
   document.body.appendChild(d);
   d.addEventListener('keydown', key);
@@ -68,9 +70,10 @@ export function init(app) {
 export function label(name) {
   const b = $('songBtn'); if (!b) return;
   const s = name ? songOf(name) : null, arc = !!(s && s.archived);
-  b.querySelector('.songBtnName').textContent = name || '曲を選ぶ';
+  b.querySelector('.songBtnName').textContent = name || t('sp.title', '曲を選ぶ');
   b.classList.toggle('arc', arc);
-  b.title = (name ? `曲: ${name}` + (s && s.artist ? `（${s.artist}）` : '') + (arc ? '・アーカイブした曲' : '') + '\n' : '') + '押すと曲を選ぶ窓（検索・並び替え・アーカイブ・Ctrl+O）';
+  b.title = (name ? tf('sp.btnSong', '曲: {name}', {name}) + (s && s.artist ? tf('sp.btnArtist', '（{artist}）', {artist: s.artist}) : '')
+    + (arc ? t('sp.btnArc', '・アーカイブした曲') : '') + '\n' : '') + t('sp.btnT', '押すと曲を選ぶ窓（検索・並び替え・アーカイブ・Ctrl+O）');
 }
 // 曲を開いた（main.js の openSong が開き終えた時）→ 最近開いた順の頭に
 export function opened(name) {
@@ -131,26 +134,30 @@ function render() {
   SP.rows = rows.map(s => s.song);
   if (!SP.rows.includes(SP.sel)) SP.sel = SP.rows.includes(S.song) && !words.length ? S.song : (SP.rows[0] ?? null);
   const nArc = S.songs.filter(s => s.archived).length;
-  $('spCount').textContent = SP.arc ? `アーカイブ ${nArc} 曲` : `${S.songs.length - nArc} 曲` + (nArc ? `（ほかにアーカイブ ${nArc}）` : '');
+  $('spCount').textContent = SP.arc ? tf('sp.countArc', 'アーカイブ {n} 曲', {n: nArc})
+    : nArc ? tf('sp.countMore', '{n} 曲（ほかにアーカイブ {k}）', {n: S.songs.length - nArc, k: nArc}) : tf('sp.count', '{n} 曲', {n: S.songs.length});
   $('spArcN').textContent = nArc ? ` ${nArc}` : '';
   $('spSort').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.k === SP.sort));
   $('spDlg').classList.toggle('arcView', SP.arc);
   const L = $('spList');
   if (!rows.length) {
-    L.innerHTML = `<div class="spEmpty">${SP.arc ? (words.length ? '一致するアーカイブした曲が無い' : 'アーカイブした曲は無い') : (words.length ? '一致する曲が無い' : '曲が無い')}` +
-      (other ? `<span class="sub">${SP.arc ? '普段の一覧' : 'アーカイブ'}の中に一致する曲が ${other} 曲（「アーカイブ」を切り替えると見える）</span>` : '') + '</div>';
+    L.innerHTML = `<div class="spEmpty">${SP.arc ? (words.length ? th('sp.emptyArcHit', '一致するアーカイブした曲が無い') : th('sp.emptyArc', 'アーカイブした曲は無い'))
+        : (words.length ? th('sp.emptyHit', '一致する曲が無い') : th('ui.noSong', '曲が無い'))}` +
+      (other ? `<span class="sub">${SP.arc ? th('sp.otherInList', '普段の一覧の中に一致する曲が {n} 曲（「アーカイブ」を切り替えると見える）', {n: other})
+        : th('sp.otherInArc', 'アーカイブの中に一致する曲が {n} 曲（「アーカイブ」を切り替えると見える）', {n: other})}</span>` : '') + '</div>';
     return;
   }
   L.innerHTML = rows.map(s => {
     const cur = s.song === S.song, title = s.title || s.song;
-    const tip = `${s.song}` + (s.artist ? `\nアーティスト: ${s.artist}` : '') + `\n結果のファイル: ${s.app_exists ? s.app_file : s.base_file + '（まだ作り直していない）'}` +
-      `\n最終更新: ${dateText(s.mtime)}` + (cur ? '\n（今開いている曲）' : '');
-    return `<div class="spRow${cur ? ' cur' : ''}${s.song === SP.sel ? ' sel' : ''}" role="option" aria-selected="${s.song === SP.sel}" data-song="${esc(s.song)}" title="${esc(tip)}">
+    const tip = [esc(s.song), ...(s.artist ? [th('sp.tipArtist', 'アーティスト: {artist}', {artist: s.artist})] : []),
+      s.app_exists ? th('sp.tipFile', '結果のファイル: {file}', {file: s.app_file}) : th('sp.tipFileBase', '結果のファイル: {file}（まだ作り直していない）', {file: s.base_file}),
+      th('sp.tipDate', '最終更新: {date}', {date: dateText(s.mtime)}), ...(cur ? [th('sp.tipCur', '（今開いている曲）')] : [])].join('\n');   // 属性に入れる（エスケープ済み）
+    return `<div class="spRow${cur ? ' cur' : ''}${s.song === SP.sel ? ' sel' : ''}" role="option" aria-selected="${s.song === SP.sel}" data-song="${esc(s.song)}" title="${tip}">
       <span class="spCover"></span>
-      <span class="spText"><span class="spTitle">${esc(title)}${cur ? '<span class="spCur">開いている</span>' : ''}</span>
+      <span class="spText"><span class="spTitle">${esc(title)}${cur ? `<span class="spCur">${th('sp.cur', '開いている')}</span>` : ''}</span>
         <span class="spArtist">${esc(s.artist || (title !== s.song ? s.song : ''))}</span></span>
       <span class="spDate">${esc(dateText(s.mtime))}</span>
-      <button class="spArcBtn" tabindex="-1" title="${SP.arc ? '普段の一覧に戻す' : 'アーカイブする（普段の一覧に出さない・作業ファイルに印を付けるだけ・「アーカイブ」に切り替えると戻せる）'}">${SP.arc ? '戻す' : 'アーカイブ'}</button>
+      <button class="spArcBtn" tabindex="-1" title="${SP.arc ? th('sp.unarcT', '普段の一覧に戻す') : th('sp.arcT', 'アーカイブする（普段の一覧に出さない・作業ファイルに印を付けるだけ・「アーカイブ」に切り替えると戻せる）')}">${SP.arc ? th('sp.unarc', '戻す') : th('sp.arc', 'アーカイブ')}</button>
     </div>`;
   }).join('');
   L.querySelectorAll('.spRow').forEach((el, i) => { const img = coverImg(rows[i]); if (img) el.querySelector('.spCover').appendChild(img); });
@@ -190,9 +197,9 @@ async function archive(name, on) {
     const i = SP.rows.indexOf(name);
     if (SP.sel === name) SP.sel = SP.rows[i + 1] ?? SP.rows[i - 1] ?? null;   // 消えた行の次へ
     render(); label(S.song);
-    A.status(on ? `${name} をアーカイブした（普段の一覧に出さない・曲を選ぶ窓の「アーカイブ」で見える・戻せる）` : `${name} を普段の一覧に戻した`);
+    A.status(on ? tf('sp.archived', '{name} をアーカイブした（普段の一覧に出さない・曲を選ぶ窓の「アーカイブ」で見える・戻せる）', {name}) : tf('sp.unarchived', '{name} を普段の一覧に戻した', {name}));
     return true;
-  } catch (e) { A.status('アーカイブを変えられなかった: ' + e.message, true); return false; }
+  } catch (e) { A.status(tf('sp.arcFail', 'アーカイブを変えられなかった: {err}', {err: e.message}), true); return false; }
 }
 
 // ---- 確かめ（見えない Edge）: #sptest[=arcview|q=字] → document.title と #sptestOut ----
@@ -202,8 +209,8 @@ export async function selfTest(arg = '') {
   const shown = () => [...$('spList').querySelectorAll('.spRow')].map(el => el.dataset.song);
   const type = async q => { $('spQ').value = q; $('spQ').dispatchEvent(new Event('input')); await sleep(30); };
   const press = k => $('spQ').dispatchEvent(new KeyboardEvent('keydown', {key: k, bubbles: true, cancelable: true}));
-  const done = () => { const t = out.join('\n'); document.title = 'sptest ' + (out.some(x => x.startsWith('NG')) ? 'NG' : 'OK') + ' ' + out.length;
-    let pre = $('sptestOut'); if (!pre) { pre = document.createElement('pre'); pre.id = 'sptestOut'; pre.style.display = 'none'; document.body.appendChild(pre); } pre.textContent = t; };
+  const done = () => { const txt = out.join('\n'); document.title = 'sptest ' + (out.some(x => x.startsWith('NG')) ? 'NG' : 'OK') + ' ' + out.length;
+    let pre = $('sptestOut'); if (!pre) { pre = document.createElement('pre'); pre.id = 'sptestOut'; pre.style.display = 'none'; document.body.appendChild(pre); } pre.textContent = txt; };
   // 窓を開く（ボタンを押す）
   $('songBtn').click(); await sleep(400);
   ok(SP.open && getComputedStyle($('spDlg')).display !== 'none', `窓が開いた（曲 ${S.songs.length}・出ている行 ${shown().length}）`);
@@ -220,7 +227,7 @@ export async function selfTest(arg = '') {
     const got = shown();
     ok(got.includes(withArt.song) && got.every(n => norm(`${songOf(n).title} ${songOf(n).artist} ${n}`).includes(norm(q))), `検索「${q.toUpperCase()}」→ ${got.length} 曲（${got.slice(0, 4).join('・')}）`);
   }
-  await type('zzzzqqqq'); ok(shown().length === 0 && $('spList').textContent.includes('一致する曲が無い'), '一致しない検索は「一致する曲が無い」');
+  await type('zzzzqqqq'); ok(shown().length === 0 && $('spList').textContent.includes(t('sp.emptyHit', '一致する曲が無い')), '一致しない検索は「一致する曲が無い」');
   await type('');
   // 並び替え
   $('spSort').querySelector('[data-k=name]').click(); await sleep(30);

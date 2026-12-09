@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲のデータ（/api/song の中身の元・server.song_data が基準の難易度の譜面とクリップを足し、app/songcache.py が控える）。
 
 分けた音（歌・ドラム・ベース・その他）のパートごとの大きさ・歌の高さ・ドラムと楽器の打点・区間（マーカー）・曲の流れの表のまとまり・
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from automap import diffs, form, hooks, music, nlmf, rhythm  # noqa: E402
+from automap.i18n import T  # noqa: E402  （画面に出る文・docs/開発メモ/多言語.md）
 
 STEMS = ('vocals', 'drums', 'bass', 'other')
 ENV_FPS = 20
@@ -76,7 +78,7 @@ def read_onsets(stems):
         if _stat(p) == a:
             return d, a
         time.sleep(0.05)
-    raise RuntimeError(f'{p.name} が書き換わり続けている')
+    raise RuntimeError(T('srv.song.busyFile', '{name} が書き換わり続けている', name=p.name))
 
 
 def features_of(stems, ons, ons_key, bpm, lead_ms, n_beats):
@@ -104,12 +106,11 @@ def prepare(proj_path, stems, stop):
         envelope_of(stems / f'{k}.flac')
     proj = nlmf.load(proj_path)
     bpm, lead, n_beats = _grid(proj, stems)
-    want = {'ver': rhythm.CACHE_VER, 'bpm': bpm, 'lead_ms': round(lead * 1000)}
     while True:
         last = stop.is_set()
         try:
             d, key = read_onsets(stems)
-            if d.get('key') == want and 'bass' in d['onsets']:
+            if rhythm.cache_ok(stems, d, bpm, round(lead * 1000), stems / 'onsets.json') and 'bass' in d['onsets']:   # compose と同じ決まり
                 break
         except (OSError, ValueError, KeyError):   # まだ無い・書いている途中
             pass
@@ -125,7 +126,7 @@ def song_data(name, proj_path, stems):
     stems = Path(stems)
     proj = nlmf.load(proj_path)
     if proj.get('tempoParts'):
-        sys.exit('テンポパートのある曲はまだ扱えない')
+        sys.exit(T('srv.song.tempoParts', 'テンポパートのある曲はまだ扱えない'))
     bpm, lead, n_beats = _grid(proj, stems)
     sec = lambda b: round(b * 60 / bpm - lead, 3)   # 拍 → 元の音源の秒
     marks = []

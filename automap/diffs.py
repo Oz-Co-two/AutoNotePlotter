@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """難易度の名前と並び・難易度を足す・移す・派生の報告の場所（難易度の展開・docs/アプリ仕様.md 17 節）。
 作る側（compose --diff・--derive-from）とアプリ（app/server.py・app/expand.py）が同じ決まりを使う。
 
@@ -10,6 +11,8 @@
   派生の報告は <結果>.<名前>.report.md（基準の報告 <結果>.report.md は決めの引き継ぎ等が読むので上書きしない）。
 """
 from pathlib import Path
+
+from automap.i18n import T
 
 ORDER = ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus']
 TEXT = {'Easy': 'Easy', 'Normal': 'Normal', 'Hard': 'Hard', 'Expert': 'Expert', 'ExpertPlus': 'Expert+'}
@@ -32,7 +35,7 @@ def name_of(s):
     for d in ORDER:
         if d.lower() == t:
             return d
-    raise ValueError(f'難易度の名前が違う: {s}（{"・".join(ORDER)}）')
+    raise ValueError(T('srv.xp.badDiff', '難易度の名前が違う: {name}（{list}）', name=s, list=T('ui.sep', '・').join(ORDER)))
 
 
 def dat(d):
@@ -156,10 +159,10 @@ def move(proj, src, dst, swap=False):
     ds = proj['difficulties']
     ks, kd = key(src), key(dst)
     if ks not in ds:
-        raise KeyError(f'難易度が無い: {src}')
+        raise KeyError(T('srv.xp.noDiff', '難易度が無い: {diff}', diff=src))
     old = ds.get(kd)
     if old is not None and not swap and (notes_in(old) or old.get('lightEvents') or any(s.get('lk') == 'l' for s in old.get('sections') or [])):
-        raise ValueError(f'{TEXT[dst]} にはもう譜面がある（入れ替えるなら swap）')
+        raise ValueError(T('srv.xp.occupied', '{diff} にはもう譜面がある（入れ替えるなら swap）', diff=TEXT[dst]))
     a = ds.pop(ks)
     a['name'] = dat(dst)
     if old is not None and swap:

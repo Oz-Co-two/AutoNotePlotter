@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """Beat Saber へ直接書き出す部品（automap/bs_export.py＝NLM の exportMap の写し）の約束。
 
 - 作り物の全部入りの譜面（tests/data/bs_export/rich.nlmf・rich2.nlmf: ボム・壁・アーク・チェーン・ライト・色のブースト・v2・テンポの変化・

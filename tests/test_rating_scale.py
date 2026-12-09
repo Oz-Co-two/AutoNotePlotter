@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """★の物差しの組（automap/rating_scale.py）と、それをまとめて入れ替える道具（tools/library_build/update_rating.py）"""
 import json
 import sqlite3
@@ -158,7 +159,16 @@ def test_bundle_stops_on_mixed_set(tmp_path, monkeypatch):
         BE.bundle_parts(out, lib, rd)
     assert not (out / 'data').exists()   # 入れる前に止まる
     good = _db(tmp_path / 'good.sqlite', {RS.SCALE + '.0': 1})
-    assert len(BE.bundle_parts(out, good, rd)) == 2 and (out / 'data' / 'library-dist.sqlite').is_file() and (out / 'parts' / 'nlm-rating' / 'nlm-rating.exe').is_file()
+    with pytest.raises(SystemExit, match='手本の箱の表'):   # 配る手本の箱の表も要る（2026-11-28・tests/test_box_dist.py）
+        BE.bundle_parts(out, good, rd, tmp_path / 'none.sqlite')
+    assert not (out / 'data').exists()
+    sys.path.insert(0, str(ROOT / 'tests'))
+    import make_box_dist
+    import test_box_dist as TB
+    box = tmp_path / 'melody-box.sqlite'
+    make_box_dist.make(TB._src(tmp_path), box, log=lambda *a: None)
+    assert len(BE.bundle_parts(out, good, rd, box)) == 3 and (out / 'data' / 'library-dist.sqlite').is_file() and (out / 'parts' / 'nlm-rating' / 'nlm-rating.exe').is_file()
+    assert (out / 'data' / 'melody-box.sqlite').read_bytes() == box.read_bytes()
 
 
 def test_moved_keeps_old_settings_on_current_edges():
@@ -173,25 +183,25 @@ def test_load_work_and_settings_read_old_edges_as_current(tmp_path, monkeypatch)
     sys.path.insert(0, str(ROOT / 'app'))
     import server
     import versions
+    from automap import library_setting as LS
     monkeypatch.setattr(RS, 'MOVED', {8.0: 8.5})
-    old = {'library': {'sources': ['ranked'], 'stars': [0, 8]}, 'ranges': [], 'line': []}
+    old = {'library': {'sources': ['ranked'], 'stars': [0, 8]}, 'amount': {'mode': 'band', 'stars': [0, 8]}, 'ranges': [], 'line': []}
     p = tmp_path / 'a.nlmf'
     server.work_path(p).write_text(json.dumps(old, ensure_ascii=False), encoding='utf-8')
     w = server.load_work(p)
-    assert w['library']['stars'] == [0, 8.5]
-    assert versions._settings(RS.migrate_work(old)) == versions._settings(w)
-    assert versions._settings(old) != versions._settings(w)   # 読み替えないと「ライブラリを変えた」に見える
+    assert w['amount']['stars'] == [0, 8.5]   # 量の目安の★の帯は今の境目へ
+    assert 'library' not in w   # 曲のライブラリの設定は外す（★の帯は 2026-11-26・設定ごと 2026-11-28）
+    assert versions._settings(LS.migrate_work(RS.migrate_work(old))) == versions._settings(w)   # 履歴の版も同じ決まりで読む（versions._ver_work）
+    assert versions._settings(old) != versions._settings(w)   # 読み替えないと「設定を変えた」に見える
 
 
 def test_screen_bands_come_from_the_scale():
-    """画面の★の帯（/api/library/bands・ライブラリの窓）は rating_scale.json の境目から"""
+    """画面の★の帯の欄は 2026-11-26 に振りにくさへ置き換えた（/api/library/bands・app/library.BANDS は無い）。残る★の帯は量の目安
+    （amount＝NPS_BANDS）だけで、rating_scale.json の境目から"""
     sys.path.insert(0, str(ROOT / 'app'))
     import library as AL
     from automap import library_use as LU
-    r = AL.bands()
-    assert r['steps'] == list(RS.BANDS) and r['default'] == LU.DEFAULT['stars'] == [0, RS.BANDS[3]] and r['scale'] == RS.SCALE
-    assert r['choices'][0] == [0, RS.BANDS[2]] and r['choices'][-1] == [RS.BANDS[4], 99]
-    assert [s for _, s in AL.BANDS[:5]] == r['choices'][:5] and AL.BANDS[-1] == ('全部', None)
+    assert not hasattr(AL, 'bands') and not hasattr(AL, 'BANDS') and 'stars' not in LU.DEFAULT
     assert [list(x) for x in sorted(RS.NPS_REF)] == [list(x) for x in LU.NPS_BANDS]
 
 

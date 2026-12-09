@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 埋め込みのリプレイの窓の伝言の受け手（BL のリプレイアプリの中で動く・2026-11-15 利用者「プレイ履歴をアプリ内で表示して、全部の
 // 再生位置を同期させて見たい」・docs/アプリ仕様.md 26 節）。
 // アプリのサーバーは BL のリプレイアプリを別の番号（別のオリジン）で出し、その時だけ index.html の終わりにこの <script> を足す

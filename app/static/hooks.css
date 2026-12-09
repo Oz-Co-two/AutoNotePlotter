@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 盛り上がりの繰り返しの候補（js/hooks.js）のカード */
 .hooks .hkG{border:1px solid var(--line, #444);border-radius:6px;padding:.45rem .55rem;margin:.45rem 0}
 .hooks .hkG:hover{border-color:#d9a640}

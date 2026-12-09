@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """流れと配置（検討の層の ② と ③）: 打点の並びから、手・マス・向きを決める。
 
 打点ごとに「置ける候補」（手・マス・向き）を並べ、減点の合計が一番小さい並びをビームサーチで探す。
@@ -10,6 +11,7 @@
 テーマ（theme.py）がある時は、打点ごとに片手ずつ「型の次の振り」を狙いにし、狙いからのずれ（マス・向き）を減点に足す。
 片手ごとに型の何番目まで進んだかを覚え、テーマが変わった（区間が変わった）ら頭に戻す。
 """
+import bisect
 import math
 import pickle
 from dataclasses import dataclass, field, fields
@@ -66,6 +68,9 @@ class Style:
     w_same_hand: float = 0.10    # 片手の打点が同じ手で続く（割合は targets の alt で合わせる）
     min_gap: float = 0.12        # 同じ手の振りの最短の間（秒）。これより短いと大きく減点
     w_fast: float = 6.0
+    # 区間の指示「振りの速さの上限 −1」（Event.min_gap が min_gap より長い打点）の w_fast に掛ける倍（2026-11-30 利用者「減点を強くして、手を交互に
+    # させる。ノーツの数は変えない」・__main__.SPEED_W）。1＝前と同じ答え。打点は変えないので、両手同時の前後・打点が詰まった所は守れない（報告に出す）
+    w_fast_set: float = 1.0
     reset_gap: float = 1.5       # 振りの交互を破ってよい間（秒）
     w_reset: float = 3.0
     w_first_up: float = 0.5      # 最初の振りが振り上げ
@@ -106,6 +111,37 @@ class Style:
     w_loop: float = 2.0          # 短い往復（Event.loop）: 同じ手の 2 つ前の振りの置き方からのずれ（マス・45° ごと）
     w_erun: float = 5.0          # 続けて左右反転の前のセットを片手に（Event.erun）: セットの最初の打点と違う手（2.5 だと片手にならない所が多かった）
     w_ho_want: float = 3.5       # 反転の受け渡しで使いたい手と違う手（決め打ちの受け渡しの w_want より強く・2.5 では先の手の 2 振り目で手が変わった）
+    # 切りやすさの決まり（2026-11-26 利用者「真横は切りにくい・希望した時だけ」「両手同時の 45° は認識しにくく切りにくい・既定で避ける」）。
+    # どちらも 0＝前と同じ答え・作り直しは曲全体の設定（作業ファイルの place）で __main__.NO_SIDE_W・PAIR_SKEW_W を入れる。
+    # 横の振り（左・右）の候補に足す減点: 型・決めの横はそのまま狙いにし、流れの計算が同じ振りの側の隣の斜め（右手の形で ← は ↙・→ は ↗）に
+    # 変える＝横のある型も使う。区間の指示 side（+1 増やす・+2 できるだけ横）はこれを打ち消してごほうび・−1 は SIDE_OFF（flow_nb._mods_cost）
+    w_no_side: float = 0.0
+    # 両手同時の 2 本の向きが 45°・135° ずれる組（↓ と ↘・↓ と ↗ など＝skew_pair。平行・ハの字・V の字・上下は入らない）の減点。
+    # 区間の指示 pair（+1 許す）は打ち消す・−1 は PAIR_OFF まで上げる
+    w_pair_skew: float = 0.0
+    # 前の小節の居場所（2026-11-26 利用者「サビなどの中のノーツ配置に一貫性が乏しい」・docs/方針.md 6.36）: 同じ手の、前の小節の
+    # 居場所（その手のノーツのマスの重心）から、この小節の居場所が離れる分の減点（候補を足した後の重心の離れ − 足す前の離れ・マス）。
+    # 前の小節のその手の振りが home_min 以上・前の小節がすぐ前の小節（間の小節が空でない）・この小節の印 Event.home がある時だけ。
+    # 0＝前と同じ答え（作り直しは __main__.HOME_W）。人の譜面は隣の小節が近いマスを使う（段の相関 +0.09・手本の K&Q +0.17）のに、
+    # 作った譜面は −0.09（小節ごとにテーマを回すので隣の小節の居場所が逆へ動いた）
+    w_home: float = 0.0
+    home_min: float = 2.0
+    # 型を使い切る（2026-11-26 利用者「型は最後まで使い切ろう」・docs/方針.md 6.37）: 手の前の打点のテーマが小節ごとのテーマ（Event.bar_theme）で、
+    # 今の打点のテーマと違う時、その型の 1 周の途中（進んだ数が型の長さの倍でない）なら、cont_bars 小節先まで・同じまとまりの中は前のテーマの
+    # 型で続ける（1 周を終えたら今の打点のテーマへ）。0＝続けない＝前と同じ答え（作り直しは __main__.CONT_BARS）。前は小節ごとにテーマが
+    # 替わるたびに型の頭からたどり直し、6 振り以上の型の後半はほとんど置かれなかった（1 周を使い切った入り 27%・後半 8%）
+    cont_bars: float = 0.0
+    # 箱の型どおり ×K（compose --box-follow K＝テーマに沿う重み w_theme_cell・w_theme_dir を K 倍）に付いてくる 2 つ（2026-11-30・docs/方針.md 6.51）。
+    # どちらも 1＝前と同じ答え（__main__ が --box-follow の時に K を入れる）。×K を入れると置き方の指示と振りにくさの段の斜めのずれの軽くする倍率が
+    # テーマに負け、動きの大きさ +2・横の広がり −1 が効かない・+2 の斜めのずれが組の 17〜40%（段の表は 5%）になった。
+    # mod_k＝置き方の指示の重み MOD_W（横の広がり・腕の高さ・斜め・動きの大きさ・向きの変わり方）の倍（K＝テーマとの釣り合いが ×K の前と同じ）。
+    # 指示の無い打点には効かない。手の開き・横の振り・両手の向き・振りにくさの差はテーマに負けていなかったので掛けない。
+    # skew_k＝振りにくさの段の斜めのずれの減点の倍率（TOUGH の kskew が 1 未満の段＝+2・+3 だけ）に掛ける倍（K・1 を超えない）
+    mod_k: float = 1.0
+    skew_k: float = 1.0
+    # height_k＝腕の高さ −1 の重みだけに足す倍（前から弱い＝×K を切っても上の段 −0.05〜−0.07・2026-11-30。__main__.HEIGHT_K を箱の型どおりの時だけ・
+    # 1＝前と同じ答え）
+    height_k: float = 1.0
     row_cost: dict = field(default_factory=lambda: {F: (0.0, 0.1, 0.2), B: (0.0, 0.1, 0.3)})
     col_cost: tuple = (2.0, 0.9, 0.12, 0.0)   # 右手の列 0..3（左手は左右反転）
     # 目標の割合（方針）。直近の割合が目標より多い種類を選ぶと減点・少ない種類はごほうび（ずれを戻す形）。
@@ -123,7 +159,7 @@ class Style:
                     if parity_of(h, d) != q:
                         continue
                     dev = angle_between_deg(NEUTRAL[(h, q)], DIR_ANGLE[d])
-                    base_d = self.w_neutral * (dev / 180) ** 2 + (self.w_diag if d in DIAG else self.w_side if d in SIDE else 0)
+                    base_d = self.w_neutral * (dev / 180) ** 2 + (self.w_diag if d in DIAG else self.w_side + self.w_no_side if d in SIDE else 0)
                     for x in range(4):
                         cx = self.col_cost[x] if h == RIGHT else self.col_cost[3 - x]
                         for y in range(3):
@@ -161,6 +197,11 @@ def hitbox_path(lx, ly, ld, rx, ry, rd):
     return not _pointing(lx, ly, ld, rx, ry, 150) or not _pointing(rx, ry, rd, lx, ly, 150)
 
 
+def skew_pair(dl, dr):
+    """両手同時の 2 本の向きが 45°・135° ずれる組か（Style.w_pair_skew・点ノーツは入らない）"""
+    return dl in DIR_ANGLE and dr in DIR_ANGLE and angle_between(dl, dr) in (45, 135)
+
+
 def angle_between_deg(a1, a2):
     a = abs(a1 - a2) % 360
     return 360 - a if a > 180 else a
@@ -179,7 +220,7 @@ class Event:
     min_gap: float = None  # この打点の同じ手の振りの最短の間（秒・無ければ Style.min_gap。意思入れの振りの速さの上限）
     fix: dict = None      # {手: (x, y, d)} この打点で置きたいノーツ（意思入れの同じ振り＝手本の所と同じ置き方）。強い減点で寄せる（前の振りがそれに合うように選ばれる）
     fix_w: float = None   # fix の重み（無ければ Style.w_fix）。NLM で直して残したノーツは強く（出力に入らず、合わないと本物の譜面の振りが崩れる）
-    mods: dict = None     # 意思入れの置き方の指示 {move, width, height, diag, turn, bigmove: 値}（区間の中の打点だけ・intent.PLACE）
+    mods: dict = None     # 意思入れの置き方の指示 {move, width, height, diag, turn, bigmove, side, pair: 値}（区間の中の打点だけ・intent.PLACE）
     # 左右の受け渡し（automap/handoff.py）: want＝この片手の打点で使いたい手（違う手は Style.w_want〔want_w があればそれ〕の減点・
     # 同じ手の続きの減点と w_left_fast は掛けない）。hoflex＝(始まりの拍, 段の数): 左右反転の受け渡し。手と始まりは流れの計算が候補ごとに
     # 決める（generate の flex）。どれも None なら今まで通り
@@ -191,6 +232,25 @@ class Event:
     erun: float = None    # 続けて左右反転の前のセットを片手に（automap/echo.py）: セットの始まりの拍。同じ印の最初の打点の手は候補ごとに選び（後ろの
     #                       セットの反転を置ける方が残る）、後の打点はその手（違う手は Style.w_want・同じ手の続きの減点は掛けない）
     ho: int = None        # 受け渡しの番号（報告用）
+    # 前の小節の居場所に寄せる（Style.w_home）: bar＝小節の番号（None＝居場所を数えない）・home＝この小節は前の小節の居場所に寄せてよい
+    # （同じまとまりの中・__main__._mark_bars）・home_w＝この打点の重み（None＝Style.w_home・0＝居場所は数えるが寄せない）
+    bar: int = None
+    home: bool = False
+    home_w: float = None
+    # 型を使い切る（Style.cont_bars）: bar_theme＝(テーマの小節の番号, そのまとまりの番号)＝この打点のテーマが小節ごとのテーマ（form.mix_guides）の時
+    # （None＝小節のテーマでない＝同じ振り・残したノーツ等は続けない・続けられる元にもならない）・cont_off＝この打点では続けない
+    # （テーマの表には入る・__main__._mark_bars）
+    bar_theme: tuple = None
+    cont_off: bool = False
+    # 振りにくさの段（2026-11-26・TOUGH・docs/方針.md 6.40）: −2〜+3。None・0＝段の調整無し（作り直しの既定の Style＝段 0 のまま・前と 1 ビットも
+    # 同じ答え）。__main__._mark_tough が曲の段（compose --tough）＋区間の差（意思入れの set.tough）から付ける
+    tough: int = None
+    # 振りの順のやり直し（間 Style.reset_gap 秒の後で同じ向きを続ける）の減点をこの打点だけ変える（None＝Style.w_reset＝前と同じ答え・2026-11-28）。
+    # 先読みの表（flow_nb._look_tables）は Style.w_reset のまま見込む
+    reset_w: float = None
+    # 揺らぎの種をこの打点だけ替える（None＝Style.seed＝前と同じ答え・2026-11-30）: くり返しのセットの左右逆が流れの計算の道の選び方で外れた時、
+    # その続きの所だけ揺らぎを引き直して計算し直す（__main__._sets_reroll）
+    jseed: int = None
 
 
 # 片手の状態: (振り, x, y, d, 秒, 打点の番号, 同じマスの続き, テーマの番号, 型の何番目まで進んだか, 前の振り上げが上の段か)。
@@ -221,9 +281,11 @@ def _ema0(t):
     return (tuple(t['row']), tuple(t['dir']), t['center'], t['still'], t['alt'], tuple(t['col']), (hc, hc), float(t.get('wide', WIDE0)), (k0, k0))
 
 
-def init_from(notes, tempo):
+def init_from(notes, tempo, bars=None, home_min=2.0):
     """残すノーツ（[{beat, x, y, c, d}]）の最後の振りから、続きを作り始める時の (左手, 右手, 最後の片手の打点の手)。
-    人が直した所の後ろだけ作り直す時に、振りの交互・位置・向きを引き継ぐ"""
+    人が直した所の後ろだけ作り直す時に、振りの交互・位置・向きを引き継ぐ。
+    bars＝(小節の頭の拍の並び, 小節ごとの「前の小節に寄せてよい」印)（前の小節の居場所に寄せる時・Style.w_home）: 残すノーツから
+    手ごとの小節の居場所も引き継ぐ → (左手, 右手, 最後の片手の打点の手, 居場所の初め（home_seed）)。home_min＝Style.home_min"""
     hands, last = [NO_HAND, NO_HAND], -1
     byb = {}
     for n in notes:
@@ -241,12 +303,99 @@ def init_from(notes, tempo):
             d = n['d'] if n['d'] != 8 else (1 if q == F else 0)
             hands[n['c']] = (q, n['x'], n['y'], d, tempo.sec(n['beat']), -1, 0, -1, 0, q == B and n['y'] == 2)
         last = next(iter(cs)) if len(cs) == 1 else -1
-    return hands[LEFT], hands[RIGHT], last
+    if bars is None:
+        return hands[LEFT], hands[RIGHT], last
+    return hands[LEFT], hands[RIGHT], last, home_seed(notes, bars, home_min)
+
+
+# 前の小節の居場所（Style.w_home）の状態: 手ごとに [今の小節, x の和, y の和, 振りの数, 前の小節の x の平均, y の平均, 前の小節を使えるか]
+# （flow_nb._home_ema と同じ決まり・同じ値）。HOME0＝まだ振っていない手
+HOME0 = (-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+
+def bar_index(starts, beat):
+    """小節の頭の拍の並び → その拍の小節の番号（最初の小節より前は −1）"""
+    return bisect.bisect_right(starts, beat + 1e-6) - 1
+
+
+def home_step(s, x, y, bar, link, home_min):
+    """手の居場所の状態 s（list・HOME0 の形）に 1 振り（x, y・小節の番号 bar・その小節の印 link）を足す（flow_nb._home_ema と同じ）"""
+    if bar < 0:
+        return
+    if bar != s[0]:
+        if s[3] >= home_min and bar == s[0] + 1 and link:
+            s[4], s[5], s[6] = s[1] / s[3], s[2] / s[3], 1.0
+        else:
+            s[6] = 0.0
+        s[0] = float(bar)
+        s[1], s[2], s[3] = 0.0, 0.0, 0.0
+    s[1] += x
+    s[2] += y
+    s[3] += 1.0
+
+
+def home_seed(notes, bars, home_min):
+    """残すノーツ → 手ごとの小節の居場所の状態（左手の 7 つ・右手の 7 つ）。同じ拍の同じ手のノーツ（重ね）は 1 振り"""
+    starts, link = bars
+    out = []
+    for h in (LEFT, RIGHT):
+        s, seen = list(HOME0), set()
+        for n in sorted((n for n in notes if n['c'] == h), key=lambda n: n['beat']):
+            k = round(n['beat'], 4)
+            if k in seen:
+                continue
+            seen.add(k)
+            bi = bar_index(starts, n['beat'])
+            home_step(s, n['x'], n['y'], bi, bool(link[bi]) if 0 <= bi < len(link) else False, home_min)
+        out.extend(s)
+    return tuple(out)
 
 
 # 意思入れの置き方の指示（区間の中の打点だけ・Event.mods）の減点（負＝ごほうび）。大きさは w_center・col_cost・w_diag と同じくらい
 # （指示した区間ではっきり変わるが、振りの交互・手拍子形などの減点には勝たない）。mods の無い打点には何も足さない＝今までと同じ結果
-MOD_W = {'width': 1.2, 'height': 1.2, 'diag': 1.0, 'move': 0.5, 'turn': 1.0}
+MOD_W = {'width': 1.2, 'height': 1.2, 'diag': 1.0, 'move': 0.5, 'turn': 1.0, 'side': 1.0, 'open': 2.0}
+# 振りにくさの段（2026-11-26 利用者・Event.tough・docs/方針.md 6.40）: 段 0＝作り直しの既定（__main__ の EASE_TOP_DOWN・EASE_TOP_AGAIN を入れた
+# Style）からの違い。k45・k90・ktr＝45° の曲がり・90° 以上の曲がり・移動の減点の倍率・ktop＝上の段が同じ手で続く減点の倍率・prow＝両手同時の
+# 段違いに足す・topdn＝上の段の振り下ろしに足す（段 0 の +3 からの差）・strain＝逆の斜め（右手の ↘ ↖・左手の ↙ ↗）に足す。
+# 段 0 は表に無い（調整無し）。−側は移動を重くして上の段の振り下ろし・上が続くをもっと避ける・+側は 90° 以上と移動を軽く・段違いと
+# 逆の斜めをごほうびに・+3 は上の段の振り下ろしを段 0 の 3 から 2 に戻す。+3 は試しの値（移動 0.35・逆の斜め −0.4・上の段の振り下ろし 1）だと
+# 左右反転になった割合が段 0 から −4.6pt・逆の斜めが人の Expert と Expert+ の間を超えた＝移動を +2 と同じに・逆の斜めを −0.3 に・振り下ろしを 2 に（6 曲 × 種 6・6.40）
+# +2 の逆の斜めは試しの −0.3 だと（置き方の難しさで型を絞るのを除いた後）人の Expert を超えた（5.2 → 6.3%）＝−0.15 に（4.2%）
+# −側の 45° の曲がりは試しの ×2 だと、長い間の後の振りの順のやり直し（NLM の振りの警告）が 1 曲あたり段 0 の 0.83 → 1.00 に増えた（6 曲 × 種 12）。
+# ×1.25 で 0.88・×1.5（＋やり直しの減点 ×1.15）で 0.89・×1 で 0.82（−2 は 0.85）＝警告を優先して ×1 に（45° を減らす効きはなくなり、前の難しい
+# 振りは段 0 の 21% から 18% まで。やり直しの減点を ×2 にすると警告は 0 になったが、90° 以上・逆の斜めが増え同じ音楽の手本どおりが 96 → 80%）
+# 切りやすさの決まりも段にまとめた（2026-11-26 利用者「置き方の決まりの 2 つのチェックをなくし、振りにくさの段に集約する」・docs/方針.md 6.41）:
+# kskew＝両手同時の 45°・135° のずれの減点（Style.w_pair_skew）の倍率・kside＝横の振りの減点（Style.w_no_side）の倍率（1＝段 0 のまま避ける・
+# 0＝外す・どちらもごほうびにはしない）。区間の指示 side・pair の付いた打点はそちらが勝つ（flow_nb の _costs・pair の skw）。
+# 斜めのずれは減点を外すと両手同時の組の 44〜47% になり（人の Expert+ 24%・Expert 19%・Hard 16%）、倍率に急に効く（0.25 で 2%・0.1 で 5%・
+# 0.05 で 20%・6 曲 × 種 3）＝+2 は 0.1（少し）・+3 は 0.05（人の Expert くらい）。横は外すと振りの 1.2%（人の Hard 3.2%）だが、左右反転に
+# なった割合が段 0 の 82% から 78% に下がった＝+3 は 0.1（横 0.9%・反転 80%＝段 0 の種の揺れ 80〜83% の中）。
+# k135＝135° 以上の曲がり（続く 2 振りの向きが 45° 以内＝NLM の振りの警告の形・振りの順のやり直し）の減点の倍率（ほかの段は k90 と同じ）。
+# 横を許す +3 で k90（0.25）のままだと、← と ↙・→ と ↘ のように 45° ずつ戻る横の往復が安くなり、NLM の振りの警告が 1 曲あたり 1.0 → 2.9 に
+# 増えた（増えた分の 4 分の 3 が横の絡む組）＝+2・+3 は 1（曲がりを軽くするのは 90° の曲がりだけ）。+1 は 1 ビットも変えないため k90 のまま
+TOUGH = {
+    -2: {'k45': 1.0, 'k90': 1.0, 'k135': 1.0, 'ktr': 1.6, 'ktop': 1.5, 'prow': 1.5, 'topdn': 2.0, 'strain': 0.0, 'kskew': 1.0, 'kside': 1.0},
+    -1: {'k45': 1.0, 'k90': 1.0, 'k135': 1.0, 'ktr': 1.6, 'ktop': 1.5, 'prow': 0.0, 'topdn': 2.0, 'strain': 0.0, 'kskew': 1.0, 'kside': 1.0},
+    1: {'k45': 1.0, 'k90': 0.8, 'k135': 0.8, 'ktr': 0.6, 'ktop': 1.0, 'prow': -0.8, 'topdn': 0.0, 'strain': 0.0, 'kskew': 1.0, 'kside': 1.0},
+    2: {'k45': 1.0, 'k90': 0.4, 'k135': 1.0, 'ktr': 0.45, 'ktop': 1.0, 'prow': -1.0, 'topdn': 0.0, 'strain': -0.15, 'kskew': 0.1, 'kside': 1.0},
+    3: {'k45': 1.0, 'k90': 0.25, 'k135': 1.0, 'ktr': 0.45, 'ktop': 1.0, 'prow': -1.2, 'topdn': -1.0, 'strain': -0.3, 'kskew': 0.05, 'kside': 0.1},
+}
+TOUGH_MIN, TOUGH_MAX = -2, 3
+
+
+def tough_clamp(v):
+    """段の値 → −2〜+3 の整数（None はそのまま）"""
+    return None if v is None else max(TOUGH_MIN, min(TOUGH_MAX, int(round(v))))
+# 手の開き（open・2026-11-26 利用者「手の開きを調整出来る意思入れ機能」）: 両手が同時に左右の外へ開く所＝両手同時で左手が列 0・右手が列 3
+# （同時のうち両端）と、もう片方の手が 1 秒以内（PAIR_S）に自分の外の列にいる時にこの手も自分の外の列（両手を同時に外へ・wide）。
+# −1 狭く＝減点 MOD_W['open']・+1 広く＝その 0.8 倍のごほうび（両手を同時に外への目標 wide は効かせない＝目標が戻さない）。
+# 横の広がり（width）は片手ずつの使う列（内側の 2 列に／4 列を使い切る）で、開きの組は見ない＝別の指示
+# 切りやすさの決まりの区間の指示（Style.w_no_side・w_pair_skew と組・2026-11-26）: side +1＝曲全体の減点を打ち消して MOD_W['side'] のごほうび・
+# +2＝SIDE_MORE のごほうび（短い区間で「ここだけ横」＝前の振りから 90° 曲がる w_a90 2.5 にも勝つ）・−1＝SIDE_OFF の減点（曲全体で入れる時に外す）。
+# pair +1＝w_pair_skew を打ち消す・−1＝PAIR_OFF（曲全体で許す時に避ける）
+SIDE_MORE = 4.0
+SIDE_OFF = 10.0   # 曲全体の既定（__main__.NO_SIDE_W）と同じ強さ
+PAIR_OFF = 8.0
 
 
 # 種による揺らぎ（Style.noise）は、候補ごとに（種・打点の拍・手・振り・マス・向き）から決まる値にする。

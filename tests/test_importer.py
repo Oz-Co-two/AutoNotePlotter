@@ -1,5 +1,7 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の取り込みの基本設定（app/importer.py・docs/アプリ仕様.md 17 節）: 「基本設定を待つ」の段・POST /api/import/settings・
-決めた型のライブラリを作業ファイルの library に入れて compose の --library へ"""
+決めた量と難しさ（量の目安・振りにくさ・2026-11-28 から）を作業ファイルの amount・place.tough に入れて、作り直しと同じ引数で最初の譜面へ
+（くじの型の集まりは振りにくさの段から＝library_setting.tough_filters・新しい作りの --melody-box・--drum-map）"""
 import json
 import sys
 import threading
@@ -11,9 +13,9 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'app'))
 import importer  # noqa: E402
-from automap import library_use as LU  # noqa: E402
+from automap import library_setting as LS  # noqa: E402
 
-LIB = {'sources': ['ranked'], 'years': [2022, 2026], 'stars': [6, 10], 'diffs': ['ExpertPlus']}
+SET = {'amount': {'mode': 'nps', 'nps': 5.5}, 'tough': -1}   # 基本設定（量の目安 1秒 5.5・振りにくさ −1）
 
 
 @pytest.fixture
@@ -36,10 +38,14 @@ def app(tmp_path, monkeypatch):
     return server, post, cmds
 
 
-def _start(server, settings='none', wait=True):
-    """取り込みの段（plan）を server.start_job で動かす。settings＝始める時に渡す基本設定（'none'＝渡さない・None＝新しい曲の既定）"""
+def _start(server, settings='none', wait=True, gate=None):
+    """取り込みの段（plan）を server.start_job で動かす。settings＝始める時に渡す基本設定（'none'＝渡さない・{}＝新しい曲の既定）・
+    gate＝最初の段の前で待つ threading.Event（受け口を続けて呼ぶ間に段が進まないように・2026-12-05 画面の字を訳すようになって受け口が
+    訳のフォルダを読む＝その間に段が進んで、待つ段が先に抜けることがあった）"""
     steps = importer.plan(server, Path('x.wav'), '曲', '曲', '', info={'soundfile': True}, wait=wait)   # 段はどれも使い回す＝音源は読まない
-    meta = {} if settings == 'none' else {'settings': importer.settings_of(settings)}
+    if gate is not None:
+        steps = [('門', lambda job: gate.wait(5))] + steps
+    meta = {} if settings == 'none' else {'settings': importer.settings_of(settings.get('amount'), settings.get('tough', 0))}
     return server.start_job('曲.intent-s1.nlmf', steps, kind=importer.KIND, song='曲', **meta)
 
 
@@ -50,6 +56,10 @@ def _until(fn, sec=5):
             return True
         time.sleep(0.01)
     return False
+
+
+def _arg(cmd, k):
+    return cmd[cmd.index(k) + 1] if k in cmd else None
 
 
 def _lib_arg(cmd):
@@ -66,50 +76,58 @@ def test_plan_steps():
 
 
 def test_waits_until_settings(app):
-    """設定がまだなら待つ段で止まる（/api/job の段が「基本設定を待つ」）→ 届いたら最初の譜面へ。決めた物が作業ファイルと --library に"""
+    """設定がまだなら待つ段で止まる（/api/job の段が「基本設定を待つ」）→ 届いたら最初の譜面へ。決めた物が作業ファイル（amount・place.tough）と
+    compose の引数（--nps-target・--tough・振りにくさの段のくじの型の集まり・珍しさのずらし・新しい作り）に"""
     server, post, cmds = app
     j = _start(server)
     assert _until(lambda: j['step'] == 3 and '待っている' in j['log'])
     time.sleep(0.15)
     assert j['state'] == 'running' and j['step'] == 3 and not cmds and not j.get('settings_locked')
     assert server.job_view(j)['steps'][j['step']] == importer.WAIT_LABEL
-    r = post['/api/import/settings']({'id': j['id'], 'library': LIB})
-    assert r['ok'] and r['settings']['library'] == LU.normalize(LIB) and r['settings']['short'] == LU.label(LIB, True)
+    r = post['/api/import/settings'](dict(SET, id=j['id']))
+    assert r['ok'] and r['settings']['amount'] == SET['amount'] and r['settings']['tough'] == -1
+    assert '振りにくさ -1' in r['settings']['short'] and '1秒 5.5' in r['settings']['short']
     assert _until(lambda: j['state'] != 'running')
     assert j['state'] == 'done', j['log']
-    assert j['settings_locked'] and len(cmds) == 1 and _lib_arg(cmds[0]) == LU.normalize(LIB)
+    c = cmds[0]
+    assert j['settings_locked'] and len(cmds) == 1 and _lib_arg(c) == LS.tough_filters(-1)
+    assert _arg(c, '--tough') == '-1' and _arg(c, '--nps-target') == '5.5' and _arg(c, '--rarity-lift') == str(LS.tough_lift(-1))
+    assert '--drum-map' in c and '--melody-box' in c and _arg(c, '--pick') == 'lottery'
     w = json.loads((server.OUT / '曲.intent-s1.automap.json').read_text(encoding='utf-8'))
-    assert w['library'] == LU.normalize(LIB)
-    assert '基本設定: 型のライブラリ' in j['log'] and '基本設定で決めた物' in j['log']
+    assert w['amount'] == SET['amount'] and w['place'] == {'tough': -1} and 'library' not in w
+    assert '基本設定: 量の目安' in j['log']
 
 
 def test_settings_before_wait(app):
-    """設定が先に届いていれば待つ段はすぐ抜ける。決め直した最後の物が作業ファイルの library に入る（ほかの中身は残す）。
-    null は新しい曲の既定（前の「今の型」＝library を入れない、は除いた）"""
+    """設定が先に届いていれば待つ段はすぐ抜ける。決め直した最後の物が作業ファイルに入る（ほかの中身は残す・前の library は外す）。
+    何も選ばない（量 自動・振りにくさ 0）は amount・place を書かない"""
     server, post, cmds = app
     res = server.OUT / '曲.intent-s1.nlmf'
-    server.save_work(res, dict(server.default_work(res), library=LU.DEFAULT, ranges=[{'b0': 0, 'b1': 4, 'set': {'amount': 1}}]))
-    lib2 = {'sources': ['ranked'], 'years': [2018, 2020], 'stars': [0, 6], 'diffs': ['Expert']}
-    j = _start(server)
-    post['/api/import/settings']({'id': j['id'], 'library': LIB})
-    post['/api/import/settings']({'id': j['id'], 'library': lib2})   # 決め直し（最後の物が効く）
+    server.save_work(res, dict(server.default_work(res), library={'sources': ['ranked'], 'years': 'auto'}, amount={'mode': 'nps', 'nps': 3},
+                               place={'tough': 2}, ranges=[{'b0': 0, 'b1': 4, 'set': {'amount': 1}}]))
+    gate = threading.Event()
+    j = _start(server, gate=gate)
+    post['/api/import/settings'](dict(SET, id=j['id']))
+    post['/api/import/settings']({'id': j['id'], 'amount': None, 'tough': 0})   # 決め直し（最後の物が効く）
+    gate.set()
     assert _until(lambda: j['state'] != 'running')
     assert j['state'] == 'done', j['log']
-    assert _lib_arg(cmds[0]) == LU.normalize(lib2)
+    assert _lib_arg(cmds[0]) == LS.tough_filters(0) and '--tough' not in cmds[0] and '--nps-target' not in cmds[0]
     w = json.loads((server.OUT / '曲.intent-s1.automap.json').read_text(encoding='utf-8'))
-    assert w['library'] == LU.normalize(lib2) and w['ranges'] == [{'b0': 0, 'b1': 4, 'set': {'amount': 1}}]
-    assert importer.settings_of(None)['library'] == LU.DEFAULT
+    assert 'amount' not in w and 'place' not in w and 'library' not in w and w['ranges'] == [{'b0': 0, 'b1': 4, 'set': {'amount': 1}}]
+    st = importer.settings_of()
+    assert st['amount'] is None and st['tough'] == 0
 
 
 def test_existing_work_loses_to_settings(app):
     """作業ファイルがもうあっても（前に途中まで取り込んだ等）、基本設定で決めた物が勝つ"""
     server, post, cmds = app
     res = server.OUT / '曲.intent-s1.nlmf'
-    server.save_work(res, dict(server.default_work(res), library=LU.DEFAULT))
-    j = _start(server, settings=LIB)   # 始める時に渡した設定（待つ段をすぐ抜ける）
+    server.save_work(res, dict(server.default_work(res), place={'tough': 3}))
+    j = _start(server, settings=SET)   # 始める時に渡した設定（待つ段をすぐ抜ける）
     assert _until(lambda: j['state'] != 'running') and j['state'] == 'done', j['log']
-    assert _lib_arg(cmds[0]) == LU.normalize(LIB)
-    assert json.loads((server.OUT / '曲.intent-s1.automap.json').read_text(encoding='utf-8'))['library'] == LU.normalize(LIB)
+    assert _lib_arg(cmds[0]) == LS.tough_filters(-1) and _arg(cmds[0], '--tough') == '-1'
+    assert json.loads((server.OUT / '曲.intent-s1.automap.json').read_text(encoding='utf-8'))['place'] == {'tough': -1}
 
 
 def test_cancel_while_waiting(app):
@@ -124,11 +142,11 @@ def test_cancel_while_waiting(app):
 
 
 def test_settings_refused(app, monkeypatch):
-    """受け口: 無い取り込み・library の無い本文・最初の譜面を作り始めた後・終わった後は断る"""
+    """受け口: 無い取り込み・量と難しさの無い本文・段の外の振りにくさ・読めない量の目安・最初の譜面を作り始めた後・終わった後は断る"""
     server, post, cmds = app
     s = post['/api/import/settings']
     with pytest.raises(KeyError):
-        s({'id': 'nai', 'library': None})
+        s({'id': 'nai', 'tough': 0})
     gate = threading.Event()
     hold = []
 
@@ -136,17 +154,21 @@ def test_settings_refused(app, monkeypatch):
         hold.append(cmd)
         gate.wait(5)
     monkeypatch.setattr(importer, 'run_cmd', slow)
-    j = _start(server, settings=LIB)
-    with pytest.raises(ValueError, match='library'):
+    j = _start(server, settings=SET)
+    with pytest.raises(ValueError, match='tough'):
         s({'id': j['id']})
+    with pytest.raises(ValueError, match='振りにくさ'):
+        s({'id': j['id'], 'tough': 4})
+    with pytest.raises(ValueError, match='量の目安'):
+        s({'id': j['id'], 'amount': {'mode': 'nps', 'nps': 99}})
     assert _until(lambda: hold)
     with pytest.raises(ValueError, match='作り始めた'):
-        s({'id': j['id'], 'library': None})
+        s({'id': j['id'], 'tough': 0})
     gate.set()
     assert _until(lambda: j['state'] != 'running') and j['state'] == 'done'
     with pytest.raises(ValueError, match='終わった'):
-        s({'id': j['id'], 'library': None})
-    assert _lib_arg(hold[0]) == LU.normalize(LIB)   # 断った設定は効かない
+        s({'id': j['id'], 'tough': 0})
+    assert _arg(hold[0], '--tough') == '-1'   # 断った設定は効かない
 
 
 def test_no_wait_keeps_old_default(app):
@@ -154,7 +176,8 @@ def test_no_wait_keeps_old_default(app):
     server, post, cmds = app
     j = _start(server, wait=False)
     assert _until(lambda: j['state'] != 'running') and j['state'] == 'done', j['log']
-    assert _lib_arg(cmds[0]) == LU.normalize(LU.DEFAULT)
+    assert _lib_arg(cmds[0]) == LS.tough_filters(0) and '--tough' not in cmds[0]
+    assert (server.OUT / '曲.intent-s1.automap.json').exists()
 
 
 # ---- 曲の解析を音を分けるのと同時に（2026-11-11・_side_start） ----
@@ -200,7 +223,7 @@ def fresh(tmp_path, monkeypatch):
 
 def _start_fresh(server):
     steps = importer.plan(server, Path('x.wav'), '曲', '曲', '', info={'soundfile': True}, wait=True)
-    return server.start_job('曲.intent-s1.nlmf', steps, kind=importer.KIND, song='曲', settings=importer.settings_of(LIB))
+    return server.start_job('曲.intent-s1.nlmf', steps, kind=importer.KIND, song='曲', settings=importer.settings_of(SET['amount'], SET['tough']))
 
 
 def test_analysis_runs_while_separating(fresh):

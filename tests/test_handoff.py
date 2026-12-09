@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """左右の受け渡し（automap/handoff.py・docs/方針.md 6.29）"""
 from automap import flow, handoff
 from automap.flow import LEFT, RIGHT

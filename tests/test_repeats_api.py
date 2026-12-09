@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """同じ音楽の区間（自動の同じ振り）を帯「作った譜面」に出す受け口（app/repeats.py・GET /api/repeats）: 作り直しの報告の
 「同じ音楽の区間」の行を読む・基準と派生の報告の場所・報告が無い（no_report）・行が無い（none）・「見つからなかった」（ok で空）・
 別の案と履歴の版（決めの場所と同じ選び方）・automap.repeat（numpy を読む）は使う時に読む"""

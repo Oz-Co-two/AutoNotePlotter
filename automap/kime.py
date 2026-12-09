@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """珍しい型を「決め」に（docs/ライブラリ仕様.md 1 節・4 節）。
 
 型のデータベース（automap/library_db.export_themes）の 1回だけの並び（once＝くり返しの外の片手の 4 振り・右手の形）のうち、
@@ -37,6 +38,9 @@ LEN = 4              # 1回だけの並びの長さ（library_db の once・型�
 KIME_W = 2.5         # 決めたノーツの重み（同じ振りは flow.Style.w_fix＝4・残したノーツは 20）。テーマに沿う重み（マス 1.2〜2.0）より強く
 SEC_PER = 30.0       # 曲の何秒に 1 つまで
 MIN_APART = 12.0     # 決めどうしの間（拍）
+TOUGH_SEC_PER, TOUGH_APART = 15.0, 8.0   # 振りにくさの段 +2 から（choose の tough・2026-11-26・docs/方針.md 6.40）
+TOUGH_MORE_FROM = 2   # この段から決めの数・間を増やし（曲の段）難しい型を許す（場所の段）
+TOUGH_TOP_FROM = 3    # この段の所は上の段の振り下ろしのある型も選ぶ（場所の段）。画面の表（library_setting.TOUGH_GUIDE）と同じかは tests/test_tough.py
 NEAR = 2.0           # 区切りの何拍前までに、その手の最後の振りがあればよいか
 SPAN = 8.0           # 4 振りの長さの上限（拍）
 MAX_GAP = (2.0, 1.2)  # その手の振りの間の上限（拍・秒）。これより空くと流れの計算が振りの順を戻してよい（reset_gap）所に近い
@@ -186,6 +190,8 @@ def _mods_ok(seq_r, item, mods):
     for m in mods:
         if (m.get('width') or 0) < 0 and any(x in (0, 3) for x, _, _ in seq_r):
             return False
+        if (m.get('open') or 0) < 0 and any(x == 3 for x, _, _ in seq_r):   # 手の開き 狭く: 自分の外の列を使う型（もう片方と同時に外へ開きうる）
+            return False
         if (m.get('height') or 0) < 0 and any(y == 2 for _, y, _ in seq_r):
             return False
         if (m.get('diag') or 0) < 0 and any(d in flow.DIAG for _, _, d in seq_r):
@@ -211,8 +217,14 @@ def _style_cost(item, seq_r, targets):
     return abs(diag - dt) + abs(top - tt) + abs(outer - ot)
 
 
-def _candidates(once):
-    """once → 頻度の区分ごとの [(型, 右手の形)]（点ノーツ・腕の交差（右手の形で左端の列）・長さの違う物は除く）"""
+def _top_down(seq):
+    """右手の形の型に上の段の振り下ろしがあるか（振りにくい置き方を避ける既定・__main__.EASE_TOP_DOWN と組・docs/方針.md 6.38）"""
+    return any(y == 2 and flow.parity_of(flow.RIGHT, d) == flow.F for _, y, d in seq)
+
+
+def _candidates(once, no_top=False):
+    """once → 頻度の区分ごとの [(型, 右手の形)]（点ノーツ・腕の交差（右手の形で左端の列）・長さの違う物は除く・no_top なら上の段の
+    振り下ろしのある型も除く）"""
     out = {t: [] for t in TIERS}
     for it in once or []:
         seq = [tuple(s) for s in it.get('seq') or []]
@@ -222,11 +234,13 @@ def _candidates(once):
             continue
         if any(x in (1, 2) and y == 1 for x, y, _ in seq):   # 真ん中の段の中央2列（視界をふさぐ・流れの計算の w_center が決めより重い）
             continue
+        if no_top and _top_down(seq):
+            continue
         out[it['freq']].append((it, seq))
     return out
 
 
-def _lot_candidates(once):
+def _lot_candidates(once, no_top=False):
     """くじ用（automap/lottery.py）: once → [(珍しさの段の番号, 型, 右手の形)]（_candidates と同じ物を除く・区分の上限で切らない）"""
     from . import library_db
     out = []
@@ -237,16 +251,18 @@ def _lot_candidates(once):
             continue
         if any(x == 0 for x, _, _ in seq) or any(x in (1, 2) and y == 1 for x, y, _ in seq):
             continue
+        if no_top and _top_down(seq):
+            continue
         out.append((library_db.RARITY.index(r), it, seq))
     return out
 
 
-def _pick_lot(cands, used, p0, dbl_k, mods, level, our_sec, our_gap, targets, lot, key, hand=flow.RIGHT, ss=None, others=()):
+def _pick_lot(cands, used, p0, dbl_k, mods, level, our_sec, our_gap, targets, lot, key, hand=flow.RIGHT, ss=None, others=(), hard=False):
     """くじで選ぶ（automap/lottery.py）: その所の盛り上がりで許した珍しさの段の型のうち、_pick と同じ決まりで置ける物。当たりは点の良い
     上位 lottery.BOX 個・外れ（場所ごとの値が lot['wild'] 未満）は全部から。同じ箱から種と場所で引く → (点, 型, 右手の形) か None"""
     from . import lottery
-    d = lottery.depth(lot['level'], level)
-    ht = _hard_target(level)
+    d = lottery.depth(lot['level'], level, lot.get('lift', 0))   # lift＝振りにくさの段から（library_setting.TOUGH_TYPES・無い＝0＝前と同じ）
+    ht = 2 if hard else _hard_target(level)
     ok = []
     for ri, it, seq in cands:
         if ri > d:
@@ -256,7 +272,7 @@ def _pick_lot(cands, used, p0, dbl_k, mods, level, our_sec, our_gap, targets, lo
         if any(seq[k][0] < 2 for k in dbl_k):
             continue
         hc = (it.get('hard') or {}).get('class')
-        if level is not None and level <= 0 and hc == HARD[2]:
+        if level is not None and level <= 0 and hc == HARD[2] and not hard:
             continue
         if mods and not _mods_ok(seq, it, mods):
             continue
@@ -304,10 +320,11 @@ def _hard_target(level):
     return 1 if level is None else 0 if level <= 1 else 1 if level == 2 else 2
 
 
-def _pick(cands, used, p0, dbl_k, mods, level, our_sec, our_gap, targets, rng, hand=flow.RIGHT, ss=None, others=()):
+def _pick(cands, used, p0, dbl_k, mods, level, our_sec, our_gap, targets, rng, hand=flow.RIGHT, ss=None, others=(), hard=False):
     """その所に合う型 → (点, 型, 右手の形) か None。頻度の区分は珍しい → よくある の順（珍しいで合う物があればそれだけ）。
-    level＝その場所のまとまりの盛り上がりの段階（0 なら「難しい」は使わない・段階に合う難しさを先に）"""
-    ht = _hard_target(level)
+    level＝その場所のまとまりの盛り上がりの段階（0 なら「難しい」は使わない・段階に合う難しさを先に）。hard＝振りにくさの段 +2 から
+    （難しい型も許して狙う）"""
+    ht = 2 if hard else _hard_target(level)
     for tier in TIERS:
         best = None
         for it, seq in cands[tier]:
@@ -317,7 +334,7 @@ def _pick(cands, used, p0, dbl_k, mods, level, our_sec, our_gap, targets, rng, h
             if any(seq[k][0] < 2 for k in dbl_k):   # 両手同時の打点ではその手の側の列だけ（もう片方の手が並べる所を残す）
                 continue
             hc = (it.get('hard') or {}).get('class')
-            if level is not None and level <= 0 and hc == HARD[2]:
+            if level is not None and level <= 0 and hc == HARD[2] and not hard:
                 continue
             if mods and not _mods_ok(seq, it, mods):
                 continue
@@ -357,18 +374,26 @@ def _kept_shapes(hits):
 
 
 def choose(lib, hits, events, gen, secs, blocks=None, mu=None, targets=None, seed=1, allow=None, vranges=(), want=(), limit=None, avoid=(),
-           keep=(), inside=None, lot=None):
+           keep=(), inside=None, lot=None, no_top=False, tough=None):
     """決めを選ぶ → [Kime]（拍の順）。lib に once が無ければ（1回だけの並びの無い書き出し）空。hits と events は同じ並び（compose の打点と Event）。
     gen＝1回目の流れの計算の結果（手と振りの向きを読む）。allow＝(拍の始まり, 終わり)（選んだ区間だけ作り直す時）。
     vranges＝意思入れ・--variant の「案 k」の区間 [(b0, b1, k, …)]（b0 が None＝曲の全部）。want＝決めを入れる区間（意思入れの決め 1・珍しい型まで）。avoid＝決めを入れない区間（決め −1。want より勝つ）。
     keep＝もう決まった決め（carry＝前の版から引き継いだ物。答えにそのまま入り、数の上限・区間に1つ・間・同じ型を使わない、に数える）。
-    inside＝新しく選んでよい所 [(拍の始まり, 終わり)]（決めの 4 振りが収まる所だけ。None＝どこでも・[]＝新しく選ばない）"""
+    inside＝新しく選んでよい所 [(拍の始まり, 終わり)]（決めの 4 振りが収まる所だけ。None＝どこでも・[]＝新しく選ばない）。
+    no_top＝上の段の振り下ろしのある型は選ばない（振りにくい置き方を避ける既定・__main__.EASE_TOP_DOWN）。
+    tough＝曲の振りにくさの段（None＝段を使わない）: 段 +2 から決めの数を TOUGH_SEC_PER 秒に 1 つ・間 TOUGH_APART 拍に（数・間は曲の段）。
+    場所ごとの段（その 4 振りの打点の Event.tough の一番上＝区間の差も入る）が +2 から難しい型を許して狙い（_pick の hard）・
+    +3 は上の段の振り下ろしのある型も選ぶ（no_top を外す）"""
     keep = sorted(keep or (), key=lambda k: k.beats[0])
     once = (lib or {}).get('once')
     if not once or not events or not gen or len(hits) != len(events):
         return list(keep)
-    cands = _candidates(once)
-    lcands = _lot_candidates(once) if lot else None   # くじ（lot＝{seed, level, wild}・automap/lottery.py）
+    cands = _candidates(once, no_top)
+    lcands = _lot_candidates(once, no_top) if lot else None
+    cands3 = _candidates(once, False) if no_top else cands   # 段 +3 の所（上の段の振り下ろしも許す）
+    lcands3 = (_lot_candidates(once, False) if no_top else lcands) if lot else None
+    loc = lambda idx: max(int(getattr(events[i], 'tough', None) or 0) for i in idx) if tough is not None else 0   # 場所の段
+    sec_per, apart = (TOUGH_SEC_PER, TOUGH_APART) if (tough or 0) >= TOUGH_MORE_FROM else (SEC_PER, MIN_APART)   # くじ（lot＝{seed, level, wild}・automap/lottery.py）
     if not (lcands if lot else any(cands.values())) or (inside is not None and not inside):
         return list(keep)
     at = _at(gen)
@@ -384,7 +409,7 @@ def choose(lib, hits, events, gen, secs, blocks=None, mu=None, targets=None, see
     t0 = free_ev[0].sec if free_ev else 0.0
     dur = free_ev[-1].sec - t0 if len(free_ev) > 1 else 0.0
     if limit is None:
-        limit = max(1, int(dur / SEC_PER))
+        limit = max(1, int(dur / sec_per))
     slot = lambda t: min(limit - 1, int((t - t0) / (dur / limit))) if dur > 0 else 0   # 曲を limit 個に分けた所ごとに 1 つ（前半に固まらない）
     sec_at = {round(ev.beat, 4): ev.sec for ev in events}
     other_notes = {c: sorted((sec_at.get(round(n['beat'], 4), 0.0), n['x'], n['y'], n['d']) for n in gen if n['c'] == c) for c in (0, 1)}
@@ -438,14 +463,17 @@ def choose(lib, hits, events, gen, secs, blocks=None, mu=None, targets=None, see
                 wanted = None
             if wanted is None and (si in used_sec or sl in used_slot or n_free >= limit):
                 continue
-            if any(b0 - MIN_APART < k.beats[-1] and k.beats[0] < b1 + MIN_APART for k in out):
+            if any(b0 - apart < k.beats[-1] and k.beats[0] < b1 + apart for k in out):
                 continue
             if any(set(range(idx[0], idx[-1] + 1)) & set(range(k.idx[0], k.idx[-1] + 1)) for k in out):
                 continue
+            lv = loc(idx)
             if lot:
-                got = _pick_lot(lcands, used, p0, dbl_k, mods, p.level, our_sec, our_gap, targets, lot, (round(p.beat, 3), p.kind), hand, ss, others)
+                got = _pick_lot(lcands3 if lv >= TOUGH_TOP_FROM else lcands, used, p0, dbl_k, mods, p.level, our_sec, our_gap, targets, lot,
+                                (round(p.beat, 3), p.kind), hand, ss, others, hard=lv >= TOUGH_MORE_FROM)
             else:
-                got = _pick(cands, used, p0, dbl_k, mods, p.level, our_sec, our_gap, targets, rng, hand, ss, others)
+                got = _pick(cands3 if lv >= TOUGH_TOP_FROM else cands, used, p0, dbl_k, mods, p.level, our_sec, our_gap, targets, rng, hand, ss, others,
+                            hard=lv >= TOUGH_MORE_FROM)
             if got and (best is None or got[0] < best[0][0]):
                 best = (got, p, hand, idx, si, sl, wanted)
         if not best:

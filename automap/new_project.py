@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """新しい曲の元のプロジェクト（.nlmf）を、NLM を動かさずに作る（docs/アプリ仕様.md 8 節の6・アプリの曲の取り込み）。
 
 中身は NLM が新しいプロジェクトを作って音源を読み込み、「曲を解析」（テンポ→構成）して保存した時と同じにする
@@ -18,6 +19,7 @@ import argparse
 import base64
 import json
 import math
+import os
 import random
 import re
 import shutil
@@ -26,7 +28,11 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-DIFFS = ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus']
+from automap.i18n import T
+
+from . import namewords
+
+DIFFS =['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus']
 NOTE_RED, NOTE_BLUE = 16721741, 3183359            # NLM の既定の色（ノーツ・ライト）
 LIGHT_RED_B, LIGHT_BLUE_B = 16740255, 7331071      # ブーストの色
 AUDIO_EXTS = ('.flac', '.wav', '.mp3', '.ogg', '.m4a', '.aac', '.opus', '.aiff', '.aif', '.wma')
@@ -70,13 +76,13 @@ def local_audio(audio, stems_dir, log=None):
     say = log or (lambda s: None)
     dst = Path(stems_dir) / SOURCE_DIR / audio.name
     if dst.is_file() and dst.stat().st_size == audio.stat().st_size:
-        say(f'NLM が開いただけでは読めない場所の音源なので、手元の写しを使う: {dst}')
+        say(T('srv.import.np.useCopy', 'NLM が開いただけでは読めない場所の音源なので、手元の写しを使う: {path}', path=dst))
         return dst
     dst.parent.mkdir(parents=True, exist_ok=True)
     part = dst.with_name(dst.name + '.part')
     shutil.copy2(audio, part)
     part.replace(dst)
-    say(f'NLM が開いただけでは読めない場所（{audio}）の音源なので、手元へ写した: {dst}')
+    say(T('srv.import.np.copied', 'NLM が開いただけでは読めない場所（{src}）の音源なので、手元へ写した: {path}', src=audio, path=dst))
     return dst
 
 
@@ -141,12 +147,14 @@ def cover_candidates(path, limit=8):
 
 # ---- マーカー・数の書き方 ----
 
-def markers_from_analysis(an):
+def markers_from_analysis(an, lang=None):
     """曲の解析の区間 → マーカー [{beat, name}]（tools/nlm_project.markers_from_analysis と同じ決まり。tests で同じ答えを確かめる）:
-    名前は解析の名前（無ければ区間の記号）・同じ名前が続く区間は1つにまとめる"""
+    名前は解析の名前（無ければ区間の記号）・同じ名前が続く区間は1つにまとめる。日本語でない画面（lang・無ければ namewords.ui_lang）では
+    解析の名前を NLM の英語の画面の名前に（namewords.section_name・Chorus 等）。解析の中身（analysis）の名前は日本語のまま"""
     out = []
     for s in sorted((an.get('structure') or {}).get('sections') or [], key=lambda s: s['start']):
-        name = (s.get('name') or s.get('label') or '').strip()
+        nm = s.get('name')
+        name = ((namewords.section_name(nm, lang) if nm else None) or s.get('label') or '').strip()
         if out and out[-1]['name'] == name:
             continue
         out.append({'beat': s['start'], 'name': name})
@@ -193,10 +201,10 @@ def build(audio, analysis, title=None, artist=None, diff='ExpertPlus', markers=N
     BPM・無音追加は analysis['grid']（構成を解析した時の目盛り）。markers が無ければ解析の区間から"""
     audio = Path(audio)
     if diff not in DIFFS:
-        raise ValueError(f'難易度の名前が違う: {diff}（{DIFFS}）')
+        raise ValueError(T('srv.import.np.badDiff', '難易度の名前が違う: {diff}（{all}）', diff=diff, all=DIFFS))
     g = (analysis or {}).get('grid') or {}
     if not g.get('bpm'):
-        raise ValueError('曲の解析の結果に目盛り（grid.bpm）が無い')
+        raise ValueError(T('srv.import.np.noGrid', '曲の解析の結果に目盛り（grid.bpm）が無い'))
     bpm, lead_ms = float(g['bpm']), float(g.get('leadMs') or 0)
     if title is None or artist is None:
         tg = audio_info(audio)
@@ -255,7 +263,7 @@ def set_preview(proj, start=None):
     （2026-11-03 まで引いておらず、書き出した試聴が無音追加の分＝0.2〜0.5 秒遅れていた）"""
     if start is None:
         from . import nlmf, rhythm
-        s = next((s for s in rhythm.sections_from_markers(proj.get('markers') or [], 10 ** 6) if 'サビ' in s.name), None)
+        s = next((s for s in rhythm.sections_from_markers(proj.get('markers') or [], 10 ** 6) if namewords.is_chorus(s.name)), None)   # サビ・Chorus
         if s is None:
             return proj['info'].get('_previewStartTime')
         start = round(max(0.0, nlmf.tempo_of(proj).sec(s.b0) - lead_sec(proj)), 2)
@@ -272,7 +280,7 @@ def set_cover(proj, out_path, cover, stem=None):
     coverData（base64 で同梱＝画像が無くても開ける）。→ 写した先のパス"""
     src, out_path = Path(cover), Path(out_path)
     if src.suffix.lower() not in IMAGE_EXTS or not src.is_file():
-        raise ValueError(f'カバー画像は jpg・png のファイル: {src}')
+        raise ValueError(T('srv.import.np.coverType', 'カバー画像は jpg・png のファイル: {path}', path=src))
     stem = stem or out_path.name.split('.')[0]
     data = src.read_bytes()
     ext = src.suffix.lower()
@@ -322,24 +330,26 @@ def make(audio, out, analysis=None, bpm=None, lead_ms=None, title=None, artist=N
     audio, out = Path(audio).resolve(), Path(out)
     if analysis is None:
         from . import analyze_song
-        log('曲の解析（テンポの推定・構成）…')
+        log(T('srv.import.np.analyze', '曲の解析（テンポの推定・構成）…'))
         analysis = analyze_song.analysis(str(audio), bpm, lead_ms)
     elif not isinstance(analysis, dict):
         analysis = json.loads(Path(analysis).read_text(encoding='utf-8'))
     markers = [{'beat': s['beat'], 'name': s['name']} for s in sections] if sections else None
     proj = build(audio, analysis, title, artist, diff, markers)
     pv = set_preview(proj)   # NLM の新しいプロジェクトとの違いはここ（試聴を最初のサビに）とカバー画像だけ
-    log(f'試聴の区間: {pv} 秒から 10 秒')
+    log(T('srv.import.np.preview', '試聴の区間: {sec} 秒から 10 秒', sec=pv))
     out.parent.mkdir(parents=True, exist_ok=True)
     if cover:
         dst = set_cover(proj, out, cover)
-        log(f'カバー画像: {dst.name}')
+        log(T('srv.import.np.cover', 'カバー画像: {name}', name=dst.name))
     save(proj, out)
     t = analysis.get('tempo') or {}
     g = analysis['grid']
-    log(f'BPM {js_numbers(g["bpm"])}（推定 {t.get("bpm")}）・無音追加 {js_numbers(g["leadMs"])} ms（推定 {t.get("lead_ms")}）')
-    log('マーカー: ' + (' / '.join(f'{m["beat"]:g} {m["name"]}' for m in proj['markers']) or '（無し）'))
-    log(f'保存: {out}')
+    log(T('srv.import.np.grid', 'BPM {bpm}（推定 {bpm0}）・無音追加 {lead} ms（推定 {lead0}）',
+          bpm=js_numbers(g['bpm']), bpm0=t.get('bpm'), lead=js_numbers(g['leadMs']), lead0=t.get('lead_ms')))
+    log(T('srv.import.np.markers', 'マーカー: {list}', list=' / '.join(f'{m["beat"]:g} {m["name"]}' for m in proj['markers'])
+          or T('srv.import.np.noMarkers', '（無し）')))
+    log(T('srv.import.np.saved', '保存: {path}', path=out))
     return proj
 
 
@@ -375,6 +385,9 @@ def compare(mine, nlm):
 def main(argv=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
+    from . import i18n
+    if not os.environ.get(i18n.ENV):   # 言語（区間の名前の字）: AUTOMAP_LANG か、設定で選んだ言語・自動なら日本語（automap/__main__.main と同じ）
+        os.environ[i18n.ENV] = i18n.cli_lang()
     ap = argparse.ArgumentParser(prog='new_project', description='新しい曲の元のプロジェクト（.nlmf）を NLM を使わずに作る')
     ap.add_argument('audio')
     ap.add_argument('--out', required=True)

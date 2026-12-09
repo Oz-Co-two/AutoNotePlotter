@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の音量の測定（automap/loudness.py・NLM の js/audio/loudness.js の写し）。値は NLM の tests/unit_js/test_loudness.py と同じ"""
 import math
 

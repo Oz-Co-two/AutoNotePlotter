@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """譜面づくりのアプリを自分用の窓で開く（docs/アプリ仕様.md 8 節の7・9 節「exe はまず自分用」・2026-10-26）。
 
 使い方: ダブルクリックで app/譜面づくり.bat（＝.venv/Scripts/pythonw.exe app/desktop.py。黒い窓は一瞬だけ）か、
@@ -18,7 +19,10 @@
   作り直しの前の比べ等だけ。
 - 最後に開いていた曲（作業ファイルを一番後に保存した曲）の曲のデータ（/api/song・控えがあれば 0.05 秒・無ければ 3〜5 秒）は、サーバーが
   待ち始めたらすぐ裏で作る（画面の読み込みと重ねる・_prewarm）。同じ曲を画面も同時に頼んだら、先に作っている物を待つ（song_data を二重に作らない）。
-- 番号は 8765。使われていたら（ブラウザで使うサーバー・もう1つの窓）空いている番号に。画面の覚え（localStorage＝最後の曲・表示の
+- 同じ設定のアプリは 1 つだけ（二重起動の守り・app/instance_lock.py・2026-12-06）: 窓を出す前に設定ごとの鍵を取る。もう動いていれば
+  2 つ目は開かない＝動いているのが窓のアプリならその窓を前に出して静かに終わる・ブラウザで動いている時（前に出せない時）は知らせを 1 回出して
+  終わる（終了コードは 0＝起動用の exe が「起動できませんでした」を出さない）。--selftest 系は鍵を取らない（今までどおり 2 つ目でも動く）。
+- 番号は 8765。使われていたら（ほかのプログラム・違う設定のアプリ）空いている番号に。画面の覚え（localStorage＝最後の曲・表示の
   大きさ・欄の幅）は番号ごとなので、別の番号の時は覚えも別。覚え・WebView2 の作業の場所・記録・アイコンは <LOCALAPPDATA>/automap-app/。
 - 窓を閉じる（×）: 作り直し・取り込みの途中なら確かめる → 画面の作業ファイルを保存（store.saveWork を呼び、サーバーに届いたことを
   確かめる＝beforeunload 頼みにしない。届かなければ確かめる）→ サーバーを止める → 窓を閉じる。
@@ -48,10 +52,24 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 ROOT = APP_DIR.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+import instance_lock  # noqa: E402  （同じ設定のアプリは 1 つだけ・標準の部品と automap.config だけ＝窓を出す前に読んでよい）
+# 訳（窓に出す文・ページが読める前に出る起動の表示・ダイアログ・窓の題）。軽い（標準の部品と automap.config だけ）＝窓を出す前に読んでよい。
+# キーの頭は dt.・記録（desktop.log）と確かめ用の字は日本語のまま（docs/開発メモ/多言語.md）
+from automap.i18n import T  # noqa: E402
 TITLE = 'Auto Note Plotter'
 SHORTCUT_NAME = 'Auto Note Plotter'
-KIND_TEXT = {'generate': '作り直し', 'import': '曲の取り込み', 'cand': '別の案づくり', 'cands': '別の案づくり', 'setup': '音を分ける部品のインストール',
-             'move': '作業フォルダの引っ越し', 'bsexport': 'Beat Saber への書き出し', 'update': 'アプリの更新のダウンロード'}
+
+
+def kind_text(kind):
+    """作業の種類（server.start_job の kind）→ 閉じる時の確かめに出す名前（呼ぶ時に訳す）"""
+    return {'generate': T('dt.kind.generate', '作り直し'), 'import': T('dt.kind.import', '曲の取り込み'), 'cand': T('dt.kind.cand', '別の案づくり'),
+            'cands': T('dt.kind.cand', '別の案づくり'), 'setup': T('dt.kind.setup', '音を分ける部品のインストール'),
+            'move': T('dt.kind.move', '作業フォルダの引っ越し'), 'bsexport': T('dt.kind.bsexport', 'Beat Saber への書き出し'),
+            'update': T('dt.kind.update', 'アプリの更新のダウンロード')}.get(kind) or T('dt.kind.other', '作業')
 ORIG_EXE = sys.executable
 DIR_ENV = 'AUTOMAP_DESKTOP_DIR'   # 確かめ用: 覚え・WebView2 の作業の場所・記録の置き場を替える（--data-dir）
 LOG_FILE = None   # 記録のファイル（pythonw の時・quiet_streams）。python.exe の時は None（記録は黒い窓に出る）
@@ -250,8 +268,12 @@ def icon_path():
 
 def make_shortcut(folder=None):
     """ダブルクリックで窓のアプリを開くショートカット（pythonw で desktop.py・黒い窓なし）を作る。既定はデスクトップ"""
+    # PowerShell の ' で囲んだ文字列は ‘ ’ ‚ ‛（U+2018〜U+201B）でも閉じる＝どれも ' と同じく 2 つ重ねて字のままにする
+    # （説明は言語パックの訳・場所も入る＝重ねないと文字列の外へ出てコマンドになる）
+    quotes = {c: chr(c) * 2 for c in (0x27, 0x2018, 0x2019, 0x201A, 0x201B)}
+
     def q(s):
-        return "'" + str(s).replace("'", "''") + "'"
+        return "'" + str(s).translate(quotes) + "'"
     ico = icon_path()
     ps = '\n'.join([
         '$ErrorActionPreference = "Stop"',
@@ -262,7 +284,7 @@ def make_shortcut(folder=None):
         f'$s.TargetPath = {q(pythonw())}',
         f'$s.Arguments = {q(chr(34) + str(APP_DIR / "desktop.py") + chr(34))}',
         f'$s.WorkingDirectory = {q(ROOT)}',
-        f'$s.Description = {q("Auto Note Plotter（Beat Saber の譜面を自動で作る）を窓で開く")}',
+        f'$s.Description = {q(T("dt.shortcut", "Auto Note Plotter（Beat Saber の譜面を自動で作る）を窓で開く"))}',
         (f'$s.IconLocation = {q(str(ico) + ",0")}' if ico else ''),
         '$s.Save()',
         'Write-Output $p',
@@ -314,6 +336,52 @@ def close_dialog(t, timeout=10.0):
     return found
 
 
+def notice(msg):
+    """2 つ目の起動の知らせ（i のアイコン・前に出す）。確かめ用（AUTOMAP_SINGLE_QUIET=1）は記録だけ"""
+    log(msg)
+    if os.environ.get(instance_lock.QUIET_ENV) == '1':
+        return
+    try:
+        ctypes.windll.user32.MessageBoxW(None, str(msg), TITLE, 0x40 | 0x10000)   # MB_ICONINFORMATION | MB_SETFOREGROUND
+    except Exception:   # noqa: BLE001
+        pass
+
+
+SECOND_LOG = '二重起動の守り: 同じ設定のアプリがもう動いている'   # 記録の字（tools/dist/checkset.py の second_launch が読む＝変えたら両方）
+OWNER_WAIT = 30.0   # 2 つ目の起動が、動いている方の窓（窓のアプリ）か番号（ブラウザ）が分かるまで待つ秒（動いている方が起動の途中の時）
+
+
+def owner_ready(info):
+    """動いている方の様子が分かったか（窓のアプリ＝窓が出た・ブラウザ＝番号で待ち始めた）"""
+    if info.get('kind') == 'desktop':
+        return bool(instance_lock.find_window(info.get('pid')))
+    return bool(info.get('port'))
+
+
+def second_instance(info):
+    """同じ設定のアプリがもう動いている（info＝鍵の持ち主の様子）: 窓のアプリならその窓を前に出す・ブラウザか窓が見つからなければ知らせる。
+    どちらも 0 で終わる（起動用の exe は 0 でない終わりを「起動できませんでした」と知らせる）"""
+    info = info or {}
+    kind, pid, port = info.get('kind'), info.get('pid'), info.get('port')
+    log(f'{SECOND_LOG}（pid {pid}・{kind}・番号 {port}）')
+    if kind == 'desktop':
+        hwnd = instance_lock.find_window(pid)
+        if hwnd:
+            front = instance_lock.bring_front(hwnd)
+            log('動いている方の窓を前に出した' if front else '動いている方の窓を前に出せなかった（タスクバーのボタンを点滅させた）')
+            return 0
+        notice(T('dt.alreadyNoWindow', 'Auto Note Plotter はもう動いています（窓が見つかりませんでした）。\n'
+                 '同じ設定のアプリは 1 つしか動かせません。動いている方を終わってから、もう一度起動してください。'))
+    elif kind == 'browser' and port:
+        notice(T('dt.alreadyBrowser', 'Auto Note Plotter はもうブラウザで動いています（http://127.0.0.1:{port}/）。\n'
+                 '同じ設定のアプリは 1 つしか動かせません。ブラウザのタブを使うか、画面の「終わる」で止めてから、もう一度起動してください。',
+                 port=port))
+    else:
+        notice(T('dt.alreadyStarting', 'Auto Note Plotter はもう起動しています（起動の途中）。\n'
+                 '少し待っても画面が出ない時は、動いている方を終わってから、もう一度起動してください。'))
+    return 0
+
+
 def automap_running(port):
     """その番号でこのアプリ（app/server.py か窓のアプリ）が動いているか（画面の入口 / は合言葉なしで答える＝server.py の出入りの守り）"""
     import urllib.request
@@ -326,9 +394,20 @@ def automap_running(port):
 
 # ---- 窓のアプリ ----
 
-# 画面の起動の様子（_watch_open）: [状態欄の字, 起動の段（index.html の起動の見張り window.anpBoot）, 部品を読めなかった訳, その段になってからの ms]
+# 画面の起動の様子（_watch_open）: [状態欄の字, 起動の段（index.html の起動の見張り window.anpBoot）, 部品を読めなかった訳, その段になってからの ms,
+# 最初の曲の様子の印（main.js の document.body.dataset.songState＝opened・failed・nosong・言語によらない）]
 BOOT_JS = ("(function () { var b = window.anpBoot || {}; return [(document.getElementById('status') || {}).textContent || '', "
-           "b.stage || '', b.why || '', b.at ? Date.now() - b.at : 0]; })()")
+           "b.stage || '', b.why || '', b.at ? Date.now() - b.at : 0, (document.body && document.body.dataset.songState) || '']; })()")
+SONG_STATES = ('opened', 'failed', 'nosong')
+
+
+def song_opened(status, state):
+    """最初の曲を開いたか・開く手順が済んだか → (開いた, 済んだ)。印（state）があればそれで（英語の画面でも同じ）、印の無い前の画面は
+    状態欄の日本語の字で見る（「…を開いた」「…できなかった」「曲が無い」）"""
+    if state in SONG_STATES:
+        return state == 'opened', True
+    st = str(status or '')
+    return 'を開いた' in st, ('を開いた' in st or 'できなかった' in st or '曲が無い' in st)
 BOOT_STUCK = 60   # 画面の起動が同じ段のままこの秒数たったら 1 回読み込み直す（初めての曲のデータは 10〜30 秒かかることがある）
 
 SAVE_JS = r"""(function () {
@@ -344,7 +423,7 @@ SAVE_JS = r"""(function () {
 # 起動の表示（サーバーの準備ができるまで窓に出す・外の物を読まない）。__stage(段)・__fail(見出し, 説明, 詳しく, 記録) は _painter が呼ぶ。
 # 経過の秒はプロセスが始まってから（@OFFSET@＝窓を作った時の秒）。8 秒を過ぎたら遅い時の訳を出す
 SPLASH_HTML = r"""<!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><title>Auto Note Plotter</title>
+<html lang="@LANG@"><head><meta charset="utf-8"><title>Auto Note Plotter</title>
 <style>
 :root { color-scheme: dark; }
 html, body { margin: 0; height: 100%; background: #0e0e0e; color: #e8e8ea;
@@ -380,18 +459,17 @@ body.fail #err { display: block; }
 <body><div class="wrap">
   <div class="logo" aria-hidden="true"><div class="n r"></div><div class="n b"></div></div>
   <h1>Auto Note Plotter</h1>
-  <div id="stage">起動しています…</div>
+  <div id="stage">@STAGE@</div>
   <div class="bar"><i></i></div>
   <div id="sec"></div>
-  <div id="hint">初めての起動・パソコンを起動し直した直後・アプリを更新した後は、部品の読み込み（ウイルス対策ソフトの検査を含む）に
-    30 秒ほどかかることがあります。そのままお待ちください。</div>
+  <div id="hint">@HINT@</div>
   <div id="err"><h2 id="errHead"></h2><div id="errMsg"></div><pre id="errDetail"></pre><div id="errLog"></div></div>
 </div>
 <script>
-var T0 = Date.now() - @OFFSET@;
+var T0 = Date.now() - @OFFSET@, SEC = @SEC@;
 function tick() {
   var s = Math.max(0, Math.floor((Date.now() - T0) / 1000));
-  document.getElementById('sec').textContent = s + ' 秒';
+  document.getElementById('sec').textContent = SEC.replace('{n}', s);
   if (s >= 8) document.getElementById('hint').style.visibility = 'visible';
 }
 setInterval(tick, 250); tick();
@@ -408,8 +486,20 @@ window.__fail = function (head, msg, detail, logText) {
 
 
 def splash_html(offset=0.0):
-    """起動の表示の HTML（offset＝窓を作った時の、プロセスが始まってからの秒＝経過の秒をダブルクリックから数える）"""
-    return SPLASH_HTML.replace('@OFFSET@', str(max(0, int(offset * 1000))))
+    """起動の表示の HTML（offset＝窓を作った時の、プロセスが始まってからの秒＝経過の秒をダブルクリックから数える）。
+    字は今の言語で入れる（ページが読める前＝画面の訳の仕組みは使えない・ここで T）"""
+    from html import escape
+    from automap import i18n
+    try:
+        lang = i18n.lang()
+    except Exception:   # noqa: BLE001  （訳が読めなくても起動の表示は出す）
+        lang = 'ja'
+    return (SPLASH_HTML.replace('@OFFSET@', str(max(0, int(offset * 1000))))
+            .replace('@LANG@', escape(lang))
+            .replace('@STAGE@', escape(T('dt.boot', '起動しています…')))
+            .replace('@HINT@', escape(T('dt.hint', '初めての起動・パソコンを起動し直した直後・アプリを更新した後は、部品の読み込み'
+                                          '（ウイルス対策ソフトの検査を含む）に 30 秒ほどかかることがあります。そのままお待ちください。')))
+            .replace('@SEC@', json.dumps(T('ui.seconds', '{n} 秒'), ensure_ascii=False)))
 
 
 def last_song(S):
@@ -454,8 +544,9 @@ def single_flight(fn):
 class Desktop:
     """窓のアプリ。run() が窓（起動の表示）を出し、_boot（裏の流れ）がサーバーの部品を読んでサーバーを始め、アプリの画面へ移る"""
 
-    def __init__(self, webview, port, out=None, cache=None, debug=False):
+    def __init__(self, webview, port, out=None, cache=None, debug=False, guard=None):
         self.wv = webview
+        self.guard = guard          # 同じ設定のアプリは 1 つだけの鍵（instance_lock.Held・--selftest・守りなしは None）
         self.S = self.srv = None    # server モジュールとサーバー（_boot が作る）
         self.port, self.out, self.cache, self.debug = port, out, cache, debug
         self.url = f'http://127.0.0.1:{port}/'
@@ -471,7 +562,7 @@ class Desktop:
         self.app_page = False       # アプリの画面を読み込み始めた（それまでは起動の表示＝保存する物が無い）
         self.boot_cancel = False    # 起動の途中で窓を閉じた
         self.boot_error = None      # 起動に失敗した（窓に出した訳）
-        self.stage = '起動しています…'
+        self.stage = T('dt.boot', '起動しています…')
         self.fail = None            # (見出し, 説明, 詳しく, 記録)
         self.painted = None         # 最後に窓に書いた物
         self.splash_lock = threading.Lock()
@@ -492,9 +583,11 @@ class Desktop:
         self.port = srv.server_address[1]
         self.url = server.access_url(self.port)   # 合言葉（#k=）付き＝画面の js/key.js が読む。記録には書かない（base_url）
         try:
-            server.write_key(self.port)   # app/stop.bat・ほかの窓の二重起動の確かめが読む（止める時に _serve が消す）
+            server.write_key(self.port)   # app/stop.bat・2 つ目の起動（ブラウザで使う server.py）が読む（止める時に _serve が消す）
         except OSError as e:
             log(f'合言葉を書けなかった: {e}')
+        if self.guard:
+            self.guard.set(port=self.port)   # 2 つ目の起動が読む（合言葉を書いた後に）
         orig = server.save_work
 
         def save_work(p, w):   # 届いたことを確かめるため（server の PUT /api/work と、ほかの受け持ちの ctx.save_work）
@@ -541,7 +634,7 @@ class Desktop:
             pass
         ico = icon_path()
         # 先に起動の表示の窓を出す（サーバーの部品を読むのは窓が出てから＝裏の _boot）。題名も「起動しています」に
-        self.win = self.wv.create_window(TITLE + '（起動しています…）', html=splash_html(since()), width=w, height=h, min_size=(1000, 650),
+        self.win = self.wv.create_window(TITLE + T('dt.titleBoot', '（起動しています…）'), html=splash_html(since()), width=w, height=h, min_size=(1000, 650),
                                          background_color='#0e0e0e', text_select=True)
         self.win.events.closing += self._on_closing
         self.mark('窓を作る')
@@ -561,7 +654,7 @@ class Desktop:
         threading.Thread(target=lambda: self.win.events.shown.wait(120) and self.mark('窓が出た'), daemon=True).start()
         threading.Thread(target=self._painter, name='automap-splash', daemon=True).start()
         try:
-            self._set_stage('プログラムを読み込んでいます…')
+            self._set_stage(T('dt.stage.load', 'プログラムを読み込んでいます…'))
             t = time.time()
             import server     # app/server.py（重い部品は使う時に読む＝ここは 0.1〜0.3 秒・DLL・.pyd は 20 足らず）
             import importer   # server.connect() が読むのと同じモジュール（app/importer.py）
@@ -569,7 +662,7 @@ class Desktop:
             self.mark('部品を読み込んだ')
             if self.boot_cancel:
                 return
-            self._set_stage('サーバーを始めています…')
+            self._set_stage(T('dt.stage.server', 'サーバーを始めています…'))
             srv = self._make_server(server)
             if self.boot_cancel:
                 srv.server_close()
@@ -580,7 +673,7 @@ class Desktop:
             threading.Thread(target=self._serve, name='automap-server', daemon=True).start()
             threading.Thread(target=self._prewarm, name='automap-prewarm', daemon=True).start()
             self.mark('サーバーが待ち始めた')
-            self._set_stage('画面を読み込んでいます…')
+            self._set_stage(T('dt.stage.page', '画面を読み込んでいます…'))
             # 起動の表示が読み込まれてから切り替える（先に切り替えると、起動の表示の「読み込んだ」の合図をアプリの画面の物と取り違える）
             shown = self.win.events.loaded.wait(30)
             with self.splash_lock:
@@ -642,21 +735,22 @@ class Desktop:
         """起動に失敗した: 窓に訳と記録の場所を出す（×ですぐ閉じる）。窓が読み込まれない（WebView2 が動かない）時は MessageBox"""
         self.boot_error = f'{type(e).__name__}: {e}'
         self.allow_close = True
-        where = (f'記録: {LOG_FILE}' if LOG_FILE else '記録: この黒い窓の出力') + \
-            '\n窓を閉じて、もう一度起動してください。続く時は、この画面か記録を見せてください。'
-        msg = 'サーバーを始められませんでした。' if self.S is None or self.srv is None else '画面へ移れませんでした。'
+        where = (T('dt.fail.log', '記録: {path}', path=LOG_FILE) if LOG_FILE else T('dt.fail.logConsole', '記録: この黒い窓の出力')) + \
+            '\n' + T('dt.fail.retry', '窓を閉じて、もう一度起動してください。続く時は、この画面か記録を見せてください。')
+        msg = (T('dt.fail.server', 'サーバーを始められませんでした。') if self.S is None or self.srv is None
+               else T('dt.fail.page', '画面へ移れませんでした。'))
         detail = ''.join(traceback.format_exception(e)[-6:])   # 最後の行が失敗の訳
         with self.splash_lock:
-            self.fail = ('起動できませんでした', msg, detail.strip(), where)
+            self.fail = (T('dt.fail.head', '起動できませんでした'), msg, detail.strip(), where)
         try:
-            self.win.set_title(TITLE + '（起動できませんでした）')
+            self.win.set_title(TITLE + T('dt.titleFail', '（起動できませんでした）'))
         except Exception:   # noqa: BLE001
             pass
         t0 = time.time()
         while time.time() - t0 < 5 and self.painted != self.fail:
             time.sleep(0.1)
         if self.painted != self.fail and not self.selftest:
-            alert(f'起動できませんでした: {self.boot_error}\n{where}')
+            alert(T('dt.fail.alert', '起動できませんでした: {err}', err=self.boot_error) + '\n' + where)
         if self.selftest:   # 確かめは窓を残さない（失敗は結果の JSON に）
             time.sleep(1.5)
             self.win.destroy()
@@ -691,9 +785,10 @@ class Desktop:
             except Exception:   # noqa: BLE001  （読み込み直している間など・続けて見る）
                 r = None
             v = list(r) if isinstance(r, (list, tuple)) else []
-            v += ['', '', '', 0][len(v):]
+            v += ['', '', '', 0, ''][len(v):]
             st, stage, why, age = str(v[0] or ''), str(v[1] or ''), str(v[2] or ''), v[3]
             age = age if isinstance(age, (int, float)) else 0
+            opened, settled = song_opened(st, v[4])   # 言語によらない印（無い前の画面は状態欄の字）
             if stage != last:
                 last = stage
                 if stage and stage != 'done':
@@ -701,8 +796,8 @@ class Desktop:
             if why and why != why_seen:
                 why_seen = why
                 log(f'画面の部品を読めなかった: {why}（画面が自分で読み込み直す）')
-            if 'を開いた' in st or 'できなかった' in st or '曲が無い' in st or stage == 'done':
-                self.mark('最初の曲を開いた' if 'を開いた' in st else f'最初の曲を開けなかった（{st[:60]}）')
+            if settled or stage == 'done':
+                self.mark('最初の曲を開いた' if opened else f'最初の曲を開けなかった（{st[:60]}）')
                 log('起動の段（プロセスが始まってからの秒）: ' + '・'.join(f'{k} {v:.1f}' for k, v in self.times.items()))
                 return
             if stage and not reloaded and (age or 0) > BOOT_STUCK * 1000:
@@ -724,6 +819,8 @@ class Desktop:
         finally:
             self.stopped.set()
             self.S.drop_key(self.port)
+            if self.guard:   # サーバーを止めたら鍵も外す（プロセスが少し残っても、次の起動を止めない＝更新の差し替えの後の起動も）
+                self.guard.release()
             if not self.closing:   # 画面の「終わる」・app/stop.bat でサーバーが先に止まった（画面はもう保存した）→ 窓も閉じる
                 log('サーバーが止まったので窓を閉じる')
                 self.allow_close = True
@@ -748,14 +845,14 @@ class Desktop:
         try:
             running = [j for j in list(self.S.JOBS.values()) if j.get('state') == 'running']
             if running:
-                what = '・'.join(sorted({KIND_TEXT.get(j.get('kind'), '作業') for j in running}))
-                if not self.ask(f'{what}の途中です。終わると途中の作業を止めます。\n終わりますか？'):
+                what = T('ui.sep', '・').join(sorted({kind_text(j.get('kind')) for j in running}))
+                if not self.ask(T('dt.ask.busy', '{what}の途中です。終わると途中の作業を止めます。\n終わりますか？', what=what)):
                     self.closing = False
                     return
             ok, why = self.save_page()
             log(f'作業ファイルの保存: {"できた" if ok else "できなかった"}（{why}）')
             self.result['close_save'] = {'ok': ok, 'why': why}
-            if not ok and not self.ask(f'作業ファイルを保存できませんでした（{why}）。\nそれでも終わりますか？'):
+            if not ok and not self.ask(T('dt.ask.notSaved', '作業ファイルを保存できませんでした（{why}）。\nそれでも終わりますか？', why=why)):
                 self.closing = False
                 return
             for j in running:
@@ -779,20 +876,20 @@ class Desktop:
     def save_page(self, timeout=10.0):
         """画面の作業ファイルを保存させ、サーバーに届いたかを確かめる → (できたか, 説明)"""
         if not self.win.events.loaded.is_set():
-            return True, '画面がまだ読み込まれていない'
+            return True, T('dt.save.notLoaded', '画面がまだ読み込まれていない')
         t0 = time.time()
         try:
             self.win.evaluate_js(SAVE_JS)
             while time.time() - t0 < timeout:
                 st = self.win.evaluate_js('window.__automapSave')
                 if st == 'nothing':
-                    return True, '保存する物が無い（曲を開いていない）'
+                    return True, T('dt.save.nothing', '保存する物が無い（曲を開いていない）')
                 if st == 'saved':
-                    return (True, 'サーバーに届いた') if self.saved_at >= t0 else (False, 'サーバーに届かなかった')
+                    return (True, T('dt.save.ok', 'サーバーに届いた')) if self.saved_at >= t0 else (False, T('dt.save.lost', 'サーバーに届かなかった'))
                 if isinstance(st, str) and st.startswith('error'):
                     return False, st
                 time.sleep(0.1)
-            return False, f'{timeout:g} 秒で終わらなかった'
+            return False, T('dt.save.timeout', '{n} 秒で終わらなかった', n=f'{timeout:g}')
         except Exception as e:   # noqa: BLE001
             return False, f'{type(e).__name__}: {e}'
 
@@ -852,13 +949,15 @@ class Desktop:
             step('読み込み', self.win.events.loaded.wait(40))
             self.win.evaluate_js("window.__errs = []; addEventListener('error', e => __errs.push(String(e.message || e))); "
                                  "addEventListener('unhandledrejection', e => __errs.push('rejection: ' + String(e.reason && e.reason.message || e.reason))); 1")
-            t0, st = time.time(), ''
+            t0, st, opened = time.time(), '', False
             while time.time() - t0 < 120:
-                st = self.win.evaluate_js("document.getElementById('status').textContent") or ''
-                if 'を開いた' in st or 'できなかった' in st or '曲が無い' in st:
+                r = self.win.evaluate_js("[document.getElementById('status').textContent, document.body.dataset.songState || '']") or ['', '']
+                st = str(r[0] or '')
+                opened, settled = song_opened(st, r[1] if len(r) > 1 else '')   # 言語によらない印（無い前の画面は状態欄の字）
+                if settled:
                     break
                 time.sleep(0.3)
-            if 'を開いた' not in st:   # 開けない時の手がかり
+            if not opened:   # 開けない時の手がかり
                 R['diag'] = self.js_wait("""({href: location.href, ready: document.readyState, vis: document.visibilityState, focus: document.hasFocus(),
                   songs: document.getElementById('song').options.length, pv: document.getElementById('pv').innerHTML.length,
                   errs: window.__errs})""")
@@ -868,9 +967,9 @@ class Desktop:
               return {song: st.S.song, file: st.S.file, notes: st.S.D ? st.S.D.notes.length : null, status: $('status').textContent,
                       bad: $('status').classList.contains('bad'), pvKind: $('pvKind') ? $('pvKind').textContent : null, canvas: !!cv,
                       gl: cv ? !!(cv.getContext('webgl2') || cv.getContext('webgl')) : false, audio: pl.P.au.map(a => a.readyState),
-                      size: [innerWidth, innerHeight]}; })""")
-            step('曲を開く', 'を開いた' in (info.get('status') or '') and not info.get('bad'), song=info.get('song'), notes=info.get('notes'),
-                 status=info.get('status'), took=round(time.time() - t0, 1), size=info.get('size'))
+                      size: [innerWidth, innerHeight], songState: document.body.dataset.songState || ''}; })""")
+            step('曲を開く', song_opened(info.get('status'), info.get('songState'))[0] and not info.get('bad'), song=info.get('song'), notes=info.get('notes'),
+                 status=info.get('status'), songState=info.get('songState'), took=round(time.time() - t0, 1), size=info.get('size'))
             step('3D（WebGL）', info.get('canvas') and info.get('gl') and info.get('pvKind') == '', pvKind=info.get('pvKind'))
             t1 = time.time()
             while time.time() - t1 < 15 and not all(x >= 1 for x in info.get('audio') or [0]):
@@ -902,8 +1001,9 @@ class Desktop:
             step('確かめの窓（×で閉じる時）', ok, **info)
             lib = self.js_wait("""(async () => { document.getElementById('libBtn').click(); await new Promise(r => setTimeout(r, 1500));
               const d = document.getElementById('libDlg'), shown = !!d && d.style.display === 'flex';
-              if (d) document.getElementById('libClose').click(); return {shown: shown, count: d ? document.getElementById('libCount').textContent.slice(0, 80) : null}; })()""")
-            step('ライブラリの窓', lib.get('shown'), **lib)
+              const db = document.getElementById('libDb');
+              if (d) document.getElementById('libClose').click(); return {shown: shown, db: db ? db.textContent.slice(0, 80) : null}; })()""")
+            step('量と難しさの窓', lib.get('shown'), **lib)
             if os.environ.get('NLM_EXE'):   # 確かめの時だけ（本物の NLM を起動しない＝NLM_EXE に害の無い物を入れて呼ぶ）
                 nlm = self.js_wait("import('/static/js/store.js').then(st => st.api('POST', '/api/open-nlm', {file: st.S.file}))")
                 step('NLM で開く（起動の口）', (nlm or {}).get('ok'), answer=nlm, exe=Path(os.environ['NLM_EXE']).name)
@@ -998,33 +1098,50 @@ def main(argv=None):
         return 0
     console_python()
     sys.path.insert(0, str(APP_DIR))
-    try:
-        import webview
-    except ImportError:
-        alert('pywebview が入っていません。\n.venv/Scripts/python.exe -m pip install pywebview で入れてください（ブラウザで使うなら app/start.bat）。')
-        return 1
-    # サーバー（app/server.py・重い部品）はここでは読まない＝窓（起動の表示）を出してから Desktop._boot が読む
     selftest_any = a.selftest or a.selftest_generate or a.selftest_quit
-    if a.selftest_generate and (not a.out or Path(a.out).resolve() == (ROOT / 'out').resolve()):
-        alert('確かめの作り直しは --out に写しの場所を渡す（本物の out/ を書き換えない）')
-        return 2
-    if not selftest_any and automap_running(a.port):
-        # 同じ作業ファイルを2つの画面で直すと、後から保存した方が勝つ（片方の直しが消える）
-        r = ctypes.windll.user32.MessageBoxW(None, f'アプリはもう動いています（ブラウザか別の窓・http://127.0.0.1:{a.port}/）。\n'
-                                             '同じ曲を2つの画面で直すと、後から保存した方が勝ちます。\nもう1つ開きますか？', TITLE, 0x21)
-        if r != 1:   # IDOK 以外
-            return 0
+    guard = None
+    if not selftest_any:
+        # 同じ設定のアプリは 1 つだけ（同じ設定・作業フォルダを 2 つのプロセスが書くと、片方の変更が消える・一時ファイルが混ざる）。
+        # 窓（pywebview）を読む前に＝2 つ目はすぐ終わる。動いている方が起動の途中なら、窓か番号が分かるまで少し待つ
+        t = time.time()
+        c = instance_lock.claim('desktop', wait=OWNER_WAIT, ready=owner_ready)
+        if c.state == 'other':
+            return second_instance(c.info)
+        if c.state == 'off':
+            log(f'二重起動の守りは効かない（{c.why}）')
+        guard = c.held
+        log(f'二重起動の守り: {c.state}（{time.time() - t:.2f} 秒）')
+    try:
+        try:
+            import webview
+        except ImportError:
+            alert(T('dt.noWebview', 'pywebview が入っていません。\n.venv/Scripts/python.exe -m pip install pywebview で入れてください（ブラウザで使うなら app/start.bat）。'))
+            return 1
+        # サーバー（app/server.py・重い部品）はここでは読まない＝窓（起動の表示）を出してから Desktop._boot が読む
+        if selftest_any:   # 確かめは画面の日本語の字（作り直しの欄の「作り直した」・印の無い前の画面の状態欄）も見る＝言語を日本語に決める（設定は変えない・子のプロセスにも届く）
+            os.environ.setdefault('AUTOMAP_LANG', 'ja')
+        if a.selftest_generate and (not a.out or Path(a.out).resolve() == (ROOT / 'out').resolve()):
+            alert('確かめの作り直しは --out に写しの場所を渡す（本物の out/ を書き換えない）')
+            return 2
+        return _open(webview, a, guard)
+    finally:
+        if guard:
+            guard.release()
+
+
+def _open(webview, a, guard):
+    """窓を開いて閉じるまで（main の続き）→ 終了コード"""
     port = free_port(a.port)
     if port != a.port:
         log(f'{a.port} は使われているので {port} で開く')
-    app = Desktop(webview, port, a.out, a.cache, debug=a.debug)
+    app = Desktop(webview, port, a.out, a.cache, debug=a.debug, guard=guard)
     selftest = 'generate' if a.selftest_generate else ('basic' if a.selftest or a.selftest_quit else None)
     app.selftest_quit = a.selftest_quit
     t0 = time.time()
     try:
         app.run(selftest)
     except Exception as e:   # noqa: BLE001
-        alert(f'窓を開けませんでした: {type(e).__name__}: {e}')
+        alert(T('dt.winFail', '窓を開けませんでした: {err}', err=f'{type(e).__name__}: {e}'))
         log(traceback.format_exc())
         return 1
     if selftest:

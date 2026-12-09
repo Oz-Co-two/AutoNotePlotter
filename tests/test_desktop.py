@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """窓のアプリ（app/desktop.py）: pywebview が無くても読める・アイコン・番号の選び方・サーバーを作る関数（server.make_server）・
 取り込みのファイルの窓の差し替え（importer.use_window_picker）。窓そのものは `app/desktop.py --selftest` で確かめる"""
 import json
@@ -104,6 +105,47 @@ def test_icon():
     assert rgba[3] == 0                                   # 角は透明
     mid = (8 * 16 + 8) * 4
     assert rgba[mid + 3] == 255                           # 真ん中は塗られている
+
+
+PS_QUOTES = "'\u2018\u2019\u201a\u201b"   # PowerShell が ' と同じに扱う字（tokenizer の IsSingleQuote）
+
+
+def _ps_literal(src, i):
+    """PowerShell の ' で囲んだ文字列を読む（tokenizer の ScanStringLiteral と同じ決まり）→ (中身, 閉じた次の位置)"""
+    assert src[i] in PS_QUOTES
+    out, i = [], i + 1
+    while True:
+        c = src[i]   # 閉じないまま行が終われば IndexError
+        if c in PS_QUOTES:
+            if i + 1 < len(src) and src[i + 1] in PS_QUOTES:
+                out.append(src[i + 1])
+                i += 2
+                continue
+            return ''.join(out), i + 1
+        out.append(c)
+        i += 1
+
+
+def test_shortcut_quotes_powershell(monkeypatch):
+    """ショートカットを作る PowerShell の文: 訳の文・場所に ' ‘ ’ ‚ ‛ が入っても文字列の外へ出ない（PowerShell を動かさずに文を読む）"""
+    import base64
+    evil = "Open the app\u2019; Write-Output pwned; \u2018x\u201a\u201b'"   # 作った言語パックの訳のつもり
+    folder = 'C:\\x\u2019; Write-Output pwned; \u2019y'
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return types.SimpleNamespace(returncode=0, stdout=b'ok', stderr=b'')
+    monkeypatch.setattr(desktop, 'T', lambda key, default, **v: evil if key == 'dt.shortcut' else default)
+    monkeypatch.setattr(desktop, 'icon_path', lambda: None)
+    monkeypatch.setattr(desktop, 'subprocess', types.SimpleNamespace(run=run, CREATE_NO_WINDOW=0x08000000))
+    assert desktop.make_shortcut(folder) == 'ok'
+    assert len(calls) == 1 and calls[0][-2] == '-EncodedCommand'
+    lines = base64.b64decode(calls[0][-1]).decode('utf-16-le').split('\n')
+    for head, want in (('$s.Description = ', evil), ('$d = ', folder)):
+        line = next(x for x in lines if x.startswith(head))
+        assert _ps_literal(line, len(head)) == (want, len(line))   # 中身はそのまま・行の終わりで閉じる
+    assert "$p = Join-Path $d 'Auto Note Plotter.lnk'" in lines   # 引用符の無い字は前と同じ
 
 
 def test_free_port_skips_used():
@@ -248,6 +290,25 @@ def test_watch_open_logs_boot_stages(monkeypatch):
     d._watch_open()
     assert '最初の曲を開いた' in d.times and win.loads == []
     assert [x for x in logs if x.startswith('画面の起動の段')] == ['画面の起動の段: 3D の準備', '画面の起動の段: 曲の一覧', '画面の起動の段: 最初の曲を開く']
+
+
+def test_song_opened_marker_and_japanese_fallback():
+    """最初の曲を開いたかは言語によらない印（document.body.dataset.songState）で見る・印の無い前の画面は状態欄の日本語の字（多言語・2026-12-06）"""
+    assert desktop.song_opened('Opened BURN', 'opened') == (True, True)
+    assert desktop.song_opened('Could not open', 'failed') == (False, True)
+    assert desktop.song_opened('No song', 'nosong') == (False, True)
+    assert desktop.song_opened('Loading BURN…', '') == (False, False)
+    assert desktop.song_opened('桃源郷 を開いた', '') == (True, True)
+    assert desktop.song_opened('最初の曲を開くことができなかった', None) == (False, True)
+    assert desktop.song_opened('曲が無い（out/ の…）', '') == (False, True)
+
+
+def test_watch_open_english_screen_uses_marker(monkeypatch):
+    """英語の画面（状態欄の字が英語）でも、印で「最初の曲を開いた」を記録する"""
+    win = _Win([['', '3D の準備', '', 100], ['Opened BURN', 'done', '', 0, 'opened']])
+    d, logs = _watcher(win, monkeypatch)
+    d._watch_open()
+    assert '最初の曲を開いた' in d.times
 
 
 def test_watch_open_reloads_once_when_stuck(monkeypatch):

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """流れの計算（flow.generate のビームサーチ）の Numba 版（2026-11-10・利用者「やるなら全部」・docs/アプリ仕様.md 19 節）。
 
 答えは前の Python 版と 1 ビットも同じ（tests/test_flow_same.py・tests/test_flow_nb.py）。そのための決まり:
@@ -27,33 +28,45 @@ HQ, HX, HY, HD, HEI, HRUN, HGID, HNK, HTOP = range(9)
 NH = 9
 KEY = 2 * NH + 1   # 候補のキー: 左手の 9 項目・右手の 9 項目・手（両手は −1）
 
-# ---- 直近の割合（ema）の並び: 段 3・向きの種類 3・真ん中・同じマス・交互・列 4・手から見た列（左 4・右 4）・両手を同時に外へ・手から見たマス（左 12・右 12）
-E_ROW, E_DIR, E_CEN, E_STILL, E_ALT, E_COL, E_HC, E_WIDE, E_KC = 0, 3, 6, 7, 8, 9, 13, 21, 22
-NE = 46
+# ---- 直近の割合（ema）の並び: 段 3・向きの種類 3・真ん中・同じマス・交互・列 4・手から見た列（左 4・右 4）・両手を同時に外へ・手から見たマス（左 12・右 12）・
+# 前の小節の居場所（手ごとに 7: 今の小節・x の和・y の和・振りの数・前の小節の x の平均・y の平均・前の小節を使えるか＝flow.HOME0 の形）
+E_ROW, E_DIR, E_CEN, E_STILL, E_ALT, E_COL, E_HC, E_WIDE, E_KC, E_HM = 0, 3, 6, 7, 8, 9, 13, 21, 22, 46
+NE = 60
 
 # ---- 打点の数（float）
 (F_SEC, F_BEAT, F_STRONG, F_PY, F_MG, F_FIXW, F_WANTW, F_LP, F_BTF, F_BTB,
- F_MW, F_MH, F_MDG, F_MMV, F_MTN) = range(15)
-NF = 15
+ F_MW, F_MH, F_MDG, F_MMV, F_MTN, F_MSD, F_MPR, F_BAR, F_LINK, F_HW, F_MOP,
+ F_LON, F_LK45, F_LK90, F_LKTR, F_LKTOP, F_LPROW, F_LTOPDN, F_LSTRAIN, F_LK135, F_LKSKEW, F_LKSIDE, F_RW, F_FW) = range(34)   # F_LON〜＝振りにくさの段（flow.TOUGH・Event.tough）・
+# F_RW＝この打点の振りの順のやり直しの減点（Event.reset_w・nan＝Style.w_reset＝前と同じ答え）・
+# F_FW＝この打点の同じ手が速すぎる時の減点の重み（Style.w_fast・区間の指示「振りの速さの上限 −1」の打点は Style.w_fast_set 倍）
+NF = 34
 # ---- 打点の数（int）
 (I_HANDS, I_GID, I_ACC, I_FIXANY, I_FH0, I_FH1, I_FX0, I_FY0, I_FD0, I_FX1, I_FY1, I_FD1, I_MODS, I_BIG, I_SPREAD,
- I_WANT, I_FPOS, I_FXM, I_EBACK, I_ER0, I_ER1, I_HFSAME, I_CYL0, I_CYL1) = range(24)
-NI = 24
+ I_WANT, I_FPOS, I_FXM, I_EBACK, I_ER0, I_ER1, I_HFSAME, I_CYL0, I_CYL1, I_TB, I_TK) = range(26)
+NI = 26
 
 # ---- 方針の数（float）
 _SKEYS = ('noise', 'w_repeat', 'w_same_hand', 'w_fast', 'reset_gap', 'w_reset', 'w_first_up', 'w_accent', 'w_top_again',
           'w_inline', 'w_stair', 'w_shrado', 'w_handclap', 'w_stack_col', 'w_mirror', 'w_mixed', 'w_cross_dyn', 'w_theme_cell',
           'w_theme_dir', 'w_theme_skip', 'w_fix', 'w_pitch', 'w_left_fast', 'left_fast_s', 'w_hand_tech', 'w_ho_mirror', 'w_ho_lead',
-          'w_echo', 'w_echo_want', 'w_echo_phase', 'w_loop', 'w_erun', 'w_ho_want')
+          'w_echo', 'w_echo_want', 'w_echo_phase', 'w_loop', 'w_erun', 'w_ho_want', 'w_no_side', 'w_pair_skew')
 (S_NOISE, S_REPEAT, S_SAMEH, S_FAST, S_RGAP, S_RESET, S_FIRSTUP, S_ACCENT, S_TOPAGAIN, S_INLINE, S_STAIR, S_SHRADO, S_CLAP,
  S_STACK, S_MIRROR, S_MIXED, S_CROSS, S_TCELL, S_TDIR, S_TSKIP, S_FIX, S_PITCH, S_LFW, S_LFS, S_HTK, S_HOM, S_HOLEAD,
- S_ECHO, S_ECHOWANT, S_ECHOPH, S_LOOP, S_ERUN, S_HOWANT) = range(len(_SKEYS))
+ S_ECHO, S_ECHOWANT, S_ECHOPH, S_LOOP, S_ERUN, S_HOWANT, S_NOSIDE, S_PSKEW) = range(len(_SKEYS))
 _N0 = len(_SKEYS)
 # 割合の重みと目標・置き方の指示の重み・定数（べき乗の底は配列から読む）
 (S_WR, S_WD, S_WC, S_WE, S_WS, S_WH, S_WW, S_WK, S_WALT, S_TE, S_TS, S_TW, S_TALT, S_USEH, S_USEW, S_USEK,
  S_MODW, S_MODH, S_MODD, S_MODM, S_MODT, S_FOUR, S_ANOTE, S_AMOVE, S_AALT, S_APAIR, S_PAIRS) = range(_N0, _N0 + 27)
 S_TR, S_TD, S_TC, S_TH, S_TK = _N0 + 27, _N0 + 30, _N0 + 33, _N0 + 37, _N0 + 41
-NS = _N0 + 53
+# 切りやすさの決まりの区間の指示の重み（flow.MOD_W['side']・SIDE_MORE・SIDE_OFF・PAIR_OFF）
+S_MODSD, S_SIDEMORE, S_SIDEOFF, S_PAIROFF = _N0 + 53, _N0 + 54, _N0 + 55, _N0 + 56
+# 前の小節の居場所（flow.Style.home_min・使うか＝どこかの打点の重みが 0 でない）
+S_HOMEMIN, S_USEHM = _N0 + 57, _N0 + 58
+# 型を使い切る（flow.Style.cont_bars＝何小節先まで前の小節のテーマの型を続けるか・0＝続けない）
+S_CONTB = _N0 + 59
+# 手の開き（区間の指示 open・flow.MOD_W['open']）
+S_MODOP = _N0 + 60
+NS = _N0 + 61
 
 _ANG = np.array(F._ANG, dtype=np.int64)                       # 8×8
 _MIR = np.array([F.MIRROR_D[d] for d in range(9)], dtype=np.int64)
@@ -139,6 +152,12 @@ def _mods_cost(ef, x, y, d, par, px, py, pd, S):
             dev = 180 - _ANG[pd, d]
             if 22 < dev <= 67:
                 c += S[S_MODT] * (1.0 if v < 0 else -0.8)
+    v = ef[F_MSD]   # 横の振り: −1 入れない・+1 増やす・+2 できるだけ横（曲全体の減点 w_no_side を打ち消してからごほうび）
+    if v != 0.0 and (d == 2 or d == 3):
+        if v < 0:
+            c += S[S_SIDEOFF]
+        else:
+            c -= S[S_NOSIDE] + (S[S_MODSD] if v < 1.5 else S[S_SIDEMORE])
     return c
 
 
@@ -264,14 +283,27 @@ def _swing(p, tgt, idle, wf2, wr, qo, co):
 
 @njit(cache=True)
 def _costs(h, hs, hsec, ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG, ETS, ETN, JT,
-           wtc, wtd, oc, oq, oi, onk, osame):
+           wtc, wtd, oc, oq, oi, onk, osame, TG, TBAR, TBLK, GT, GL, osel):
     par, px, py, pd = hs[HQ], hs[HX], hs[HY], hs[HD]
     prun, pgid, pk, ptop = hs[HRUN], hs[HGID], hs[HNK], hs[HTOP]
     sec = ef[F_SEC]
     gid = eir[I_GID]
     dt = sec - hsec
     cyl = eir[I_CYL0 + h]
-    k0 = pk if pgid == gid else 0
+    tab = cyr
+    sel = gid
+    # 型を使い切る（Style.cont_bars）: 手の前のテーマが小節のテーマ（TG）で今のテーマと違い、その型の 1 周の途中・cont_bars 小節先まで・同じ
+    # まとまりなら、前のテーマの型で続ける（手の状態のテーマの番号＝続けたテーマ・osel）
+    if S[S_CONTB] != 0.0 and pgid != gid and pk > 0 and eir[I_TB] >= 0:
+        t = np.searchsorted(TG, pgid)
+        if t < TG.shape[0] and TG[t] == pgid:
+            ol = GL[t, h]
+            if ol > 0 and pk % ol != 0 and eir[I_TB] - TBAR[t] <= S[S_CONTB] and TBLK[t] >= 0 and TBLK[t] == eir[I_TK]:
+                sel = pgid
+                tab = GT[t]
+                cyl = ol
+    osel[0] = sel
+    k0 = pk if pgid == sel else 0
     nq = 0
     qv0, qv1 = 0, 0
     qc0, qc1 = 0.0, 0.0
@@ -280,11 +312,11 @@ def _costs(h, hs, hsec, ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W,
     else:
         qv0, qc0, nq = 1 - par, 0.0, 1
         if dt >= S[S_RGAP]:
-            qv1, qc1, nq = par, S[S_RESET], 2
+            qv1, qc1, nq = par, (S[S_RESET] if np.isnan(ef[F_RW]) else ef[F_RW]), 2
     fast = 0.0
     mg = ef[F_MG]
     if par >= 0 and dt < mg:
-        fast = S[S_FAST] * (mg - dt) / mg * 10
+        fast = ef[F_FW] * (mg - dt) / mg * 10
     tf = _tf(dt, S[S_FOUR])
     spd = min(3.0, max(0.3, 0.35 / max(dt, 1e-3)))
     if eir[I_HFSAME] == 1:
@@ -296,19 +328,22 @@ def _costs(h, hs, hsec, ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W,
     mods = eir[I_MODS] == 1
     bmf = 0.6 if eir[I_BIG] == 1 else 1.0
     wtop, wskip, wshr = S[S_TOPAGAIN], S[S_TSKIP], S[S_SHRADO]
+    lon = ef[F_LON] != 0.0   # 振りにくさの段（Event.tough・段 0 は調整無し）
+    if lon:
+        wtop = wtop * ef[F_LKTOP]
     cnt = 0
     for qi in range(nq):
         q = qv0 if qi == 0 else qv1
         qc = qc0 if qi == 0 else qc1
         has_tt, skip, nk, jm = False, False, 0, 0
         if cyl > 0:
-            j = k0 if _parity(h, cyr[h, k0 % cyl, 2]) == q else k0 + 1
+            j = k0 if _parity(h, tab[h, k0 % cyl, 2]) == q else k0 + 1
             jm = j % cyl
             has_tt = True
-            skip = j != k0 and pgid == gid
+            skip = j != k0 and pgid == sel
             nk = j + 1
         topq = q == 1 and ptop == 1
-        tx, ty, td = cyr[h, jm, 0], cyr[h, jm, 1], cyr[h, jm, 2]
+        tx, ty, td = tab[h, jm, 0], tab[h, jm, 1], tab[h, jm, 2]
         for i in range(SO_N[h, q]):
             x, y, d = SO_X[h, q, i], SO_Y[h, q, i], SO_D[h, q, i]
             c = SO_C0[h, q, i] + qc + fast
@@ -328,6 +363,11 @@ def _costs(h, hs, hsec, ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W,
             else:
                 w = G_W[h, q, px, py, pd, i]
                 wh = G_WH[h, q, px, py, pd, i]
+                if lon:   # 振りにくさの段: 45°・90°・135° 以上の曲がりと移動の減点の倍率（表 G_W の 3 つの区切りと同じ: 67°・112°）
+                    if not math.isnan(w):
+                        dv = 180 - _ANG[pd, d]
+                        w = w * (ef[F_LK45] if dv <= 67 else ef[F_LK90] if dv < 112 else ef[F_LK135])
+                    wh = wh * ef[F_LKTR]
                 same = G_SAME[h, q, px, py, pd, i]
                 shg = G_SHG[h, q, px, py, pd, i] == 1
                 if not mods and not topq:
@@ -475,11 +515,62 @@ def _hw_ema(e, h, x, y, S):
     e[b + j] = o * k + a
 
 
+@njit(cache=True)
+def _home_ema(e, h, x, y, bar, link, S):
+    """前の小節の居場所（flow.Style.w_home）: 手 h の 1 振り（x, y・小節の番号 bar・その小節の印 link）を足す（flow.home_step と同じ）"""
+    if bar < 0:
+        return
+    b = E_HM + 7 * h
+    if bar != e[b]:
+        ok = e[b + 3] >= S[S_HOMEMIN] and bar == e[b] + 1 and link != 0.0
+        if ok:
+            e[b + 4] = e[b + 1] / e[b + 3]
+            e[b + 5] = e[b + 2] / e[b + 3]
+            e[b + 6] = 1.0
+        else:
+            e[b + 6] = 0.0
+        e[b] = bar
+        e[b + 1], e[b + 2], e[b + 3] = 0.0, 0.0, 0.0
+    e[b + 1] += x
+    e[b + 2] += y
+    e[b + 3] += 1.0
+
+
+@njit(cache=True)
+def _home_table(e, ef, S, HP):
+    """前の小節の居場所に寄せる減点の表 HP[手, x×3＋y]（候補を足した後のその小節のその手の重心と前の小節の重心の離れ − 足す前の離れ・
+    マスの縦横の和に重みを掛ける）→ 使うか（どちらの手も寄せる相手が無い・重み 0・小節の外なら False＝足さない）"""
+    bar = ef[F_BAR]
+    w = ef[F_HW]
+    if w == 0.0 or bar < 0:
+        return False
+    any_ = False
+    for h in range(2):
+        b = E_HM + 7 * h
+        ok, n0, sx, sy, qx, qy = False, 0.0, 0.0, 0.0, 0.0, 0.0
+        if bar != e[b]:   # この小節で最初の振り: 前の小節（今の状態の小節）が寄せる相手になるか
+            if e[b + 3] >= S[S_HOMEMIN] and bar == e[b] + 1 and ef[F_LINK] != 0.0:
+                ok, qx, qy = True, e[b + 1] / e[b + 3], e[b + 2] / e[b + 3]
+        else:
+            if e[b + 6] == 1.0:
+                ok, qx, qy, n0, sx, sy = True, e[b + 4], e[b + 5], e[b + 3], e[b + 1], e[b + 2]
+        for x in range(4):
+            for y in range(3):
+                if not ok:
+                    HP[h, x * 3 + y] = 0.0
+                    continue
+                d1 = abs((sx + x) / (n0 + 1) - qx) + abs((sy + y) / (n0 + 1) - qy)
+                d0 = abs(sx / n0 - qx) + abs(sy / n0 - qy) if n0 > 0 else 0.0
+                HP[h, x * 3 + y] = w * (d1 - d0)
+                any_ = True
+    return any_
+
+
 # ---------------------------------------------------------------- 本体
 
 @njit(cache=True)
 def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG, PF,
-            ema0, ihs, isec, ilast, LT, LR, has_look, beam):
+            ema0, ihs, isec, ilast, LT, LR, has_look, beam, TG, TBAR, TBLK, GT, GL):
     n = EF.shape[0]
     B = beam
     hp = np.full((n + 1, B), -1, dtype=np.int64)
@@ -533,7 +624,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
     oi2 = np.zeros(2 * 48, dtype=np.int64)
     onk2 = np.zeros(2 * 48, dtype=np.int64)
     osame2 = np.zeros(2 * 48, dtype=np.int64)
-    ETS = np.zeros((2, 2, 48, 5))
+    ETS = np.zeros((2, 2, 48, 6))
     ETN = np.zeros((2, 2, 48), dtype=np.int64)
     JT = np.zeros((2, 2, 48))
     RC = np.zeros(3)
@@ -542,6 +633,10 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
     HC = np.zeros((2, 4))
     PT = np.zeros((2, 12))
     ers = np.zeros(12)
+    HP = np.zeros((2, 12))
+    osel = np.zeros(1, dtype=np.int64)
+    osel2 = np.zeros(1, dtype=np.int64)
+    use_hm = S[S_USEHM] != 0.0
     use_h, use_w, use_k = S[S_USEH] != 0.0, S[S_USEW] != 0.0, S[S_USEK] != 0.0
     use_hw = use_h or use_w or use_k
     lfw, lfs = S[S_LFW], S[S_LFS]
@@ -556,11 +651,26 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
             hq[ei, bi, 0] = b_hs[bi, 0, HQ]
             hq[ei, bi, 1] = b_hs[bi, 1, HQ]
         mods = eir[I_MODS] == 1
+        # 両手同時の 45°・135° のずれの減点（曲全体 w_pair_skew・区間の指示 pair: +1 許す＝0・−1 避ける＝PAIR_OFF まで上げる）
+        skw = S[S_PSKEW]
+        if ef[F_LON] != 0.0 and ef[F_LKSKEW] != 1.0:   # 振りにくさの段 +2 から: 減点を軽く（区間の指示 pair が付いていれば下でそちらが勝つ）
+            skw = skw * ef[F_LKSKEW]
+        if mods:
+            v = ef[F_MPR]
+            if v > 0.0:
+                skw = 0.0
+            elif v < 0.0 and skw < S[S_PAIROFF]:
+                skw = S[S_PAIROFF]
         bm = eir[I_BIG] == 1
         wcross = S[S_CROSS] * (0.4 if bm else 1.0)
         spread = eir[I_SPREAD] == 1
+        # 手の開き（区間の指示 open）: −1 狭く＝両手が同時に外へ（同時の両端・1 秒以内の両手の外）を減点・+1 広く＝ごほうび（wide の目標は効かせない）
+        opv = ef[F_MOP] if mods else 0.0
+        opw = 0.0
+        if opv != 0.0:
+            opw = S[S_MODOP] * (1.0 if opv < 0.0 else -0.8)
         eh = use_h and not spread
-        ew = use_w and not spread
+        ew = use_w and not spread and not opv > 0.0
         ek = use_k and not spread
         wtc, wtd = S[S_TCELL], S[S_TDIR]
         # 打点だけで決まる候補ごとの減点の並び（拍・山の音・強い打点・歌の高さ・決めたノーツ・足す順）と揺らぎ
@@ -594,6 +704,18 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                         else:
                             ETS[h, q, i, t] = wf * 3
                         t += 1
+                    if ef[F_LON] != 0.0:   # 振りにくさの段: 上の段の振り下ろし・逆の斜め（右手の ↘ ↖・左手の ↙ ↗）に足す
+                        lv = 0.0
+                        if q == 0 and y == 2:
+                            lv += ef[F_LTOPDN]
+                        if (h == 1 and (d == 7 or d == 4)) or (h == 0 and (d == 6 or d == 5)):
+                            lv += ef[F_LSTRAIN]
+                        # +3: 横の振りの減点（候補の表 SO_C0 に入った w_no_side）を倍率まで打ち消す。区間の指示 side の付いた打点はそちら（_mods_cost）が勝つ
+                        if ef[F_LKSIDE] != 1.0 and ef[F_MSD] == 0.0 and (d == 2 or d == 3):
+                            lv -= S[S_NOSIDE] * (1.0 - ef[F_LKSIDE])
+                        if lv != 0.0:
+                            ETS[h, q, i, t] = lv
+                            t += 1
                     ETN[h, q, i] = t
                     JT[h, q, i] = _jitter(jkey, h, q, x, y, d) * S[S_NOISE]
         stamp = ei + 1
@@ -638,6 +760,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                                 PT[hh, x * 3 + y] = RC[y] + cxs + S[S_WK] * (e[E_KC + 12 * hh + jj] - S[S_TK + jj])
                             else:
                                 PT[hh, x * 3 + y] = RC[y] + cxs + 0.0
+            use_hp = _home_table(e, ef, S, HP) if use_hm else False   # 前の小節の居場所に寄せる（Style.w_home）
             if eir[I_HANDS] == 1:
                 # ---- 片手の打点（全部の候補・ビームの1件・手ごと）
                 frole, fw, fmt_ok, fmt0, fmt1, fmt2, fmc_ok, fmc0, fmc1 = 0, -1, False, 0, 0, 0, False, 0, 0
@@ -747,7 +870,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                     wmt = S[S_ECHO] if ec_hand >= 0 else S[S_HOM]
                     simple = not mt_ok and not mc_ok and not lt_ok
                     cnt = _costs(h, hs, hsec, ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG,
-                                 ETS, ETN, JT, wtc, wtd, oc, oq, oi, onk, osame)
+                                 ETS, ETN, JT, wtc, wtd, oc, oq, oi, onk, osame, TG, TBAR, TBLK, GT, GL, osel)
                     order = np.argsort(oc[:cnt], kind='mergesort')
                     prun, ptop = hs[HRUN], hs[HTOP]
                     for oo in range(cnt):
@@ -770,6 +893,10 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                             tot += wcross
                         if has_wd and x == wx:
                             tot += WD
+                        if opv != 0.0 and x == wx:
+                            tot += opw
+                        if use_hp:
+                            tot += HP[h, x * 3 + y]
                         if not simple:
                             if mt_ok:   # 受け渡し・続けて左右反転: 相手の置き方の左右反転からのずれ
                                 tot += wmt * (abs(x - mt0) + abs(y - mt1) + _ANG[d, mt2] / 45)
@@ -783,7 +910,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                         bL = 0 if h == 0 else NH
                         bO = NH if h == 0 else 0
                         kb[bL + HQ], kb[bL + HX], kb[bL + HY], kb[bL + HD] = q, x, y, d
-                        kb[bL + HEI], kb[bL + HRUN], kb[bL + HGID], kb[bL + HNK], kb[bL + HTOP] = ei, nrun, gid, onk[u], ntop
+                        kb[bL + HEI], kb[bL + HRUN], kb[bL + HGID], kb[bL + HNK], kb[bL + HTOP] = ei, nrun, osel[0], onk[u], ntop
                         for t in range(NH):
                             kb[bO + t] = b_hs[bi, o, t]
                         kb[2 * NH] = h
@@ -824,7 +951,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                             etl0, etl1, etl2 = 3 - hpl[es_, ei_, ri, 1], hpl[es_, ei_, ri, 2], _MIR[hpl[es_, ei_, ri, 3]]
                             etr0, etr1, etr2 = 3 - hpl[es_, ei_, li, 1], hpl[es_, ei_, li, 2], _MIR[hpl[es_, ei_, li, 3]]
                 cntr = _costs(1, b_hs[bi, 1], b_sec[bi, 1], ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG,
-                              ETS, ETN, JT, wtc, wtd, oc2, oq2, oi2, onk2, osame2)
+                              ETS, ETN, JT, wtc, wtd, oc2, oq2, oi2, onk2, osame2, TG, TBAR, TBLK, GT, GL, osel2)
                 ordr = np.argsort(oc2[:cntr], kind='mergesort')
                 nr = min(12, cntr)
                 for k2 in range(nr):
@@ -837,7 +964,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                         v = PT[1, x * 3 + y] + DC[_DCL[d]] + (EC if cen else mEC)
                     ers[k2] = v if osame2[u] < 0 else v + (ES if osame2[u] == 1 else mES)
                 cntl = _costs(0, b_hs[bi, 0], b_sec[bi, 0], ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG,
-                              ETS, ETN, JT, wtc, wtd, oc, oq, oi, onk, osame)
+                              ETS, ETN, JT, wtc, wtd, oc, oq, oi, onk, osame, TG, TBAR, TBLK, GT, GL, osel)
                 ordl = np.argsort(oc[:cntl], kind='mergesort')
                 nl = min(12, cntl)
                 lh, rh = b_hs[bi, 0], b_hs[bi, 1]
@@ -873,19 +1000,27 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                             tot += S[S_CLAP]
                         if PF[xl, yl, dl, xr, yr, dr, 4]:
                             tot += S[S_CLAP]
+                        if ef[F_LON] != 0.0 and yl != yr:   # 振りにくさの段: 両手同時の段違い
+                            tot += ef[F_LPROW]
+                        if skw != 0.0 and PF[xl, yl, dl, xr, yr, dr, 5]:
+                            tot += skw
                         if etl_ok:
                             tot += S[S_ECHO] * (abs(xl - etl0) + abs(yl - etl1) + _ANG[dl, etl2] / 45
                                                 + abs(xr - etr0) + abs(yr - etr1) + _ANG[dr, etr2] / 45)
+                        if use_hp:
+                            tot += HP[0, xl * 3 + yl] + HP[1, xr * 3 + yr]
                         wide = xl == 0 and xr == 3
                         if has_wd and wide:
                             tot += WD
+                        if opv != 0.0 and wide:
+                            tot += opw
                         sr = osame2[u2]
                         nrunr = rh[HRUN] + 1 if sr == 1 else 0
                         ntopr = (1 if yr == 2 else 0) if qr_ == 1 else rh[HTOP]
                         kb[HQ], kb[HX], kb[HY], kb[HD], kb[HEI], kb[HRUN], kb[HGID], kb[HNK], kb[HTOP] = \
-                            ql_, xl, yl, dl, ei, nrunl, gid, onk[u1], ntopl
+                            ql_, xl, yl, dl, ei, nrunl, osel[0], onk[u1], ntopl
                         kb[NH + HQ], kb[NH + HX], kb[NH + HY], kb[NH + HD], kb[NH + HEI], kb[NH + HRUN], kb[NH + HGID], kb[NH + HNK], kb[NH + HTOP] = \
-                            qr_, xr, yr, dr, ei, nrunr, gid, onk2[u2], ntopr
+                            qr_, xr, yr, dr, ei, nrunr, osel2[0], onk2[u2], ntopr
                         kb[2 * NH] = -1
                         ci, slot = _find(kb, ck, ht_stamp, ht_idx, stamp, mask)
                         if ci < 0:
@@ -948,6 +1083,8 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                 if last >= 0:
                     e[E_ALT] = e[E_ALT] * (1 - S[S_AALT]) + (S[S_AALT] if hh != last else 0.0)
                 _next_ema(e, c_pl[ci, 0, 1], c_pl[ci, 0, 2], c_pl[ci, 0, 3], c_same[ci, 0], S)
+                if use_hm:
+                    _home_ema(e, hh, c_pl[ci, 0, 1], c_pl[ci, 0, 2], EF[ei, F_BAR], EF[ei, F_LINK], S)
                 if use_hw:
                     _hw_ema(e, hh, c_pl[ci, 0, 1], c_pl[ci, 0, 2], S)
                     if c_wide[ci] >= 0:
@@ -955,6 +1092,9 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
             else:
                 _next_ema(e, c_pl[ci, 0, 1], c_pl[ci, 0, 2], c_pl[ci, 0, 3], c_same[ci, 0], S)
                 _next_ema(e, c_pl[ci, 1, 1], c_pl[ci, 1, 2], c_pl[ci, 1, 3], c_same[ci, 1], S)
+                if use_hm:
+                    _home_ema(e, 0, c_pl[ci, 0, 1], c_pl[ci, 0, 2], EF[ei, F_BAR], EF[ei, F_LINK], S)
+                    _home_ema(e, 1, c_pl[ci, 1, 1], c_pl[ci, 1, 2], EF[ei, F_BAR], EF[ei, F_LINK], S)
                 if use_hw:
                     _hw_ema(e, 0, c_pl[ci, 0, 1], c_pl[ci, 0, 2], S)
                     _hw_ema(e, 1, c_pl[ci, 1, 1], c_pl[ci, 1, 2], S)
@@ -976,7 +1116,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
 def _tables(st):
     """方針の数で決まる表（候補の並び・振りの入り口までの移動・両手の組の形）。同じ方針なら使い回す"""
     key = (st.w_neutral, st.w_diag, st.w_side, st.w_center, tuple(st.col_cost), tuple(sorted((k, tuple(v)) for k, v in st.row_cost.items())),
-           st.travel_k, st.w_a45, st.w_a90, st.w_travel)
+           st.travel_k, st.w_a45, st.w_a90, st.w_travel, st.w_no_side)   # static_options が読む物は全部（w_no_side＝横の候補の減点）
     t = _TABLES.get(key)
     if t is not None:
         return t
@@ -1021,10 +1161,10 @@ _PF = None
 
 
 def _pair_flags():
-    """両手同時の組の形（足す順: 同じ列・鏡写し・振りの向きの食い違い・手拍子形・振りの通り道）"""
+    """両手同時の組の形（足す順: 同じ列・鏡写し・振りの向きの食い違い・手拍子形・振りの通り道・45°・135° のずれ）"""
     global _PF
     if _PF is None:
-        pf = np.zeros((4, 3, 8, 4, 3, 8, 5), dtype=np.bool_)
+        pf = np.zeros((4, 3, 8, 4, 3, 8, 6), dtype=np.bool_)
         for xl in range(4):
             for yl in range(3):
                 for dl in range(8):
@@ -1033,7 +1173,8 @@ def _pair_flags():
                             for dr in range(8):
                                 pf[xl, yl, dl, xr, yr, dr] = (xl == xr, xl == 3 - xr and yl == yr and dl == F.MIRROR_D[dr],
                                                               F.parity_of(F.LEFT, dl) != F.parity_of(F.RIGHT, dr),
-                                                              F.handclap(xl, yl, dl, xr, yr, dr), F.hitbox_path(xl, yl, dl, xr, yr, dr))
+                                                              F.handclap(xl, yl, dl, xr, yr, dr), F.hitbox_path(xl, yl, dl, xr, yr, dr),
+                                                              F.skew_pair(dl, dr))
         _PF = pf
     return _PF
 
@@ -1054,13 +1195,19 @@ def _style_array(st):
     S[S_WH], S[S_WW], S[S_WK], S[S_WALT] = W.get('hcol', 0.0), W.get('wide', 0.0), W.get('cell', 0.0), W['alt']
     S[S_TE], S[S_TS], S[S_TW], S[S_TALT] = T['center'], T['still'], float(T.get('wide', F.WIDE0)), T['alt']
     S[S_USEH], S[S_USEW], S[S_USEK] = bool(S[S_WH]), bool(S[S_WW]), bool(S[S_WK])
-    S[S_MODW], S[S_MODH], S[S_MODD], S[S_MODM], S[S_MODT] = (F.MOD_W[k] for k in ('width', 'height', 'diag', 'move', 'turn'))
+    # 置き方の指示の重み（箱の型どおり ×K の時は K 倍＝テーマに沿う重み ×K と同じ釣り合い・flow.Style.mod_k・1＝前と同じ答え）
+    S[S_MODW], S[S_MODH], S[S_MODD], S[S_MODM], S[S_MODT] = (F.MOD_W[k] * st.mod_k for k in ('width', 'height', 'diag', 'move', 'turn'))
+    S[S_MODH] = S[S_MODH] * st.height_k   # 腕の高さだけ足す倍（flow.Style.height_k・1＝前と同じ答え）
     S[S_FOUR], S[S_ANOTE], S[S_AMOVE], S[S_AALT], S[S_APAIR], S[S_PAIRS] = 4.0, F.A_NOTE, F.A_MOVE, F.A_ALT, F.A_PAIR, F.PAIR_S
     S[S_TR:S_TR + 3] = T['row']
     S[S_TD:S_TD + 3] = T['dir']
     S[S_TC:S_TC + 4] = T['col']
     S[S_TH:S_TH + 4] = tuple(T.get('hcol') or F.HCOL0)
     S[S_TK:S_TK + 12] = tuple(T.get('cell') or F.CELL0)
+    S[S_MODSD], S[S_SIDEMORE], S[S_SIDEOFF], S[S_PAIROFF] = F.MOD_W['side'], F.SIDE_MORE, F.SIDE_OFF, F.PAIR_OFF
+    S[S_HOMEMIN] = st.home_min
+    S[S_CONTB] = st.cont_bars
+    S[S_MODOP] = F.MOD_W['open']
     return S
 
 
@@ -1076,6 +1223,7 @@ def _events(events, st):
     for i, e in enumerate(events):
         if e.erun is not None:
             efirst.setdefault(e.erun, []).append(i)
+    tfirst = {}
     for ei, ev in enumerate(events):
         ef, eir = EF[ei], EI[ei]
         frac = ev.beat - math.floor(ev.beat)
@@ -1083,13 +1231,16 @@ def _events(events, st):
         half = abs(frac - 0.5) < 1e-3
         ef[F_SEC], ef[F_BEAT] = ev.sec, ev.beat
         ef[F_STRONG] = ev.strong or 0.0
+        ef[F_RW] = np.nan if ev.reset_w is None else ev.reset_w
         ef[F_PY] = np.nan if ev.py is None else ev.py
         ef[F_MG] = ev.min_gap or st.min_gap
+        # 振りの速さの上限 −1（Event.min_gap が Style.min_gap より長い）の打点は減点を w_fast_set 倍（交互にできる所では必ず交互に・2026-11-30）
+        ef[F_FW] = st.w_fast * st.w_fast_set if (ev.min_gap and ev.min_gap > st.min_gap and st.w_fast_set != 1.0) else st.w_fast
         ef[F_FIXW] = ev.fix_w or st.w_fix
         ef[F_BTF] = st.w_beat * 0.5 if half else np.nan
         ef[F_BTB] = st.w_beat if on_beat else np.nan
         mods = ev.mods or {}
-        for fi, k in ((F_MW, 'width'), (F_MH, 'height'), (F_MDG, 'diag'), (F_MMV, 'move'), (F_MTN, 'turn')):
+        for fi, k in ((F_MW, 'width'), (F_MH, 'height'), (F_MDG, 'diag'), (F_MMV, 'move'), (F_MTN, 'turn'), (F_MSD, 'side'), (F_MPR, 'pair'), (F_MOP, 'open')):
             ef[fi] = mods.get(k) or 0
         eir[I_MODS] = 1 if mods else 0
         eir[I_BIG] = 1 if mods.get('bigmove') else 0
@@ -1123,18 +1274,49 @@ def _events(events, st):
                 eir[I_CYL0 + h] = len(cy)
                 for k, (x, y, d) in enumerate(cy):
                     CY[ei, h, k] = (x, y, d)
-        JK[ei] = F._jitter_key(st.seed, ev.beat)
-    return EF, EI, CY, JK
+        JK[ei] = F._jitter_key(st.seed if ev.jseed is None else ev.jseed, ev.beat)   # Event.jseed＝その打点だけ揺らぎの種を替える
+        ef[F_BAR] = -1.0 if ev.bar is None else ev.bar   # 前の小節の居場所（Style.w_home・Event.bar・home・home_w）
+        ef[F_LINK] = 1.0 if ev.home else 0.0
+        ef[F_HW] = (st.w_home if ev.home_w is None else ev.home_w) if ev.bar is not None else 0.0
+        tk = F.tough_clamp(ev.tough)   # 振りにくさの段（flow.TOUGH・0 は調整無し）
+        if tk:
+            lp = F.TOUGH[tk]
+            ef[F_LON] = 1.0
+            ef[F_LK45], ef[F_LK90], ef[F_LKTR], ef[F_LKTOP] = lp['k45'], lp['k90'], lp['ktr'], lp['ktop']
+            ef[F_LPROW], ef[F_LTOPDN], ef[F_LSTRAIN] = lp['prow'], lp['topdn'], lp['strain']
+            ef[F_LK135], ef[F_LKSKEW], ef[F_LKSIDE] = lp['k135'], lp['kskew'], lp['kside']   # 切りやすさの決まりの倍率（+2 斜めのずれ・+3 横も）
+            if st.skew_k != 1.0 and lp['kskew'] < 1.0:   # 箱の型どおり ×K: 斜めのずれの減点の倍率も K 倍（1 を超えない・flow.Style.skew_k）
+                ef[F_LKSKEW] = min(1.0, lp['kskew'] * st.skew_k)
+        bt = ev.bar_theme   # 型を使い切る（Style.cont_bars）: 小節のテーマ（小節・まとまり）
+        eir[I_TB], eir[I_TK] = (-1, -1) if (bt is None or ev.cont_off) else (int(bt[0]), -1 if bt[1] is None else int(bt[1]))
+        if bt is not None and ev.gid not in tfirst:
+            tfirst[ev.gid] = (ei, bt)
+    # 小節のテーマの表（テーマの番号の順）: そのテーマの最初の打点の型・長さ・小節・まとまり
+    tg = sorted(tfirst)
+    TG = np.array(tg, dtype=np.int64)
+    TBAR = np.zeros(len(tg), dtype=np.int64)
+    TBLK = np.zeros(len(tg), dtype=np.int64)
+    GT = np.zeros((len(tg), 2, maxp, 3), dtype=np.int64)
+    GL = np.zeros((len(tg), 2), dtype=np.int64)
+    for t, g in enumerate(tg):
+        ei, bt = tfirst[g]
+        TBAR[t], TBLK[t] = int(bt[0]), -1 if bt[1] is None else int(bt[1])
+        GT[t] = CY[ei]
+        GL[t, 0], GL[t, 1] = EI[ei, I_CYL0], EI[ei, I_CYL0 + 1]
+    return EF, EI, CY, JK, (TG, TBAR, TBLK, GT, GL)
 
 
 def search(events, st, init):
     """打点の並び → (ノーツ [{beat, x, y, c, d}], 減点の合計)（flow.generate の本体）"""
     n = len(events)
-    l0, r0, last0 = init or (F.NO_HAND, F.NO_HAND, -1)
+    init = init or (F.NO_HAND, F.NO_HAND, -1)
+    l0, r0, last0 = init[:3]
+    hm0 = init[3] if len(init) > 3 and init[3] is not None else F.HOME0 * 2   # 前の小節の居場所の初め（flow.init_from の bars）
     if n == 0:
         return [], 0.0
-    EF, EI, CY, JK = _events(events, st)
+    EF, EI, CY, JK, GTAB = _events(events, st)
     S = _style_array(st)
+    S[S_USEHM] = 1.0 if bool(np.any(EF[:, F_HW] != 0.0)) else 0.0   # どこも寄せないなら居場所も数えない（前と同じ速さ）
     SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG = _tables(st)
     lh, ls = _hand(l0)
     rh, rs = _hand(r0)
@@ -1142,14 +1324,14 @@ def search(events, st, init):
     isec = np.array([ls, rs])
     e0 = F._ema0(st.targets)
     ema0 = np.array(list(e0[0]) + list(e0[1]) + [e0[2], e0[3], e0[4]] + list(e0[5]) + list(e0[6][0]) + list(e0[6][1]) + [e0[7]]
-                    + list(e0[8][0]) + list(e0[8][1]))
+                    + list(e0[8][0]) + list(e0[8][1]) + list(hm0))
     has_look = any(e.fix for e in events)
     if has_look:
         LT, LR, _, _ = _look_tables(EF, EI, S, True)
     else:
         LT, LR = np.zeros((1, 3, 3, 3, 2)), np.ones(1, dtype=np.int64)
     hp, hnp, hpl, nb, cost, bad = _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME, G_SHG, _pair_flags(),
-                                          ema0, ihs, isec, int(last0), LT, LR, has_look, int(st.beam))
+                                          ema0, ihs, isec, int(last0), LT, LR, has_look, int(st.beam), *GTAB)
     if bad >= 0:
         raise RuntimeError(f'打点 {bad}（拍 {events[bad].beat}）で置ける候補が無い')
     out, idx = [], 0

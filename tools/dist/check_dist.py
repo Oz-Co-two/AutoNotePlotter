@@ -1,10 +1,12 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """配布物の試作（tools/dist/build_embed.py の出力）が、それだけで動くかを確かめる。本物の out/・cache/ は読み書きしない。
 
 使い方: <どの Python でも> tools/dist/check_dist.py <配布物のフォルダ> --scratch <空の作業の場所> [--port 8767] [--window]
   1. 埋め込み用の Python の場所の決まり（sys.path・site-packages・ユーザーごとの site を切ったか）
   2. 部品の読み込み（numpy・scipy・soundfile・librosa・scikit-learn・numba の JIT・pywebview・pythonnet の .NET）
   3. 曲の解析（`-m automap.analyze_song`＝作り直しと同じく別のプロセス）を合成の音で
-  4. サーバー（app/server.py --no-browser・--out・--cache は作業の場所の空のフォルダ）を起動 → 画面・曲の一覧・画面の JS → 止める
+  4. サーバー（app/server.py --no-browser・--out・--cache は作業の場所の空のフォルダ・LOCALAPPDATA も作業の場所＝本物の設定・合言葉・
+     二重起動の鍵に触らない）を起動 → 画面・曲の一覧・画面の JS → 同じ設定の 2 つ目は動かない（二重起動の守り・app/instance_lock.py）→ 止める
   5. --window: 起動用の exe から窓のアプリの確かめ（desktop.py --selftest・LOCALAPPDATA を作業の場所に替える）
 足りない DLL（Visual C++ の再頒布可能パッケージ等）の見落としは、この PC では分からない（入っているので）→ imports も出す。
 """
@@ -12,6 +14,7 @@ import argparse
 import json
 import os
 import secrets
+import socket
 import struct
 import subprocess
 import sys
@@ -205,10 +208,13 @@ def main(argv=None):
     results.append(step('曲の解析（-m automap.analyze_song）', ok, took=round(time.time() - t0, 1), tempo=str(tempo)[:200],
                         log=r.stdout.decode('utf-8', 'replace')[-300:] + r.stderr.decode('utf-8', 'replace')[-800:]))
 
-    # 4. サーバー
+    # 4. サーバー（LOCALAPPDATA は作業の場所＝本物の %LOCALAPPDATA% の設定・合言葉・二重起動の鍵に触らない・使う人の本物のアプリと鍵を分け合わない）
+    la = sc / 'localappdata'
+    la.mkdir(exist_ok=True)
+    srv_env = dict(env, PYTHONIOENCODING='utf-8', AUTOMAP_TOKEN=TOKEN, LOCALAPPDATA=str(la))
+    srv_cmd = [str(py), str(dist / 'app' / 'server.py'), '--no-browser', '--out', str(out), '--cache', str(cache), '--port']
     t0 = time.time()
-    pr = subprocess.Popen([str(py), str(dist / 'app' / 'server.py'), '--port', str(a.port), '--no-browser', '--out', str(out), '--cache', str(cache)],
-                          cwd=str(dist), env=dict(env, PYTHONIOENCODING='utf-8', AUTOMAP_TOKEN=TOKEN), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    pr = subprocess.Popen(srv_cmd + [str(a.port)], cwd=str(dist), env=srv_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     base = f'http://127.0.0.1:{a.port}'
     try:
         up = False
@@ -227,6 +233,14 @@ def main(argv=None):
             results.append(step('曲の一覧（空）', st == 200, body=body.decode('utf-8', 'replace')[:200]))
             st, h, body = http(base + '/static/js/main.js')
             results.append(step('画面の JS', st == 200 and len(body) > 1000, ctype=h.get('Content-Type'), bytes=len(body)))
+            t1 = time.time()   # 同じ設定でもう 1 つ（二重起動の守り）: 3 で終わる（--no-browser＝開かない）・番号で待たない・1 つ目はそのまま
+            r2 = subprocess.run(srv_cmd + [str(a.port + 1)], cwd=str(dist), env=srv_env, capture_output=True, timeout=120)
+            with socket.socket() as s2:
+                s2.settimeout(1)
+                bound2 = s2.connect_ex(('127.0.0.1', a.port + 1)) == 0
+            st, h, body = http(base + '/api/songs')
+            results.append(step('同じ設定の 2 つ目は動かない（二重起動の守り）', r2.returncode == 3 and not bound2 and st == 200, took=round(time.time() - t1, 1),
+                                code=r2.returncode, out=(r2.stdout + r2.stderr).decode('utf-8', 'replace')[-300:]))
             st, h, body = http(base + '/api/shutdown', data=b'{}')
             results.append(step('止める（/api/shutdown）', st == 200))
         try:
@@ -241,8 +255,6 @@ def main(argv=None):
 
     # 5. 窓のアプリ（起動用の exe から）
     if a.window:
-        la = sc / 'localappdata'
-        la.mkdir(exist_ok=True)
         res = sc / 'selftest.json'
         res.unlink(missing_ok=True)
         t0 = time.time()

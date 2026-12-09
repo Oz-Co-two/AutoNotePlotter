@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """生データ（取ってきた譜面・手元の譜面・BeatSaver と BeatLeader の情報）から、探すためのデータベース（SQLite）を作る
 （docs/ライブラリ仕様.md 3 節・7 節）。軸や型の決め方を変えたら作り直す（版は automap/library_db.py の SCHEMA_VERSION・EXTRACT_VERSION）。
 

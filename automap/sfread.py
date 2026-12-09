@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """音源を soundfile で読む（終わりだけが壊れた音源も・2026-11-11）。
 
 iTunes で作った MP3 などに、最後のフレームが途中で切れたまま後ろに ID3v1 のタグが続く物がある（取り込みで分ける段が落ちた）。

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """BeatLeader の基準の判定（NLM の BL 評価リスト＋譜面チェック）を型のライブラリの譜面にかけて、違反・要確認を記録する
 （調べ・2026-11-16・docs/ライブラリ仕様.md 6.13）。**落とす処理はつながない**（利用者が結果を見てから決める）。
 

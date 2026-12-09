@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """Beat Saber へ直接書き出す（docs/アプリ仕様.md 22 節・2026-11-03 利用者「直通の経路も用意しよう・不足するマッパーとかの情報も入れられる
 ように・プレイリストにまとめて入れたい」）。NLM の形式（.nlmf）を作るのは今まで通り（NLM で開くかは使う人が決める）。
 
@@ -36,7 +37,9 @@ for _p in (str(ROOT), str(ROOT / 'tools')):
 from automap import config  # noqa: E402
 from automap import nlmf  # noqa: E402
 from automap import playlist as PL  # noqa: E402
+from automap.i18n import T  # noqa: E402  （画面に出す文は呼ぶ時に訳す・キーの頭は srv.bx.）
 from names import plain  # noqa: E402  （app/ の中）
+import drives as DR  # noqa: E402  （app/ の中・答えないドライブで止まらない確かめ）
 
 KIND = 'bsexport'
 INFO_MAX = 1 << 20   # 同じ名前のフォルダの Info.dat を読む大きさの上限（ふつうは数 KB・第三者の譜面のこともある）
@@ -109,25 +112,39 @@ def _oculus_libraries():
 def candidates(cfg=None):
     """Beat Saber のフォルダの候補 → [{levels, playlists, kind}]（あるフォルダだけ・同じ物は1つ）"""
     cfg = config.load() if cfg is None else cfg
-    found = []
+    want = []   # (場所, 種類, プレイリストの場所)
 
     def add(levels, kind, playlists=None):
-        levels = Path(levels)
-        if levels.is_dir() and not any(Path(x['levels']) == levels for x in found):
-            found.append({'levels': str(levels), 'playlists': str(playlists or playlists_for(levels)), 'kind': kind})
+        want.append((Path(levels), kind, playlists))
 
     if cfg.get('bs_levels'):
-        add(cfg['bs_levels'], '設定', cfg.get('bs_playlists'))
+        add(cfg['bs_levels'], T('srv.bx.kind.cfg', '設定'), cfg.get('bs_playlists'))
     if cfg.get('custom_levels'):
-        add(cfg['custom_levels'], '型のライブラリの設定')
-    drives = [f'{c}:\\' for c in string.ascii_uppercase if os.path.exists(f'{c}:\\')]
-    for base in [Path.home()] + [Path(d) for d in drives]:
+        add(cfg['custom_levels'], T('srv.bx.kind.lib', '型のライブラリの設定'))
+    # ドライブ名は GetLogicalDrives から（ドライブに触らない）。前は A〜Z を os.path.exists で確かめ、答えない E ドライブ（HDD）で
+    # 書き出しの窓が「読んでいます…」のまま止まった（2026-11-23・shadow dance）。あるかは app/drives.dirs（別のプロセスで並べて・時間で区切る）
+    for base in [Path.home()] + [Path(f'{c}:\\') for c in DR.letters()]:
         add(base / 'BSManager' / 'SharedContent' / 'SharedMaps' / 'CustomLevels', 'BSManager')
     for lib in _steam_libraries():
         add(lib / 'steamapps' / 'common' / 'Beat Saber' / 'Beat Saber_Data' / 'CustomLevels', 'Steam')
     for lib in _oculus_libraries():
-        add(lib / 'Software' / 'hyperbolic-magnetism-beat-saber' / 'Beat Saber_Data' / 'CustomLevels', 'Oculus（Meta）')
+        add(lib / 'Software' / 'hyperbolic-magnetism-beat-saber' / 'Beat Saber_Data' / 'CustomLevels', T('srv.bx.kind.oculus', 'Oculus（Meta）'))
+    ok = DR.dirs([w[0] for w in want])
+    found = []
+    for levels, kind, playlists in want:
+        if ok.get(str(levels)) and not any(Path(x['levels']) == levels for x in found):
+            found.append({'levels': str(levels), 'playlists': str(playlists or playlists_for(levels)), 'kind': kind})
     return found
+
+
+def _missing(path, head=None):
+    """フォルダが無い時の知らせ（答えないドライブなら、そう書く＝探しても見つからないと思わせない）"""
+    head = head or T('srv.bx.noLevels', 'Beat Saber の曲のフォルダが見つかりません')
+    d = DR._drive(path)
+    if d and d in DR.slow():
+        return T('srv.bx.slowDrive', '{head}: {path}（ドライブ {drive} が答えません。つながっているか・エクスプローラーで開けるかを確かめてください）',
+                 head=head, path=path, drive=d)
+    return T('srv.bx.missing', '{head}: {path}', head=head, path=path)
 
 
 def dest_state(cfg):
@@ -138,10 +155,9 @@ def dest_state(cfg):
         if c:
             lv, pl = c[0]['levels'], c[0]['playlists']
     if not lv:
-        return {'levels': None, 'playlists': None, 'ok': False, 'why': 'Beat Saber の曲のフォルダ（CustomLevels）が見つかりません。場所を選んでください'}
-    ok = Path(lv).is_dir()
-    return {'levels': str(lv), 'playlists': str(pl or playlists_for(lv)), 'ok': ok,
-            'why': None if ok else f'Beat Saber の曲のフォルダが見つかりません: {lv}'}
+        return {'levels': None, 'playlists': None, 'ok': False, 'why': T('srv.bx.noDest', 'Beat Saber の曲のフォルダ（CustomLevels）が見つかりません。場所を選んでください')}
+    ok = DR.is_dir(lv)
+    return {'levels': str(lv), 'playlists': str(pl or playlists_for(lv)), 'ok': ok, 'why': None if ok else _missing(lv)}
 
 
 # ---- 書き出す先に同じ名前のフォルダがあるか（2026-11-17） ----
@@ -191,12 +207,9 @@ def exists(ctx, q):
     if not levels or not plain(folder):
         return out
     if not _levels_ok(ctx, levels):
-        raise ValueError('書き出し先の候補にない曲のフォルダ')
+        raise ValueError(T('srv.bx.notCand', '書き出し先の候補にない曲のフォルダ'))
     d = Path(levels) / folder
-    try:
-        if not d.is_dir():
-            return out
-    except OSError:
+    if not DR.is_dir(d):
         return out
     out['exists'] = True
     out.update(_info_brief(d) or {})
@@ -226,12 +239,12 @@ def plan(ctx, file):
         pl_ = bs.plan(p)
         err = None
     except ImportError:
-        pl_, err = None, '直接書き出す部品（automap/bs_export.py）がまだありません'
+        pl_, err = None, T('srv.bx.noPart', '直接書き出す部品（automap/bs_export.py）がまだありません')
     except Exception as e:   # noqa: BLE001  （読めない .nlmf 等）
         pl_, err = None, str(e)
     dest = dest_state(cfg)
-    if not cfg.get('bs_levels') and pl_ and pl_.get('dest') and Path(pl_['dest']).is_dir():   # NLM で決めた書き出し先
-        dest = {'levels': str(pl_['dest']), 'playlists': str(playlists_for(pl_['dest'])), 'ok': True, 'why': None, 'kind': 'NLM で決めた書き出し先'}
+    if not cfg.get('bs_levels') and pl_ and pl_.get('dest') and DR.is_dir(pl_['dest']):   # NLM で決めた書き出し先
+        dest = {'levels': str(pl_['dest']), 'playlists': str(playlists_for(pl_['dest'])), 'ok': True, 'why': None, 'kind': T('srv.bx.kind.nlm', 'NLM で決めた書き出し先')}
     last = last_export(ctx, file)
     if pl_ is not None and pl_['info'].get('songSubName') in ('意思入れ', '試作5', '試作4'):   # 前に作り直しが既定で入れていたサブタイトル（2026-11-09 利用者「消して」）は空で出す
         pl_['info']['songSubName'] = ''
@@ -250,9 +263,15 @@ def plan(ctx, file):
         pass
     cands = candidates(cfg)
     _SHOWN.update(x for x in [dest.get('levels')] + [c['levels'] for c in cands] if x)   # 窓の「曲のフォルダ」に出す場所＝exists が答える
-    return {'file': Path(p).name, 'plan': pl_, 'error': err, 'dest': dest, 'candidates': cands,
+    mix = None
+    try:   # 基準と作り方の違う派生（書き出す難易度に基準と一緒に入っていれば窓に 1 行の注意・止めない・2026-11-30・versions.derived_old）
+        import versions
+        mix = versions.derived_old(p)
+    except Exception:   # noqa: BLE001  （注意が出せなくても書き出しの窓は開く）
+        mix = None
+    return {'file': Path(p).name, 'plan': pl_, 'error': err, 'dest': dest, 'candidates': cands, 'make_mix': mix,
             'loudness': {'on': bool(cfg.get('bs_loudness')), 'limiter': bool(cfg.get('bs_limiter')), 'gain_db': gain},
-            'playlists': PL.list_playlists(dest['playlists']) if dest['playlists'] else [],
+            'playlists': PL.list_playlists(dest['playlists']) if dest['playlists'] and dest['ok'] else [],   # 答えないドライブの一覧は読まない
             'playlist_last': cfg.get('bs_playlist_last'), 'mapper_name': cfg.get('mapper_name') or '', 'last': last,
             'default_playlist': {'file': PL.DEFAULT_FILE, 'title': PL.DEFAULT_TITLE}, 'covers': covers}
 
@@ -302,7 +321,7 @@ def cover_view(ctx, p, limit=8):
             seen.add(now)
     cands = []
     audio = bs.audio_path(proj)
-    pool = [str(q) for q in _placed_covers(p)] + (NP.cover_candidates(audio) if audio and Path(audio).is_file() else [])
+    pool = [str(q) for q in _placed_covers(p)] + (NP.cover_candidates(audio) if audio and DR.is_dir(Path(audio).parent) and Path(audio).is_file() else [])
     for c in pool:
         c = str(Path(c))
         if len(cands) >= limit or c == now or c in cands:
@@ -325,7 +344,7 @@ def cover_image(ctx, q):
     """今のカバーの画像 → (バイト, Content-Type)"""
     cur = _current_cover(ctx.out_file(q['file']))
     if not cur:
-        raise FileNotFoundError('カバー画像が無い')
+        raise FileNotFoundError(T('srv.bx.noCover', 'カバー画像が無い'))
     d = cur['data']
     ctype = 'image/png' if d[:8] == b'\x89PNG\r\n\x1a\n' else 'image/jpeg' if d[:3] == b'\xff\xd8\xff' else 'application/octet-stream'
     return d, ctype
@@ -338,14 +357,14 @@ def set_cover(ctx, b):
     from automap import new_project as NP
     p = ctx.out_file(b['file'])
     if not p.exists():
-        raise FileNotFoundError(f'結果のファイルが無い: {p.name}')
+        raise FileNotFoundError(T('srv.bx.noFile', '結果のファイルが無い: {name}', name=p.name))
     if ctx.busy(p.name):
-        raise ValueError('この曲は今作り直しているか書き出している（終わってから変える）')
+        raise ValueError(T('srv.bx.busyCover', 'この曲は今作り直しているか書き出している（終わってから変える）'))
     src = str(Path(str(b.get('path') or '').strip().strip('"')))
     if not b.get('path') or src not in _seen() or not Path(src).is_file():
-        raise ValueError('カバー画像は候補か「別の画像…」・貼り付けで選んだ物')
+        raise ValueError(T('srv.bx.coverPick', 'カバー画像は候補か「別の画像…」・貼り付けで選んだ物'))
     if Path(src).suffix.lower() not in NP.IMAGE_EXTS:
-        raise ValueError('カバー画像は jpg・png')
+        raise ValueError(T('srv.bx.coverExt', 'カバー画像は jpg・png'))
     # 置き場所の決まりは取り込みと同じ（new_project.set_cover が写す。その関数が中身に入れる所は使わない＝下の apply_info が
     # 書き出しに繋がったノードへ入れる）
     dst = NP.set_cover({}, p, src, stem=p.name.split('.')[0])
@@ -358,22 +377,22 @@ def set_settings(ctx, b):
     ch = {}
     if 'levels_dir' in b:
         v = str(b['levels_dir'] or '').strip().strip('"')
-        if v and not Path(v).is_dir():
-            raise ValueError(f'そのフォルダは見つかりません: {v}')
+        if v and not DR.is_dir(v):
+            raise ValueError(_missing(v, T('srv.bx.noDir', 'そのフォルダは見つかりません')))
         ch['bs_levels'] = v or None
         if v and 'playlists_dir' not in b:
             ch['bs_playlists'] = str(playlists_for(v))
     if 'playlists_dir' in b:
         v = str(b['playlists_dir'] or '').strip().strip('"')
-        if v and not Path(v).is_dir():   # 曲のフォルダと同じく、あるフォルダだけ（前は何も確かめずに設定へ書いた・F10）
-            raise ValueError(f'そのフォルダは見つかりません: {v}')
+        if v and not DR.is_dir(v):   # 曲のフォルダと同じく、あるフォルダだけ（前は何も確かめずに設定へ書いた・F10）
+            raise ValueError(_missing(v, T('srv.bx.noDir', 'そのフォルダは見つかりません')))
         ch['bs_playlists'] = v or None
     if 'mapper_name' in b:
         ch['mapper_name'] = str(b['mapper_name'] or '').strip()[:100] or None
     config.update(ch, ctx.CONFIG)
     dest = dest_state(config.load(ctx.CONFIG))
     # 曲のフォルダを選び直した時に窓のプレイリストの一覧も出し直す（2026-11-17・前は前のフォルダの一覧のままだった）
-    return {'ok': True, 'dest': dest, 'playlists': PL.list_playlists(dest['playlists']) if dest.get('playlists') else []}
+    return {'ok': True, 'dest': dest, 'playlists': PL.list_playlists(dest['playlists']) if dest.get('playlists') and dest.get('ok') else []}
 
 
 def _save_info(ctx, p, changes):
@@ -408,17 +427,26 @@ def normalize(p, log=print):
     proj = nlmf.load(p)
     src = bs.audio_path(proj)
     if not src or not Path(src).is_file():
-        log('音量: 音源が見つからないので、そろえない（今の補正のまま）')
+        log(T('srv.bx.loud.noAudio', '音量: 音源が見つからないので、そろえない（今の補正のまま）'))
         return None
     try:
         n, sr = bs.audio_frames(src)
         pieces = bs.music_pieces(proj, nlmf.tempo_of(proj), n / sr)
         m = loudness.measure_file(src, [(a, b) for a, b, _ in pieces] or None)
     except Exception as e:   # noqa: BLE001  （soundfile で読めない形式など）
-        log(f'音量: この音源は測れないので、そろえない（今の補正のまま・{e}）')
+        log(T('srv.bx.loud.cannot', '音量: この音源は測れないので、そろえない（今の補正のまま・{err}）', err=e))
         return None
     a = loudness.auto_gain(m)
-    return a['db'], m, loudness.BY_TEXT.get(a['by'], a['by'])
+    return a['db'], m, by_text(a['by'])
+
+
+def by_text(by):
+    """音量をそろえた理由（loudness.auto_gain の by）→ 画面の字（今の言語・記録の欄に出る）。automap/loudness.py は NLM の写し＝
+    日本語の BY_TEXT のまま残し、ここで訳す（日本語は BY_TEXT と同じ字・知らない理由はそのまま）"""
+    return {'target': T('srv.bx.loud.by.target', '目標の -9 LUFS まで上げた'), 'peak': T('srv.bx.loud.by.peak', '音が割れない所で止めた'),
+            'max': T('srv.bx.loud.by.max', '補正の上限 +20 dB で止めた'), 'loud': T('srv.bx.loud.by.loud', 'もう十分大きいので上げない'),
+            'noRoom': T('srv.bx.loud.by.noRoom', '一番大きい瞬間に余裕が無いので上げない'),
+            'silent': T('srv.bx.loud.by.silent', '測れなかった')}.get(by, by)
 
 
 def _bplist_name(name):
@@ -432,15 +460,15 @@ def _bplist_name(name):
 def start(ctx, b):
     p = ctx.out_file(b['file'])
     if not p.exists():
-        raise FileNotFoundError(f'結果のファイルが無い: {p.name}')
+        raise FileNotFoundError(T('srv.bx.noFile', '結果のファイルが無い: {name}', name=p.name))
     if ctx.busy(p.name):
-        raise ValueError('この曲は今作り直している（終わってから書き出す）')
+        raise ValueError(T('srv.bx.busy', 'この曲は今作り直している（終わってから書き出す）'))
     cfg = config.load(ctx.CONFIG)
     dest = dest_state(cfg)
     if b.get('levels'):   # 窓で選んだ曲のフォルダ（.nlmf に NLM で決めた書き出し先・候補・選んだ物）
         lv = Path(str(b['levels']).strip().strip('"'))
-        if not lv.is_dir():
-            raise ValueError(f'Beat Saber の曲のフォルダが見つかりません: {lv}')
+        if not DR.is_dir(lv):
+            raise ValueError(_missing(lv))
         dest = {'levels': str(lv), 'playlists': str(Path(cfg['bs_playlists']) if cfg.get('bs_playlists') and str(lv) == cfg.get('bs_levels')
                                                      else playlists_for(lv)), 'ok': True, 'why': None}
     if not dest['ok']:
@@ -448,11 +476,11 @@ def start(ctx, b):
     changes = {k: v for k, v in (b.get('changes') or {}).items() if v is not None}
     folder = _bs().sanitize_folder(b.get('folder'))   # NLM と同じ決まり（英数字と一部の記号だけ）
     if not folder or folder in ('.', '..'):
-        raise ValueError('書き出すフォルダ名が空です（英数字と空白・- _ . ( ) [ ] & \' ! + , が使えます）')
+        raise ValueError(T('srv.bx.noFolder', '書き出すフォルダ名が空です（英数字と空白・- _ . ( ) [ ] & \' ! + , が使えます）'))
     diffs = b.get('diffs') or None
     pl_req = b.get('playlist')
     if pl_req and pl_req.get('file') and not _bplist_name(pl_req['file']):
-        raise ValueError(f'プレイリストのファイル名が違います（.bplist だけ）: {pl_req["file"]}')
+        raise ValueError(T('srv.bx.badPl', 'プレイリストのファイル名が違います（.bplist だけ）: {name}', name=pl_req['file']))
     loud, lim = b.get('loudness'), b.get('limiter')
     if loud is not None or lim is not None:   # 次の曲でも同じ（2026-11-08）
         config.update({k: bool(v) for k, v in (('bs_loudness', loud), ('bs_limiter', lim)) if v is not None}, ctx.CONFIG)
@@ -479,13 +507,16 @@ def start(ctx, b):
                 sn.pop('gainDb', None)
         if db != old:
             _edit(ctx, p, put)
-        say(f'音量: 平均 {m["lufs"]:.1f} LUFS・一番大きい瞬間 {m["peak_db"]:.1f} dB → 補正 {db:+.1f} dB（{why}'
-            + (f'・前は {old:+.1f} dB' if db != old else '') + '）。.nlmf の音量補正にも書いた（NLM の「自動調整」と同じ値）')
+        nums = dict(lufs=f'{m["lufs"]:.1f}', peak=f'{m["peak_db"]:.1f}', db=f'{db:+.1f}', why=why)
+        say(T('srv.bx.loud.done', '音量: 平均 {lufs} LUFS・一番大きい瞬間 {peak} dB → 補正 {db} dB（{why}）。.nlmf の音量補正にも書いた（NLM の「自動調整」と同じ値）',
+              **nums) if db == old else
+            T('srv.bx.loud.doneWas', '音量: 平均 {lufs} LUFS・一番大きい瞬間 {peak} dB → 補正 {db} dB（{why}・前は {old} dB）。'
+              '.nlmf の音量補正にも書いた（NLM の「自動調整」と同じ値）', old=f'{old:+.1f}', **nums))
 
     def save_info(job):
         if b.get('save_info', True) and (changes or folder):
             _save_info(ctx, p, dict(changes, folder=folder))
-            job['log'] += '曲の情報を .nlmf にも書いた（NLM で開いても同じ）\n'
+            job['log'] += T('srv.bx.infoSaved', '曲の情報を .nlmf にも書いた（NLM で開いても同じ）') + '\n'
         if changes.get('levelAuthorName'):
             config.update({'mapper_name': changes['levelAuthorName']}, ctx.CONFIG)   # 次の曲の初めの値
 
@@ -497,10 +528,15 @@ def start(ctx, b):
         li = r.get('limiter')
         if li:   # リミッターの結果（song.egg を作り直した時だけ）
             b0 = li['before']
-            job['log'] += (f'リミッター: 掛けなかった（平均 {b0["lufs"]:.1f} LUFS＝もう十分大きいか、抑えても上がらない）\n' if li.get('skipped') else
-                           f'リミッター: 平均 {b0["lufs"]:.1f} → {li["lufs"]:.1f} LUFS・一番大きい瞬間 {b0["peak_db"]:.1f} → {li["peak_db"]:.1f} dB'
-                           f'（上げた {li["gain_db"]:+.1f} dB・一番大きく抑えた所 {li["reduced_db"]:.1f} dB'
-                           + ('・抑える量の上限で止めた' if li.get('capped') else '') + '）。この書き出しの song.egg だけ（NLM で書き出す時は入らない）\n')
+            nums = dict(lufs0=f'{b0["lufs"]:.1f}', lufs=f'{li["lufs"]:.1f}', peak0=f'{b0["peak_db"]:.1f}', peak=f'{li["peak_db"]:.1f}',
+                        gain=f'{li["gain_db"]:+.1f}', red=f'{li["reduced_db"]:.1f}')
+            job['log'] += (T('srv.bx.lim.skip', 'リミッター: 掛けなかった（平均 {lufs} LUFS＝もう十分大きいか、抑えても上がらない）', lufs=nums['lufs0'])
+                           if li.get('skipped') else
+                           T('srv.bx.lim.capped', 'リミッター: 平均 {lufs0} → {lufs} LUFS・一番大きい瞬間 {peak0} → {peak} dB（上げた {gain} dB・'
+                             '一番大きく抑えた所 {red} dB・抑える量の上限で止めた）。この書き出しの song.egg だけ（NLM で書き出す時は入らない）', **nums)
+                           if li.get('capped') else
+                           T('srv.bx.lim.done', 'リミッター: 平均 {lufs0} → {lufs} LUFS・一番大きい瞬間 {peak0} → {peak} dB（上げた {gain} dB・'
+                             '一番大きく抑えた所 {red} dB）。この書き出しの song.egg だけ（NLM で書き出す時は入らない）', **nums)) + '\n'
         job['result'] = {'dir': r['dir'], 'hash': r['hash'], 'files': [Path(f).name for f in r['files']], 'warnings': r.get('warnings') or []}
 
     def add_playlist(job):
@@ -522,7 +558,8 @@ def start(ctx, b):
         r = PL.add_song(path, ent, title=pl_req.get('title') or PL.DEFAULT_TITLE, author=res.get('level_author') or PL.DEFAULT_TITLE,
                         image=PL.image_b64(cover))
         job['playlist'] = r
-        job['log'] += f'プレイリスト「{r["title"]}」に{"入れ直した" if r["replaced"] else "入れた"}（{r["songs"]} 曲）\n'
+        job['log'] += (T('srv.bx.pl.re', 'プレイリスト「{title}」に入れ直した（{n} 曲）', title=r['title'], n=r['songs']) if r['replaced'] else
+                       T('srv.bx.pl.in', 'プレイリスト「{title}」に入れた（{n} 曲）', title=r['title'], n=r['songs'])) + '\n'
         config.update({'bs_playlist_last': path.name}, ctx.CONFIG)
 
     def after(job):
@@ -535,10 +572,11 @@ def start(ctx, b):
                 import replays
                 replays.keep_export(ctx, p, res)
             except Exception as e:   # noqa: BLE001  （控えられなくても書き出しは済んでいる）
-                job['log'] += f'リプレイ用の譜面の控えを作れなかった: {e}\n'
+                job['log'] += T('srv.bx.keepFail', 'リプレイ用の譜面の控えを作れなかった: {err}', err=e) + '\n'
 
-    steps = ([('曲の情報を書く', save_info)] + ([('音量をそろえる', set_loudness)] if loud else []) + [('Beat Saber に書き出す', write)]
-             + ([('プレイリストに入れる', add_playlist)] if pl_req else []))
+    steps = ([(T('srv.bx.step.info', '曲の情報を書く'), save_info)] + ([(T('srv.bx.step.loud', '音量をそろえる'), set_loudness)] if loud else [])
+             + [(T('srv.bx.step.write', 'Beat Saber に書き出す'), write)]
+             + ([(T('srv.bx.step.pl', 'プレイリストに入れる'), add_playlist)] if pl_req else []))
     job = ctx.start_job(p.name, steps, kind=KIND, after=after, dest=dest['levels'], folder=folder)
     return {'id': job['id']}
 

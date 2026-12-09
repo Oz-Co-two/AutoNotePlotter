@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """使うマスの偏りと曲どうしの似方の物差し（automap/stats.py の cell_stats・overlap・variety・tools/song_similarity.py・
 docs/方針.md 6.22）。データベースは使わない（作り物の振り・小さな SQLite を作って読む）。"""
 import json

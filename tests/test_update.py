@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """アプリの更新（app/update.py・tools/dist/launcher.cs の --apply-update）。ネットには行かない: 手元の小さな HTTP サーバーが
 update.json と zip を出す（AUTOMAP_UPDATE_URL で取る場所の頭を替える＝GitHub と同じ並び）。
 照合の失敗・外へ出る名前・404・新しくない版・作業の途中・起動し直した後の片付け、と差し替え役の exe（翻訳して実際に動かす）。"""
@@ -467,6 +468,24 @@ def test_version_flags_and_refresh_manifest(U, monkeypatch, tmp_path):
         build_embed.flags()
 
 
+def test_ng_and_urgent_reasons_in_english(U, monkeypatch):
+    """NG・URGENT の理由を ('日本語', '英語') の組で書くと、update.json の why・urgent は日本語のまま（前の版のアプリも読む）で、英語は
+    ng の why_en・urgent_en に入る。アプリは日本語でない画面で英語を出す（2026-12-06・多言語）"""
+    import build_embed
+    from automap import version
+    monkeypatch.setattr(version, 'URGENT', {'v0.2.1': ('急ぎ', 'Urgent')})
+    monkeypatch.setattr(version, 'NG', {'app': [], 'parts': {}, 'why': ('試し', 'Test')})
+    urgent, ng = build_embed.flags()
+    assert urgent == {'v0.2.1': '急ぎ'} and ng == {'app': [], 'parts': {}, 'why': '試し', 'why_en': 'Test'}
+    assert build_embed.urgent_en() == {'v0.2.1': 'Urgent'}
+    up = U.update
+    assert up.clean_ng({'why': '試し'}) == {'app': [], 'parts': {}, 'why': '試し'}   # 英語の無い前の形はそのまま
+    assert up.why_lang('試し', 'Test') == '試し' and up.urgent_lang({'v1.0.0': '急ぎ'}, {'v1.0.0': 'Urgent'}) == {'v1.0.0': '急ぎ'}
+    monkeypatch.setenv('AUTOMAP_LANG', 'en')
+    assert up.why_lang('試し', 'Test') == 'Test' and up.why_lang('試し', '') == '試し'
+    assert up.urgent_lang({'v1.0.0': '急ぎ', 'v1.0.1': 'x'}, {'v1.0.0': 'Urgent'}) == {'v1.0.0': 'Urgent', 'v1.0.1': 'x'}
+
+
 def test_launcher_constants_match():
     """差し替える物の一覧・置き場所の名前が app/update.py と launcher.cs で同じ（片方だけ直すと、更新で物が残る・消える）"""
     import re
@@ -526,7 +545,7 @@ def _layout(exes, tmp_path):
     src = t / '_update' / 'new' / 'AutoNotePlotter'
     _tree(src, {'AutoNotePlotter.exe': launcher, 'runtime/pythonw.exe': marker, 'runtime/new.txt': 'new', 'app/desktop.py': 'new',
                 'automap/version.py': f"VERSION = '{NEW}'\n", 'build-info.json': json.dumps({'version': NEW}), 'data/lib.sqlite': 'db',
-                'THIRD_PARTY_NOTICES.md': 'n'})
+                'THIRD_PARTY_NOTICES.md': 'n', 'ADDITIONAL_TERMS.md': 'a'})   # 追加の条項（古い版に無い物も新しい版の一覧で置く）
     return t, src
 
 
@@ -548,6 +567,7 @@ def test_launcher_apply_waits_and_replaces(exes, tmp_path):
     assert (t / 'app' / 'desktop.py').read_text(encoding='utf-8') == 'new' and (t / 'data' / 'lib.sqlite').exists()
     assert json.loads((t / 'build-info.json').read_text(encoding='utf-8'))['version'] == NEW
     assert (t / 'keep.txt').read_text(encoding='utf-8') == '利用者の物'   # 決めた物以外は触らない
+    assert (t / 'ADDITIONAL_TERMS.md').read_text(encoding='utf-8') == 'a'   # 前の版に無かった物も入る（差し替えは新しい版の exe の一覧）
     bk = t / '_previous_v0.2.0'   # 前の版は 1 世代だけ残す
     assert (bk / 'runtime' / 'old.txt').exists() and (bk / 'LICENSE').exists() and (bk / 'AutoNotePlotter.exe').exists()
     assert not (t / '_previous_v0.1.0').exists() and not (t / 'LICENSE').exists()   # 新しい版に無い物は退避したまま

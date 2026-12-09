@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """新しい曲の取り込み（docs/アプリ仕様.md 8 節の6・10 節・17 節）: 音源を選ぶ → 音を分ける → 曲の解析 → 元のプロジェクト → 基本設定を待つ → 最初の譜面。
 server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モジュール。OUT・CACHE は呼ばれた時に ctx から読む＝--out・--cache）。
 
@@ -9,11 +10,12 @@ server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モ
   ＝② の段は終わりを待つだけ・_side_start・2026-11-11）③ 元のプロジェクト out/<名前>.nlmf を NLM を使わずに作る
   （automap/new_project.py・カバー画像も）④ 基本設定を待つ（画面の基本設定の窓で決めた型のライブラリ＝POST /api/import/settings が
   job['settings'] に入るまで。届いていればすぐ抜ける・やめるで止まる・抜けたら決め直せない＝job['settings_locked']）⑤ 最初の譜面
-  （compose --form --style → out/<名前>.intent-s1.nlmf。基本設定の型のライブラリを作業ファイルの library に入れて --library で渡す＝
-  put_library。作業ファイルがもうあっても基本設定が勝つ・None＝新しい曲の既定）。
-  基本設定の段は plan(wait=True) の時だけ（画面からの取り込み）。無い時（コマンド・前のテスト）は、作業ファイルが無ければ
-  library_use.DEFAULT 入りで作る（new_library）。既定の時期は「自動」（years＝'auto'・2026-11-03 から）＝曲ごとに手本の時期を決める
-  （compose が曲の名前で置き換える・記録にはその曲の時期を書く＝app/library.auto_view）。
+  （compose --form --style → out/<名前>.intent-s1.nlmf）。基本設定は「量と難しさ」（2026-11-28・量の目安と振りにくさ・初めの値は
+  量 自動・振りにくさ 0）＝作業ファイルの amount と place.tough に入れて（put_settings・作業ファイルがもうあっても基本設定が勝つ）、
+  作り直しと同じ引数で最初の譜面を作る（app/library.type_extra＝振りにくさの段のくじの型の集まり・くじ・新しい作り＋place_extra＋amount_extra）。
+  前の基本設定の型のライブラリ（年・難易度・型の頻度）は除いた（型の範囲は振りにくさの段から・library_setting.TOUGH_TYPES）。
+  基本設定の段は plan(wait=True) の時だけ（画面からの取り込み）。無い時（コマンド・前のテスト）は、作業ファイルが無ければ新しい曲の既定で
+  作る（new_settings）。
   元のプロジェクトがもうあれば ②③ は使い回す（「作り直す」の時は控えを out/old/ に取ってから作る）。結果のファイル（out/<名前>.*.nlmf）が
   もうある名前は取り込まない（取り込んである曲を上書きしない＝名前を変えてもらう）。取り込みは1度に1曲。
 """
@@ -32,12 +34,25 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from automap import new_project as NP  # noqa: E402
+from automap import i18n  # noqa: E402  （子のプロセスへ今の画面の言語を渡す＝i18n.child_env）
+from automap.i18n import T  # noqa: E402  （画面に出す文・段の名前は呼んだ時に今の言語で＝docs/開発メモ/多言語.md）
+from automap import library_setting as LS  # noqa: E402
 from automap import library_use as LU  # noqa: E402
 
 KIND = 'import'
 # 音を分ける環境（PyTorch＋Demucs）は setup.sep_runner（「準備と設定」で入れたパック・開発の PC は .venv-sep）
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-WAIT_LABEL = '基本設定を待つ'   # 段の名前（画面の importer.js も同じ名前で見分ける）
+WAIT_LABEL = '基本設定を待つ'   # 段の名前の日本語（画面の importer.js も同じ名前で見分ける）。段の名前は今の言語で付ける＝step_name('wait')
+
+
+def step_name(k):
+    """取り込みの段の名前（今の言語・画面の importer.js も同じキーの同じ字で段を見分ける＝キーを変えない）"""
+    return {'copy': T('srv.import.step.copy', '音源を手元に写す'), 'sep': T('srv.import.step.sep', '音を分ける'),
+            'ana': T('srv.import.step.ana', '曲の解析'), 'proj': T('srv.import.step.proj', '元のプロジェクトを作る'),
+            'wait': T('srv.import.step.wait', '基本設定を待つ'), 'first': T('srv.import.step.first', '最初の譜面を作る'),
+            'cover': T('srv.import.step.cover', 'カバー画像を入れる')}[k]
+
+SETTING_KEYS = ('amount', 'tough', 'library')   # 基本設定の受け口が見る項目（library は前の画面から来ても使わない）
 WAIT_POLL = 0.25                # 基本設定が届いたか・やめるかを見る間（秒）
 _SET_LOCK = threading.Lock()    # 基本設定を受ける受け口と、待つ段の抜け際を分ける（抜けた後に届いた設定は断る）
 
@@ -49,6 +64,7 @@ TK_PICK = r'''
 import sys, tkinter as tk
 from tkinter import filedialog
 kind, init = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else '')
+words = dict(zip(('folder', 'image', 'imageType', 'exe', 'exeType', 'audio', 'audioType', 'all'), sys.argv[3:]))
 root = tk.Tk()
 root.withdraw()
 try:
@@ -57,36 +73,59 @@ except Exception:
     pass
 root.update()
 if kind == 'folder':
-    p = filedialog.askdirectory(parent=root, title='フォルダを選ぶ', initialdir=init or None, mustexist=False)
+    p = filedialog.askdirectory(parent=root, title=words.get('folder') or 'Folder', initialdir=init or None, mustexist=False)
     root.destroy()
     sys.stdout.buffer.write((p or '').encode('utf-8'))
     raise SystemExit(0)
+every = words.get('all') or 'All files'
 if kind == 'image':
-    title, types = 'カバー画像を選ぶ', [('画像', '*.jpg *.jpeg *.png'), ('すべてのファイル', '*.*')]
+    title, types = words.get('image'), [(words.get('imageType'), '*.jpg *.jpeg *.png'), (every, '*.*')]
 elif kind == 'exe':
-    title, types = 'プログラム（exe）を選ぶ', [('プログラム', '*.exe'), ('すべてのファイル', '*.*')]
+    title, types = words.get('exe'), [(words.get('exeType'), '*.exe'), (every, '*.*')]
+elif kind == 'lang':
+    title, types = '言語パックを選ぶ / Choose a language pack', [('言語パック Language pack', '*.json'), ('すべてのファイル', '*.*')]
 else:
-    title, types = '取り込む曲の音源を選ぶ', [('音源', '*.flac *.wav *.mp3 *.ogg *.m4a *.aac *.opus *.aiff *.aif *.wma'), ('すべてのファイル', '*.*')]
+    title, types = words.get('audio'), [(words.get('audioType'), '*.flac *.wav *.mp3 *.ogg *.m4a *.aac *.opus *.aiff *.aif *.wma'), (every, '*.*')]
 p = filedialog.askopenfilename(parent=root, title=title, filetypes=types, initialdir=init or None)
 root.destroy()
 sys.stdout.buffer.write((p or '').encode('utf-8'))
 '''
 
 
+def _pick_words():
+    """ファイルを選ぶ窓の題と種類の説明（今の言語・TK_PICK の words の順）"""
+    return [T('srv.import.pick.folder', 'フォルダを選ぶ'), T('srv.import.pick.image', 'カバー画像を選ぶ'), T('srv.import.pick.imageType', '画像'),
+            T('srv.import.pick.exe', 'プログラム（exe）を選ぶ'), T('srv.import.pick.exeType', 'プログラム'),
+            T('srv.import.pick.audio', '取り込む曲の音源を選ぶ'), T('srv.import.pick.audioType', '音源'), T('srv.import.pick.all', 'すべてのファイル')]
+
+
 def tk_pick(kind, initial=None, timeout=1800):
-    r = subprocess.run([sys.executable, '-c', TK_PICK, kind, str(initial or '')], capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+    r = subprocess.run([sys.executable, '-c', TK_PICK, kind, str(initial or ''), *_pick_words()], capture_output=True, timeout=timeout,
+                       creationflags=NO_WINDOW)
     if r.returncode:
-        raise ValueError('ファイルを選ぶ窓を出せなかった: ' + r.stderr.decode('utf-8', 'replace')[-300:])
+        raise ValueError(T('srv.import.pick.fail', 'ファイルを選ぶ窓を出せなかった: {err}', err=r.stderr.decode('utf-8', 'replace')[-300:]))
     p = r.stdout.decode('utf-8', 'replace').strip()
     return str(Path(p)) if p else None
 
 
 PICKER = tk_pick
 
-# 窓のアプリ（pywebview）のファイルの窓の種類（'説明 (*.拡張子;…)' の形＝pywebview の決まり）
+# 窓のアプリ（pywebview）のファイルの窓の種類（'説明 (*.拡張子;…)' の形＝pywebview の決まり）。WINDOW_TYPES は日本語の形（前のまま）・
+# 窓に出すのは window_types(kind)＝今の言語（説明は字と空白だけ＝pywebview の決まり・英語の訳にも / や () を入れない）
 WINDOW_TYPES = {'audio': ('音源 (*.flac;*.wav;*.mp3;*.ogg;*.m4a;*.aac;*.opus;*.aiff;*.aif;*.wma)', 'すべてのファイル (*.*)'),
                 'image': ('画像 (*.jpg;*.jpeg;*.png)', 'すべてのファイル (*.*)'),
-                'exe': ('プログラム (*.exe)', 'すべてのファイル (*.*)')}
+                'exe': ('プログラム (*.exe)', 'すべてのファイル (*.*)'),
+                'lang': ('言語パック Language pack (*.json)', 'すべてのファイル (*.*)')}   # 準備と設定の言語の欄（app/langpack.py）・説明は字と空白だけ（pywebview の決まり）
+_WINDOW_EXT = {'audio': '*.flac;*.wav;*.mp3;*.ogg;*.m4a;*.aac;*.opus;*.aiff;*.aif;*.wma', 'image': '*.jpg;*.jpeg;*.png', 'exe': '*.exe'}
+
+
+def window_types(kind):
+    """窓のアプリのファイルの窓の種類（今の言語）。言語パックの窓は日本語と英語を並べたまま（WINDOW_TYPES）"""
+    if kind not in _WINDOW_EXT:   # 言語パック（日本語と英語を並べたまま）・知らない種類は音源
+        return WINDOW_TYPES['lang'] if kind == 'lang' else window_types('audio')
+    w = _pick_words()
+    name = {'audio': w[6], 'image': w[2], 'exe': w[4]}[kind]
+    return (f'{name} ({_WINDOW_EXT[kind]})', f'{w[7]} (*.*)')
 
 
 def use_window_picker(window):
@@ -103,7 +142,7 @@ def use_window_picker(window):
             r = window.create_file_dialog(webview.FileDialog.FOLDER, directory=init)
         else:
             r = window.create_file_dialog(webview.FileDialog.OPEN, directory=init, allow_multiple=False,
-                                          file_types=WINDOW_TYPES[kind if kind in WINDOW_TYPES else 'audio'])
+                                          file_types=window_types(kind if kind in WINDOW_TYPES else 'audio'))
         if isinstance(r, (list, tuple)):
             r = r[0] if r else None
         return str(Path(r)) if r else None
@@ -131,14 +170,14 @@ def save_pasted(data):
     try:
         raw = base64.b64decode(s, validate=True)
     except (binascii.Error, ValueError):
-        raise ValueError('画像を読めない（貼り付けの中身が画像でない）')
+        raise ValueError(T('srv.import.paste.notImage', '画像を読めない（貼り付けの中身が画像でない）'))
     if not raw or len(raw) > PASTE_MAX:
-        raise ValueError('画像が空か大きすぎる')
+        raise ValueError(T('srv.import.paste.size', '画像が空か大きすぎる'))
     ext = '.jpg' if raw[:3] == b'\xff\xd8\xff' else '.png' if raw[:8] == b'\x89PNG\r\n\x1a\n' else None
     if not ext:
-        raise ValueError('カバー画像は jpg・png')
+        raise ValueError(T('srv.import.coverType', 'カバー画像は jpg・png'))
     PASTE_DIR.mkdir(parents=True, exist_ok=True)
-    dst = PASTE_DIR / f'貼り付け-{time.strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:4]}{ext}'
+    dst = PASTE_DIR / f'貼り付け-{time.strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:4]}{ext}'   # ファイルの名前（画面の coverName が頭で見分ける＝訳さない）
     dst.write_bytes(raw)
     _SEEN.add(str(dst))
     return dst
@@ -150,7 +189,7 @@ def clean_path(s):
     """入れた場所の文字（エクスプローラーの「パスのコピー」の引用符・前後の空白を落とす）→ Path"""
     s = str(s or '').strip().strip('"').strip("'").strip()
     if not s:
-        raise ValueError('音源の場所が空')
+        raise ValueError(T('srv.import.noPath', '音源の場所が空'))
     return Path(os.path.expanduser(s))
 
 
@@ -202,7 +241,7 @@ def run_cmd(job, cmd, env=None, out=None):
     env＝環境変数の全部（音を分ける部品＝setup.sep_runner・無ければ今のまま）。
     out＝記録とプロセスを置く所（裏で動かす段＝_side_start の side・無ければ job）。out['stop'] でも止める"""
     out = job if out is None else out
-    env = dict(env if env is not None else os.environ, PYTHONIOENCODING='utf-8')
+    env = dict(i18n.child_env(env), PYTHONIOENCODING='utf-8')   # 今の画面の言語を子へ（作った名前の字・docs/開発メモ/多言語.md）
     out['log'] += '$ ' + ' '.join(Path(str(c)).name if i == 0 else str(c) for i, c in enumerate(cmd)) + '\n'
     pr = subprocess.Popen([str(c) for c in cmd], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, creationflags=NO_WINDOW)
     out['proc'] = pr
@@ -220,9 +259,9 @@ def run_cmd(job, cmd, env=None, out=None):
     finally:
         out.pop('proc', None)
     if job.get('cancel') or out.get('stop'):
-        raise RuntimeError('やめた')
+        raise RuntimeError(T('ui.cancelled', 'やめた'))
     if pr.returncode:
-        raise RuntimeError(f'失敗した（終了コード {pr.returncode}）')
+        raise RuntimeError(T('srv.import.exitCode', '失敗した（終了コード {rc}）', rc=pr.returncode))
 
 
 def _say(job, text):
@@ -284,9 +323,9 @@ class _Warm:
         self.th.join()
         try:
             self.ctx.song_data(res)
-            _say(job, f'曲のデータを用意した（{time.time() - t0:.1f} 秒）')
+            _say(job, T('srv.import.warm.done', '曲のデータを用意した（{sec} 秒）', sec=f'{time.time() - t0:.1f}'))
         except Exception as e:   # noqa: BLE001
-            _say(job, f'（曲のデータは開く時に作る: {type(e).__name__}: {e}）')
+            _say(job, T('srv.import.warm.later', '（曲のデータは開く時に作る: {err}）', err=f'{type(e).__name__}: {e}'))
 
 
 def _side_wait(job):
@@ -297,7 +336,7 @@ def _side_wait(job):
             side['kill']()
     job['log'] += side['log']
     if job.get('cancel'):
-        raise RuntimeError('やめた')
+        raise RuntimeError(T('ui.cancelled', 'やめた'))
     if side['err'] is not None:
         raise side['err']
 
@@ -334,9 +373,9 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
             stems.mkdir(parents=True, exist_ok=True)
 
             def side_analyze(side):
-                _say(side, '（音を分けるのと同時に進めた）')
+                _say(side, T('srv.import.anaSide', '（音を分けるのと同時に進めた）'))
                 run_cmd(job, analyze_cmd(), out=side)
-            _side_start(job, '曲の解析', side_analyze)
+            _side_start(job, step_name('ana'), side_analyze)
         try:
             _separate(job)
         except BaseException:
@@ -346,14 +385,14 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
 
     def _separate(job):
         if (stems / 'separate.json').exists():
-            return _say(job, f'分けた音がもうある（使い回す）: {stems.name}')
+            return _say(job, T('srv.import.stemsReuse', '分けた音がもうある（使い回す）: {name}', name=stems.name))
         import setup   # noqa: E402  （app/ の中）
         sep_py, sep_env, variant = setup.sep_runner(ctx)
         src, tmp = Path(audio), None
         if not info.get('soundfile'):   # soundfile で読めない形式（m4a 等）は ffmpeg で FLAC にしてから分ける
             ff = shutil.which('ffmpeg')
             if not ff:
-                raise RuntimeError(f'{src.suffix} は ffmpeg が無いと読めない（flac・wav・mp3・ogg などにする）')
+                raise RuntimeError(T('srv.import.ffmpeg', '{ext} は ffmpeg が無いと読めない（flac・wav・mp3・ogg などにする）', ext=src.suffix))
             tmp = Path(tempfile.mkdtemp(prefix='automap-import-'))
             src = tmp / (Path(audio).stem + '.flac')
             run_cmd(job, [ff, '-nostdin', '-y', '-v', 'error', '-i', audio, '-vn', '-c:a', 'flac', src])
@@ -367,7 +406,7 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
 
     def analyze(job):
         if not make_proj:
-            return _say(job, f'元のプロジェクトがもうある（その解析を使い回す）: {proj.name}')
+            return _say(job, T('srv.import.anaReuse', '元のプロジェクトがもうある（その解析を使い回す）: {name}', name=proj.name))
         if job.get('_side'):   # 音を分ける段で裏に始めた物を待つ
             return _side_wait(job)
         stems.mkdir(parents=True, exist_ok=True)
@@ -375,12 +414,12 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
 
     def project(job):
         if not make_proj:
-            return _say(job, f'元のプロジェクトを使い回す: {proj.name}')
+            return _say(job, T('srv.import.projReuse', '元のプロジェクトを使い回す: {name}', name=proj.name))
         if proj.exists():   # 作り直す: 前の元のプロジェクトの控え（元の .nlmf は書き換えない約束＝消さずに残す）
             bk = out / 'old' / f'{name}.{time.strftime("%Y%m%d-%H%M%S")}.nlmf'
             bk.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(proj, bk)
-            _say(job, f'前の元のプロジェクトの控え: old/{bk.name}')
+            _say(job, T('srv.import.projBackup', '前の元のプロジェクトの控え: {path}', path=f'old/{bk.name}'))
         NP.make(audio, proj, ana, title=title, artist=artist, cover=cover, log=lambda s: _say(job, s))
 
     def compose(job):
@@ -388,11 +427,10 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
         with _SET_LOCK:   # ここから先は基本設定を変えられない（待つ段が無い時も）
             job['settings_locked'] = True
             st = job.get('settings')
-        lib = put_library(ctx, res, job, st.get('library')) if st is not None else new_library(ctx, res, job)
-        if lib:   # 型のデータベースの絞り込み（app/library.py の compose_extra と同じ渡し方）
-            cmd += ['--library', json.dumps(lib, ensure_ascii=False, separators=(',', ':'))]
-            import library as AL   # noqa: E402  （app/ の中）
-            cmd += AL.pick_extra(None, {'library': lib})   # 型の選び方（くじ）も作り直しと同じに（2026-11-17・前は最初の譜面だけ前の選び方だった）
+        w = put_settings(ctx, res, job, st) if st is not None else new_settings(ctx, res, job)
+        import library as AL   # noqa: E402  （app/ の中）
+        # 作り直しと同じ引数: くじの型の集まり（振りにくさの段から）・くじ・新しい作り（ドラムで両手・手本の箱）・振りにくさ・量の目安
+        cmd += AL.type_extra(LS.place_tough(w)) + AL.place_extra(None, w) + AL.amount_extra(None, w)
         warm = _Warm(ctx, proj, stems)   # 曲のデータの重い所を、最初の譜面を作っている間に先に（取り込みの後に開くのを待たせない）
         try:
             run_cmd(job, cmd)
@@ -404,14 +442,15 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
         p = ctx.nlmf.load(res)
         dst = NP.set_cover(p, res, cover, stem=name)
         ctx.cli._save(p, res)   # 書いた時の指紋も残す（次の作り直しで「NLM で直した」と取り違えない）
-        _say(job, f'カバー画像: {dst.name}')
+        _say(job, T('srv.import.np.cover', 'カバー画像: {name}', name=dst.name))
 
-    steps = ([('音源を手元に写す', to_local)] if copy else []) + [('音を分ける', separate), ('曲の解析', analyze), ('元のプロジェクトを作る', project)]
+    steps = ([(step_name('copy'), to_local)] if copy else []) + [(step_name('sep'), separate), (step_name('ana'), analyze),
+                                                                  (step_name('proj'), project)]
     if wait:
-        steps.append((WAIT_LABEL, wait_for_settings))
-    steps.append(('最初の譜面を作る', compose))
+        steps.append((step_name('wait'), wait_for_settings))
+    steps.append((step_name('first'), compose))
     if cover and not make_proj:
-        steps.append(('カバー画像を入れる', put_cover))
+        steps.append((step_name('cover'), put_cover))
     return [(label, _stoppable(fn)) for label, fn in steps]
 
 
@@ -426,78 +465,98 @@ def wait_for_settings(job, poll=None):
                 job['settings_locked'] = True   # 抜けたら決め直せない（受け口が断る）
                 break
         if job.get('cancel'):
-            raise RuntimeError('やめた')
+            raise RuntimeError(T('ui.cancelled', 'やめた'))
         if not said:
-            _say(job, '基本設定（型のライブラリ）を待っている（取り込みの窓で「この設定で作る」）')
+            _say(job, T('srv.import.waiting', '基本設定（量と難しさ）を待っている（取り込みの窓で「この設定で作る」）'))
             said = True
         time.sleep(WAIT_POLL if poll is None else poll)
-    _say(job, f'基本設定: 型のライブラリ {LU.label(st.get("library"))}')
+    _say(job, T('srv.import.set.got', '基本設定: {label}', label=st.get('label') or ''))
 
 
-def _lib_text(ctx, res, f):
-    """記録に書く型のライブラリの説明（時期が自動なら、この曲の時期も＝compose が置き換える物と同じ）"""
-    if f and f.get('years') == LU.AUTO:
-        try:
-            import library as AL   # noqa: E402  （app/ の中・曲ごとの時期）
-            return LU.label(AL.auto_view(f, ctx.song_of(Path(res)))[2])
-        except Exception:   # noqa: BLE001  （説明だけ＝数えられなくても止めない）
-            pass
-    return LU.label(f)
+def settings_of(amount=None, tough=0):
+    """画面から来た基本設定 → job['settings']（amount＝量の目安（library_use.amount_of の形・None＝自動）・tough＝振りにくさ
+    （library_setting.TOUGH_STEPS・初めの値 0）・説明・受けた時刻）。前の型のライブラリ（年・難易度・型の頻度）は 2026-11-28 に除いた＝
+    型の範囲は振りにくさの段から（library_setting.TOUGH_TYPES）"""
+    if tough is None:
+        tough = 0
+    if isinstance(tough, bool) or not isinstance(tough, (int, float)) or LS.tough_of(tough) != tough:
+        raise ValueError(T('srv.import.set.badTough', '振りにくさは {lo}〜{hi} の整数（{got}）', lo=LS.TOUGH_STEPS[0], hi=LS.TOUGH_STEPS[-1], got=tough))
+    if amount is not None and LU.amount_of(amount) is None and not (isinstance(amount, dict) and amount.get('mode') == 'auto'):
+        raise ValueError(T('srv.import.set.badAmount', '量の目安が読めない: {got}', got=amount))
+    return _settings_text({'amount': LU.amount_of(amount), 'tough': int(tough), 'at': round(time.time(), 1)})
 
 
-def settings_of(lib, song=None):
-    """画面から来た基本設定 → job['settings']（library＝絞り込み（None＝新しい曲の既定）・説明・受けた時刻）。song＝取り込む曲の名前
-    （時期が自動なら説明にその曲の時期を入れる。library は自動のまま＝compose が置き換える）"""
-    f = LU.normalize(lib)
-    shown = f
-    if song and f.get('years') == LU.AUTO:
-        try:
-            import library as AL   # noqa: E402  （app/ の中・曲ごとの時期）
-            shown = AL.auto_view(f, song)[2]
-        except Exception:   # noqa: BLE001  （説明だけ）
-            shown = f
-    return {'library': f, 'label': LU.label(shown), 'short': LU.label(shown, True), 'at': round(time.time(), 1)}
+def _settings_text(st):
+    """基本設定に画面と記録の字（short・label＝今の言語）を足す → st"""
+    t = st['tough']
+    short = T('srv.import.set.short', '量の目安 {amount}・振りにくさ {tough}（{name}）', amount=LU.amount_short(st['amount']),
+              tough=f'{t:+d}' if t else '0', name=LS.TOUGH_TEXT.get(t))
+    st.update(short=short, label=T('srv.import.set.label', '{text}・型は {types}', text=short, types=LS.types_text(t)))
+    return st
 
 
-def put_library(ctx, res, job, lib):
-    """基本設定で決めた型のライブラリを作業ファイルの library に入れる（作業ファイルがもうあっても基本設定が勝つ。None＝新しい曲の既定）
-    → 絞り込み。データベースが使えない PC でも決めた物を入れる（最初の譜面は compose が「型のデータベースが使えない（理由）」で止まる）"""
-    f = LU.normalize(lib)
+def put_settings(ctx, res, job, st):
+    """基本設定（settings_of の答え）を作業ファイルに入れる（作業ファイルがもうあっても基本設定が勝つ）: 量の目安 → amount（自動＝書かない）・
+    振りにくさ → place.tough（0＝書かない）。前の型のライブラリ（library）は外す → 作業ファイル。データベースが使えない PC でも決めた物を
+    入れる（最初の譜面は compose が「型のデータベースが使えない（理由）」で止まる）"""
     wp = ctx.work_path(res)
     w = json.loads(wp.read_text(encoding='utf-8')) if wp.exists() else ctx.default_work(res)
-    w['library'] = f
+    w.pop('library', None)
+    if st.get('amount'):
+        w['amount'] = st['amount']
+    else:
+        w.pop('amount', None)
+    pl = {k: v for k, v in (w.get('place') or {}).items() if k != 'tough' and k not in LS.PLACE_DROPPED} if isinstance(w.get('place'), dict) else {}
+    t = LS.tough_of(st.get('tough') or 0)
+    if t:
+        pl['tough'] = t
+    if pl:
+        w['place'] = pl
+    else:
+        w.pop('place', None)
     ctx.save_work(res, w)
+    _say(job, T('srv.import.set.put', '基本設定: {label}（後で画面の「量と難しさ」で変えられる）', label=st.get('label') or ''))
     ok, err, _ = LU.available()
     if not ok:
-        _say(job, f'型のデータベースが使えない（{err}）＝最初の譜面は作れない（「準備と設定」で型のライブラリを確かめる）')
-    _say(job, f'型のライブラリ: {_lib_text(ctx, res, f)}（基本設定で決めた物。後で画面の「ライブラリ」で変えられる）')
-    return f
+        _say(job, T('srv.import.noDb', '型のデータベースが使えない（{err}）＝最初の譜面は作れない（「準備と設定」で型のライブラリを確かめる）', err=err))
+    _box_note(job)
+    return w
 
 
-def new_library(ctx, res, job):
-    """新しい曲の型のライブラリ（docs/ライブラリ仕様.md 4 節・2026-10-26 利用者「新しい曲からデータベース」）: 作業ファイルが無ければ
-    automap/library_use.DEFAULT（ランク譜面・時期は曲ごとに自動・★〜8）入りで作る。作業ファイルがもうあれば、その library のまま
-    （無ければ新しい曲の既定）→ 絞り込み。基本設定の段が無い取り込み（plan(wait=False)）で、基本設定も届いていない時だけ使う"""
+def _box_note(job):
+    """手本の箱の表が使えなければ知らせる（最初の譜面は compose が melody.box_problem の字で止まる・2026-11-28）"""
+    from automap import melody
+    p = melody.box_path()
+    why = melody.box_problem(p) if p is not None else None
+    if why:
+        _say(job, T('srv.import.noBox', '{why}＝最初の譜面は作れない（「準備と設定」で確かめる・配布物は data フォルダに入っている）', why=why))
+
+
+def new_settings(ctx, res, job):
+    """基本設定の段が無い取り込み（plan(wait=False)）で、基本設定も届いていない時: 作業ファイルが無ければ新しい曲の既定（量は自動・振りにくさ 0）で
+    作る。作業ファイルがもうあればそのまま → 作業ファイル"""
     wp = ctx.work_path(res)
     if wp.exists():
-        lib = LU.normalize(json.loads(wp.read_text(encoding='utf-8')).get('library'))
-        _say(job, f'型のライブラリ: {LU.label(lib)}（作業ファイルの設定のまま）')
-        return lib
+        w = ctx.load_work(res)
+        _say(job, T('srv.import.set.keep', '量と難しさ: 作業ファイルの設定のまま（振りにくさ {tough}・型は {types}）',
+                    tough=f'{LS.place_tough(w):+d}', types=LS.types_text(LS.place_tough(w))))
+        return w
     ok, err, _ = LU.available()
     if not ok:
-        _say(job, f'型のデータベースが使えない（{err}）＝最初の譜面は作れない（「準備と設定」で型のライブラリを確かめる）')
+        _say(job, T('srv.import.noDb', '型のデータベースが使えない（{err}）＝最初の譜面は作れない（「準備と設定」で型のライブラリを確かめる）', err=err))
+    _box_note(job)
     w = ctx.default_work(res)
-    w['library'] = dict(LU.DEFAULT)
     ctx.save_work(res, w)
-    _say(job, f'型のライブラリ: {_lib_text(ctx, res, w["library"])}（新しい曲の既定。画面の「ライブラリ」で変えられる）')
-    return w['library']
+    _say(job, T('srv.import.set.new', '量と難しさ: 新しい曲の既定（量の目安 自動・振りにくさ 0・型は {types}。画面の「量と難しさ」で変えられる）',
+                types=LS.types_text(0)))
+    return w
 
 
 def _stoppable(fn):
     """やめる（job['cancel']）と、次の段に入らずに止める"""
     def w(job):
         if job.get('cancel'):
-            raise RuntimeError('やめた')
+            raise RuntimeError(T('ui.cancelled', 'やめた'))
         fn(job)
     return w
 
@@ -510,9 +569,9 @@ def _num(v, lo, hi, what, digits=None):
     try:
         x = float(v)
     except (TypeError, ValueError):
-        raise ValueError(f'{what} は数で入れる（空なら自動）')
+        raise ValueError(T('srv.import.num.nan', '{what} は数で入れる（空なら自動）', what=what))
     if not lo <= x <= hi:
-        raise ValueError(f'{what} は {lo:g}〜{hi:g}（空なら自動）')
+        raise ValueError(T('srv.import.num.range', '{what} は {lo}〜{hi}（空なら自動）', what=what, lo=f'{lo:g}', hi=f'{hi:g}'))
     return round(x, digits) if digits else int(round(x))
 
 
@@ -534,7 +593,7 @@ def routes(ctx):
     def pick(b):
         kind = 'image' if b.get('kind') == 'image' else 'audio'
         if not _PICK_LOCK.acquire(blocking=False):
-            raise ValueError('ファイルを選ぶ窓がもう開いている（タスクバーを見る）')
+            raise ValueError(T('srv.import.pick.busy', 'ファイルを選ぶ窓がもう開いている（タスクバーを見る）'))
         try:
             p = PICKER(kind, _LAST_DIR.get(kind) or _LAST_DIR.get('audio'))
         finally:
@@ -543,22 +602,22 @@ def routes(ctx):
             _LAST_DIR[kind] = str(Path(p).parent)
             if kind == 'image':
                 if Path(p).suffix.lower() not in NP.IMAGE_EXTS:
-                    raise ValueError('カバー画像は jpg・png')
+                    raise ValueError(T('srv.import.coverType', 'カバー画像は jpg・png'))
                 _SEEN.add(str(Path(p)))
         return {'path': p}
 
     def probe(b):
         p = clean_path(b.get('path'))
         if not p.is_file():
-            raise FileNotFoundError(f'そのファイルは無い: {p}')
+            raise FileNotFoundError(T('srv.import.noFile', 'そのファイルは無い: {path}', path=p))
         if p.suffix.lower() not in NP.AUDIO_EXTS:
-            raise ValueError(f'音源のファイルを選ぶ（{"・".join(e[1:] for e in NP.AUDIO_EXTS)}）')
+            raise ValueError(T('srv.import.notAudio', '音源のファイルを選ぶ（{exts}）', exts=T('ui.sep', '・').join(e[1:] for e in NP.AUDIO_EXTS)))
         p = p.resolve()
         info = NP.audio_info(p)
         if not info['seconds']:
-            raise ValueError('音源を読めない（形式が違うか壊れている。m4a 等は ffmpeg が要る）')
+            raise ValueError(T('srv.import.unreadable', '音源を読めない（形式が違うか壊れている。m4a 等は ffmpeg が要る）'))
         if not info['soundfile'] and not shutil.which('ffmpeg'):
-            raise ValueError(f'{p.suffix} は ffmpeg が無いと読めない（flac・wav・mp3・ogg などにする）')
+            raise ValueError(T('srv.import.ffmpeg', '{ext} は ffmpeg が無いと読めない（flac・wav・mp3・ogg などにする）', ext=p.suffix))
         _LAST_DIR['audio'] = str(p.parent)
         covers = NP.cover_candidates(p)
         _SEEN.update(covers)
@@ -574,36 +633,37 @@ def routes(ctx):
     def cover(q):
         p = str(Path(q.get('path') or ''))
         if p not in _SEEN or not Path(p).is_file():
-            raise FileNotFoundError('その画像は出せない')
+            raise FileNotFoundError(T('srv.import.coverDenied', 'その画像は出せない'))
         return Path(p)
 
     def start(b):
         audio = clean_path(b.get('path')).resolve()
         if not audio.is_file():
-            raise FileNotFoundError(f'そのファイルは無い: {audio}')
+            raise FileNotFoundError(T('srv.import.noFile', 'そのファイルは無い: {path}', path=audio))
         name = NP.safe_name(b.get('name') or audio.stem)
         c = conflicts(ctx, name)
         if c['blocked']:
-            raise ValueError(f'「{name}」はもう取り込んである（{"・".join(c["results"])}）。名前を変えるか、一覧から開く')
+            raise ValueError(T('srv.import.blocked', '「{name}」はもう取り込んである（{files}）。名前を変えるか、一覧から開く', name=name,
+                               files=T('ui.sep', '・').join(c['results'])))
         if running_import(ctx):
-            raise ValueError('ほかの曲を取り込んでいる（終わってから）')
+            raise ValueError(T('srv.import.running', 'ほかの曲を取り込んでいる（終わってから）'))
         if ctx.busy(f'{name}.{ctx.APP_KIND}.nlmf'):
-            raise ValueError('この曲は今作り直している')
+            raise ValueError(T('ui.songBusy', 'この曲は今作り直している'))
         title = str(b.get('title') or '').strip()[:200] or audio.stem
         artist = str(b.get('artist') or '').strip()[:200]
         bpm = _num(b.get('bpm'), 30, 400, 'BPM', 2)
-        lead = _num(b.get('lead'), 0, 10000, '無音追加（ms）')
+        lead = _num(b.get('lead'), 0, 10000, T('srv.import.leadMs', '無音追加（ms）'))
         remake = bool(b.get('remake'))
         if c['project'] and not remake and (bpm is not None or lead is not None):
-            raise ValueError('元のプロジェクトがもうある。BPM・無音追加を変えるなら「元のプロジェクトを作り直す」に')
+            raise ValueError(T('srv.import.projExists', '元のプロジェクトがもうある。BPM・無音追加を変えるなら「元のプロジェクトを作り直す」に'))
         cov = b.get('cover') or None
         if cov:
             cov = str(Path(cov))
             if cov not in _SEEN or not Path(cov).is_file():
-                raise ValueError('カバー画像は候補か「別の画像」で選んだ物')
+                raise ValueError(T('srv.import.coverPick', 'カバー画像は候補か「別の画像」で選んだ物'))
         info = NP.audio_info(audio)
         steps = plan(ctx, audio, name, title, artist, bpm, lead, cov, remake, info, wait=True)
-        meta = {'settings': settings_of(b['library'], name)} if 'library' in b else {}   # 始める時に基本設定を渡してもよい（待つ段をすぐ抜ける）
+        meta = {'settings': settings_of(b.get('amount'), b.get('tough', 0))} if any(k in b for k in SETTING_KEYS) else {}   # 始める時に基本設定を渡してもよい（待つ段をすぐ抜ける）
         res = Path(ctx.OUT) / f'{name}.{ctx.APP_KIND}.nlmf'
 
         def done(job):
@@ -615,25 +675,26 @@ def routes(ctx):
         return {'id': j['id'], 'song': name}
 
     def settings(b):
-        """POST /api/import/settings {id, library（null＝新しい曲の既定）}: 基本設定を覚える。最初の譜面の段が始まるまでは何度でも決め直せる"""
+        """POST /api/import/settings {id, amount（量の目安・null＝自動）, tough（振りにくさ・無ければ 0）}: 基本設定を覚える。最初の譜面の段が
+        始まるまでは何度でも決め直せる。前の library（型のライブラリ）は受けても使わない（2026-11-28 に除いた）"""
         j = ctx.JOBS.get(b.get('id'))
         if not j or j.get('kind') != KIND:
-            raise KeyError('その取り込みは無い（サーバーを起動し直した？）')
-        if 'library' not in b:
-            raise ValueError('library が要る（null＝新しい曲の既定）')
-        st = settings_of(b.get('library'), j.get('song'))
+            raise KeyError(T('srv.import.noJobRestart', 'その取り込みは無い（サーバーを起動し直した？）'))
+        if not any(k in b for k in SETTING_KEYS):
+            raise ValueError(T('srv.import.set.need', 'amount か tough が要る（amount の null＝量は自動）'))
+        st = settings_of(b.get('amount'), b.get('tough', 0))   # 字も先に作る（入れた後に時間をかけない＝続けて決め直した物が待つ段の抜け際に間に合う）
         with _SET_LOCK:
             if j['state'] != 'running':
-                raise ValueError('その取り込みはもう終わった')
+                raise ValueError(T('srv.import.ended', 'その取り込みはもう終わった'))
             if j.get('settings_locked'):
-                raise ValueError('もう最初の譜面を作り始めたので基本設定は変えられない（できた後で上の「ライブラリ」の窓で変えて作り直す）')
+                raise ValueError(T('srv.import.set.locked', 'もう最初の譜面を作り始めたので基本設定は変えられない（できた後で上の「量と難しさ」の窓で変えて作り直す）'))
             j['settings'] = st
         return {'ok': True, 'settings': st}
 
     def cancel(b):
         j = ctx.JOBS.get(b.get('id'))
         if not j or j.get('kind') != KIND:
-            raise KeyError('その取り込みは無い')
+            raise KeyError(T('srv.import.noJob', 'その取り込みは無い'))
         if j['state'] == 'running':
             j['cancel'] = True
             pr = j.get('proc')

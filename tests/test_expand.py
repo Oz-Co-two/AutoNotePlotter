@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """難易度の展開（app/expand.py・docs/アプリ仕様.md 17 節）: 難易度の一覧・基準の置き直し（id の付け直し・入れ替え）・作業の段
 （控え・派生を並べて作る・結果・やめる・失敗）・報告の要点・量の既定の刻みの設定。compose は小さな台本に置き換える（作る側の中身は
 tests/ の別のファイル）"""
@@ -247,7 +248,8 @@ def test_expand_job_makes_derived(app):
     server, X, p, calls = app
     before = {d: _diff_json(p, d) for d in ('ExpertPlus',)}
     j = X.start({'file': p.name, 'from': 'ExpertPlus', 'base': 'ExpertPlus',
-                 'targets': [{'diff': 'Hard', 'ratio': 0.61, 'library': {'stars': [0, 4], 'sources': ['ranked']}}, {'diff': 'Expert', 'ratio': 0.78}]})
+                 'targets': [{'diff': 'Hard', 'ratio': 0.61, 'library': {'stars': [0, 4], 'hard': 'ふつう', 'sources': ['ranked']}, 'tough': 2},
+                             {'diff': 'Expert', 'ratio': 0.78}]})
     assert j['steps'] == ['控え', 'Expert・Hard を作る（並べて）']
     with pytest.raises(ValueError):   # 作っている間は断る
         X.start({'file': p.name, 'from': 'ExpertPlus', 'base': 'ExpertPlus', 'targets': [{'diff': 'Hard', 'ratio': 0.61}], 'dry': True})
@@ -258,13 +260,17 @@ def test_expand_job_makes_derived(app):
     # 写しの基準（Expert+）は NLM で決めた 18（auto の印が無い）＝派生の NJS はその値から（app/njsbase.py・最後に決めた方が勝つ）
     ex = cs['Expert']['extra']
     assert ex[:4] == ['--derive-from', 'ExpertPlus', '--ratio', '0.78'] and ex[ex.index('--njs-base'):ex.index('--njs-base') + 2] == ['--njs-base', '18']
-    # 派生も基準と同じくじ（2026-11-17・くじに一本化＝設定に type_pick が無ければくじ・段は行の型の範囲から）
-    assert ex[6:8] == ['--pick', 'lottery'] and ex[ex.index('--rarity') + 1] == X.LU.level_of(X.LU.DEFAULT_V1)
-    # 行の型の範囲が無い派生は曲の設定（この曲は設定が無い＝新しい曲の既定・前は --library 無し＝今の型）
-    # 設定の無い曲（前からある曲）は前の決め方の自動（DEFAULT_V1・2026-11-15＝今の曲の年の組を変えない）
-    assert cs['Expert']['extra'][4] == '--library' and json.loads(cs['Expert']['extra'][5]) == X.LU.DEFAULT_V1
+    # 派生も基準と同じくじ（2026-11-17・くじに一本化＝設定に type_pick が無ければくじ）・新しい作り（ドラムで両手・手本の箱・2026-11-28）
+    assert ex[4] == '--library' and ex[6:8] == ['--pick', 'lottery'] and '--drum-map' in ex and '--melody-box' in ex and '--rarity' not in ex
     assert cs['Hard']['extra'][:6] == ['--derive-from', 'ExpertPlus', '--ratio', '0.61', '--derive-with', 'Expert=0.78']   # 入れ子の相手は見込む
-    assert cs['Hard']['extra'][6] == '--library' and json.loads(cs['Hard']['extra'][7])['stars'] == [0, 4]
+    # 型の範囲は行の振りにくさの段から（2026-11-28・行の library は使わない）: 振りにくさは行の段（Hard＝+2）・行に無ければ既定（曲の段 0・
+    # 基準 Expert+ より 1 段易しい Expert＝−1）＝compose に --tough・その段のくじの型の絞り込み（Hard 以下は易しい譜面の型も）と珍しさのずらし
+    from automap import library_setting as LS
+    hx, ex2 = cs['Hard']['extra'], cs['Expert']['extra']
+    assert hx[6] == '--library' and json.loads(hx[7]) == LS.tough_filters(2, 'Hard') == {'sources': ['ranked'], 'diffs': ['Hard', 'ExpertPlus']}
+    assert json.loads(ex2[5]) == LS.tough_filters(-1, 'Expert') == {'sources': ['ranked'], 'diffs': ['Expert', 'ExpertPlus']}
+    assert hx[hx.index('--tough') + 1] == '2' and ex2[ex2.index('--tough') + 1] == '-1'
+    assert hx[hx.index('--rarity-lift') + 1] == '1' and ex2[ex2.index('--rarity-lift') + 1] == '-1'
     calls = [cs['Expert'], cs['Hard']]
     assert not calls[0]['intent'].exists()   # 意思入れの表の一時ファイルは消した
     # compose の入力と --out は派生ごとの作業用の写し（本物ではない）・終わったら写しは消した
@@ -479,6 +485,7 @@ def test_stars_start_when_each_derived_is_made(app, monkeypatch, tmp_path):
             assert time.time() - t0 < 60, par
             time.sleep(0.05)
         assert par['Expert']['state'] == 'running' and par['Hard']['state'] == 'done' and par['Hard']['stars'] == 0.8   # 見込んだ Expert の半分＝8 ノーツ
+        assert par['Hard']['parts'] == {'pass': 1, 'tech': 1, 'acc': 1} and 'parts' not in par['Expert']   # ★の内訳も（進み具合の表の★の升に）
         assert ('Hard', ) == tuple(d for d, _ in server.RATED if d != 'ExpertPlus')   # Expert はまだ測っていない（基準は先に測る）
     finally:
         go.write_text('1', encoding='utf-8')
@@ -510,7 +517,7 @@ def test_no_prerate_without_the_rating_route(app, monkeypatch):
     server, X, p, _ = app
     monkeypatch.setattr(X, 'PRERATE', False)
     v = _wait(server, X.start({'file': p.name, 'from': 'ExpertPlus', 'base': 'ExpertPlus', 'targets': [{'diff': 'Hard', 'ratio': 0.6}]})['id'])
-    assert v['state'] == 'done' and 'stars' not in v['par'][0] and server.RATED == []
+    assert v['state'] == 'done' and 'stars' not in v['par'][0] and 'parts' not in v['par'][0] and server.RATED == []
 
 
 def test_result_changed_during_expand_is_backed_up(app, monkeypatch):
@@ -540,19 +547,21 @@ def test_summary_reads_report():
     assert s['nums'] == {'notes': '120', 'nps': '2.31', 'both': '3%', 'broken': '0%', 'fast': '0', 'warn': '1'}
 
 
-def test_plans_memo_and_step(app, monkeypatch):
-    """派生の既定: 型の範囲は覚えて使い回す（刻みを変えても数え直さない）・量は刻み（設定・頼みの step_pct）から"""
+def test_plans_step_and_tough(app):
+    """派生の既定（2026-11-28 から数えない）: 量は刻み（設定・頼みの step_pct）から・振りにくさは曲の段から難易度の段の数で・型の集まりはその段から
+    （Hard 以下は易しい譜面の型も）。曲の振りにくさを変えると既定も変わる"""
+    from automap import library_setting as LS
     server, X, p, _ = app
-    from automap import derive
-    n = []
-    monkeypatch.setattr(derive, 'default_plan', lambda b, t, lib, step=None, **kw: (n.append(t), {
-        'ratio': diffs.ratio(b, t, step), 'library': None, 'note': 'x', 'lib_note': '型 x'})[1])
     r = X.plans({'file': p.name, 'base': 'Expert', 'targets': ['ExpertPlus', 'Hard', 'Expert']})
-    assert set(r['plans']) == {'ExpertPlus', 'Hard'} and r['plans']['Hard']['short'] == X.LU.label(None, True) and r['step_pct'] == 10
-    assert r['plans']['Hard']['ratio'] == 0.9 and r['plans']['ExpertPlus']['ratio'] == 1.1 and r['plans']['Hard']['note'].endswith('・型 x')
+    assert set(r['plans']) == {'ExpertPlus', 'Hard'} and r['step_pct'] == 10 and r['tough'] == 0
+    h = r['plans']['Hard']
+    assert h['ratio'] == 0.9 and r['plans']['ExpertPlus']['ratio'] == 1.1 and h['tough'] == -1 and h['types'] == LS.types_text(-1, 'Hard')
+    assert h['types'] == 'Hard・Expert・Expert+ の譜面・定番寄り' and '型' not in h['note']
     r = X.plans({'file': p.name, 'base': 'Expert', 'targets': ['ExpertPlus', 'Hard'], 'step_pct': 15})
     assert r['plans']['Hard']['ratio'] == 0.85 and r['plans']['ExpertPlus']['ratio'] == 1.15 and '1段 15%' in r['plans']['Hard']['note']
-    assert sorted(n) == ['ExpertPlus', 'Hard']   # 2 回目・3 回目は覚えた物
+    server.save_work(p, dict(server.load_work(p), place={'tough': 2}))
+    r = X.plans({'file': p.name, 'base': 'Expert', 'targets': ['ExpertPlus', 'Hard']})
+    assert r['tough'] == 2 and r['plans']['ExpertPlus']['tough'] == 2 and r['plans']['Hard']['tough'] == 1
     X.set_step({'step_pct': 20})
     assert X.plans({'file': p.name, 'base': 'ExpertPlus', 'targets': ['Easy']})['plans']['Easy']['ratio'] == pytest.approx(0.2)   # 端まで
 
@@ -644,3 +653,20 @@ def test_derived_follow_the_nlm_value_of_the_base(app):
         assert nlmf.load(p)['njsCfg'][EP] == {'njs': 18, 'offset': 0} and 'NLM で直した基準の NJS 18 から' in v['log']
     d = X.info(p)
     assert (d['njs_base'], d['njs_base_used'], d['njs_base_from']) == (17, 18, 'nlm')
+
+
+def test_issues_of_places():
+    """結果の表の警告の場所（2026-11-24・issues_of）: 報告の表と同じ決まり（stats.summarize）で数え、拍・手・向きを返す"""
+    import expand
+    from automap import stats
+    p = _proj()
+    assert expand.issues_of(p, 'ExpertPlus') == {'warn': {'n': 0, 'at': []}, 'reset': {'n': 0, 'at': []}}   # 手ごとに ↓ ↑ の交互
+    ns = [{'beat': b + 1.0, 'x': 1 + c, 'y': 0, 'c': c, 'd': 1} for b in range(0, 8, 2) for c in (0, 1)]   # 両手とも ↓ が続く
+    q = _proj()
+    tr = next(s.get('track') or 0 for s in nlmf.note_clips(q['difficulties'][EP]))
+    q['difficulties'][EP]['sections'] = []   # 前の譜面を消して入れ直す
+    nlmf.put_clips(q, EP, cli._cover_clips(q, ns, 32), tr)
+    got = expand.issues_of(q, 'ExpertPlus')
+    sm = stats.summarize(sorted(nlmf.clip_notes(q, EP, include_muted=True), key=lambda n: (n['beat'], n['c'])), nlmf.tempo_of(q))
+    assert got['warn']['n'] == sm['nlm_swing'] == 6 and got['reset']['n'] == 6
+    assert got['warn']['at'][:2] == [{'b': 3.0, 'b0': 1.0, 'c': 0, 'd0': 1, 'd1': 1}, {'b': 3.0, 'b0': 1.0, 'c': 1, 'd0': 1, 'd1': 1}]

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の取り込みのカバー画像の貼り付け（app/importer.save_pasted・/api/import/paste・2026-11-03 利用者「クリップボードに上がっている画像を
 そのまま取り込む」）: jpg・png だけ受け、一時的な場所に書いて画面に見せてよい画像（取り込みで選べる画像）に足す"""
 import base64

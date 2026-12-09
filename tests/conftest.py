@@ -1,7 +1,8 @@
-"""テスト全体の下ごしらえ（並べて流す決まり・CLAUDE.md の「テスト・実行」）
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
+"""テスト全体の下ごしらえ（並べて流す決まり・CLAUDE.md の「テスト・実行」・決めた経緯は docs/開発メモ/テストと環境.md）
 
 - 既定で並べて流す（pytest.ini の -n auto＝pytest-xdist）。1 本で流すのは -n 0（--pdb の時は部品が自分で 1 本にする）。
-- 働き手の数（auto・pytest_xdist_auto_num_workers）: 全部の時は物理コアの 4/3（psutil・このPC 12 → 16）。選んだテストの見込み
+- 働き手の数（auto・pytest_xdist_auto_num_workers）: 全部の時は物理コアの 4/3（psutil・開発の PC は 12 → 16）。選んだテストの見込み
   （前回の時間の合計）が短い時は減らす: 4 秒未満は並べない・それ以上は見込み÷3 秒の本数（起動の分の方が長い）。テストを 1 つだけ
   指した時（tests/x.py::test_y）も並べない。環境変数 PYTEST_XDIST_AUTO_NUM_WORKERS があればその数（見込みで減らさない）。
   働き手の計算のスレッドは 1 本（pytest_configure）。
@@ -23,6 +24,9 @@ import pytest
 # 読むので、フォルダ名の日本語（リポジトリの置き場など）が化けて起動できない（execnet の gateway_bootstrap）。アプリも子の
 # プロセスには同じ値を渡している（app/server.py・expand.py・importer.py）。
 os.environ['PYTHONIOENCODING'] = 'utf-8'
+# 画面とサーバーの文の言語は日本語に決める（OS の表示言語・利用者の設定の lang で答えが変わらないように・automap/i18n.py）。
+# 言語の決め方を確かめるテスト（tests/test_i18n.py）は monkeypatch で外す
+os.environ['AUTOMAP_LANG'] = 'ja'
 
 DUR_KEY = 'automap/durations'
 SHORT = 0.5      # これより短いテストは重さ 0（同じ重さは並びの順のまま・長いテストの後ろに控える次の 1 件に使う）
@@ -273,10 +277,19 @@ PINNED_NJS = {'stars': {'base': 8.57, 'x': 0.538, 'bpm': 0.0117, 'diff': {'Easy'
 def pinned_scale(monkeypatch):
     from automap import library_use as LU, njs, rating_scale as RS
     monkeypatch.setattr(RS, 'MOVED', {})
-    monkeypatch.setattr(LU, 'BAND_STEPS', (0, 4, 6, 8, 10, 12, 99))
-    monkeypatch.setattr(LU, 'BAND_CHOICES', ([0, 6], [0, 8], [4, 8], [6, 10], [8, 12], [10, 99]))
     monkeypatch.setattr(LU, 'NPS_BANDS', ([0, 4], [4, 6], [6, 8], [8, 10], [10, 12]))
     monkeypatch.setattr(LU, 'NPS_REF', {(0, 4): 3.1, (4, 6): 4.2, (6, 8): 5.7, (8, 10): 7.4, (10, 12): 9.3})
-    monkeypatch.setitem(LU.DEFAULT, 'stars', [0, 8])
-    monkeypatch.setitem(LU.LEGACY_DEFAULT, 'stars', [0, 8])
     monkeypatch.setattr(njs, 'COEF', PINNED_NJS)
+
+
+@pytest.fixture(autouse=True)
+def _i18n_recheck_every_call(monkeypatch):
+    """訳の辞書は、設定・パックのファイルが変わったかを毎回確かめ直す（automap/i18n.py の MEMO_SEC＝本番は 0.5 秒ごと）。
+    テストは設定・パックを書いた直後に読むので、覚えを切る（覚えそのものは tests/test_i18n.py の test_state_memo が見る）"""
+    import sys
+    root = str(Path(__file__).resolve().parent.parent)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from automap import i18n
+    monkeypatch.setattr(i18n, 'MEMO_SEC', 0)
+    i18n.recheck()

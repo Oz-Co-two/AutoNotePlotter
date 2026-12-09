@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """★の物差し（BeatLeader の PP の版）の組（docs/ライブラリ仕様.md 6.11・2026-11-07 利用者）。
 
 アプリの★は次の 3 つが同じ物差しでそろって初めて意味を持つ。1 つだけ新しいと「ライブラリ ★〜8」の★と作った譜面の★が別の物になる:
@@ -32,7 +33,7 @@ def _num(x):
 SCALE = _D['scale']              # 今の物差し（例 '4.1'）
 NLM_RATING = _D['nlm_rating']    # 作った時の nlm-rating の版
 BL_LIST_AT = _D['bl_list_at']    # 作った時に BeatLeader の一覧を取った時刻
-BANDS = tuple(_D['bands'])       # ★の段の境目（7 つ＝0・5 つの境目・99。automap/library_use.py の BAND_STEPS）
+BANDS = tuple(_D['bands'])       # ★の段の境目（7 つ＝0・5 つの境目・99。量の目安の帯＝automap/library_use.py の NPS_BANDS）
 MOVED = {float(k): v for k, v in _D['moved'].items()}   # 前の物差しの境目 → 今の境目（今の境目は入れない）
 NJS_COEF = _D['njs']             # automap/njs.py の式の係数（njs.fit の答え）
 NPS_REF = {tuple(_num(x) for x in k.split('-')): v for k, v in _D['nps_ref'].items()}   # ★の帯 → 人の譜面の 1 秒のノーツの中央値（automap/library_use.py）

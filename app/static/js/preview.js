@@ -1,7 +1,11 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 右下の 3D: NLM の 3D（preview-v4 の移植・app/static/preview3d/・NLM と同じ見え方）を使う。読めない時は canvas だけの簡単な見え方で代わりに描く。
 // 譜面は結果のファイル（.nlmf）をそのまま nlmfToMap で読む＝NLM で入れた壁・ライトも出る。止まっている間も毎コマ時刻を渡す（ステージが後から読み込まれる）。
 import {S, $, fmt, beatOf, timeOf, api, on, emit, commit, undo, redo, locked, saveWork, diffText, lsGet, lsSet, BEATS} from './store.js';
-import {P, now as mediaNow} from './player.js';
+import {P, now as mediaNow, sounding} from './player.js';
+// 画面の字は i18n.js の t・tf・th で包む（キーの頭は pv.・docs/開発メモ/多言語.md）。視点・音の種類・鳴らす物の選びの値（覚える名前＝CAMS・SOUNDS の
+// キー・'ノーツ'・'拍'）は日本語のまま（前の覚えを読む）＝見せる字だけ訳す。確かめ（#jdtest・#njtest）の出力・console の字は日本語のまま。
+import {t, tf, th, esc} from './i18n.js';
 
 const PV = {impl: null, kind: '', nlm: null, toMap: null, raf: 0};
 
@@ -12,26 +16,26 @@ export async function init() {
   // 左右は隙間が開く」）: 左＝見え方の設定（視点・高さ・大きさ・距離・NJS・JD・反応・#pvOv・fitOv・たためる）、右＝★と結果のファイル名
   // （#pvInfo・上の列から移す）とその下に未反映の知らせ（#pend・pending.js が #pvSide に入れる）。横に並べる＝互いに重ならない
   box.innerHTML = `<div class="pvBar" id="pvBar"><span id="pvPlay"></span><span class="pvSep"></span>
-    <label class="ck"><input type="checkbox" id="pvClk"> 切る音</label>
-    <button id="pvTry" title="今の音を鳴らす（左・右・左・右・両手）">試す</button>
-    <button id="pvMoreBtn" title="切る音の細かい設定（音の種類・何で鳴らすか・左右で変える・音量・ずれ）＝窓が狭くて 1 段に入らない時はここに畳む">音の設定 ▾</button>
-    <span id="pvMore"><select id="pvSnd" title="音の種類">${Object.keys(SOUNDS).map(k => `<option>${k}</option>`).join('')}</select>
-    <select id="pvWhat" title="何で鳴らすか（拍＝譜面と関係なく毎拍。音のずれが譜面か音の出方かを見分ける）"><option>ノーツ</option><option>拍</option></select>
-    <label class="ck" title="左手＝低めで左から・右手＝高めで右から（両手は真ん中で強く）"><input type="checkbox" id="pvLR"> 左右で変える</label>
-    <label class="ck">音量 <input type="range" id="pvVol" min="0" max="200" value="100"></label>
-    <label class="ck" title="切る音の出る時刻を前後にずらす（耳で合わせる。＋で遅く）">ずれ <input type="range" id="pvOff" min="-150" max="150" step="5" value="0"><span id="pvOffV" class="sub"></span></label></span></div>
+    <label class="ck"><input type="checkbox" id="pvClk"> ${th('pv.clk', '切る音')}</label>
+    <button id="pvTry" title="${th('pv.tryT', '今の音を鳴らす（左・右・左・右・両手）')}">${th('pv.try', '試す')}</button>
+    <button id="pvMoreBtn" title="${th('pv.moreT', '切る音の細かい設定（音の種類・何で鳴らすか・左右で変える・音量・ずれ）＝窓が狭くて 1 段に入らない時はここに畳む')}">${th('pv.more', '音の設定 ▾')}</button>
+    <span id="pvMore"><select id="pvSnd" title="${th('pv.sndT', '音の種類')}">${Object.keys(SOUNDS).map(k => `<option value="${k}">${esc(SND_TEXT()[k] || k)}</option>`).join('')}</select>
+    <select id="pvWhat" title="${th('pv.whatT', '何で鳴らすか（拍＝譜面と関係なく毎拍。音のずれが譜面か音の出方かを見分ける）')}"><option value="ノーツ">${th('pv.what.notes', 'ノーツ')}</option><option value="拍">${th('pv.what.beat', '拍')}</option></select>
+    <label class="ck" title="${th('pv.lrT', '左手＝低めで左から・右手＝高めで右から（両手は真ん中で強く）')}"><input type="checkbox" id="pvLR"> ${th('pv.lr', '左右で変える')}</label>
+    <label class="ck">${th('pv.vol', '音量')} <input type="range" id="pvVol" min="0" max="200" value="100"></label>
+    <label class="ck" title="${th('pv.offT', '切る音の出る時刻を前後にずらす（耳で合わせる。＋で遅く）')}">${th('pv.off', 'ずれ')} <input type="range" id="pvOff" min="-150" max="150" step="5" value="0"><span id="pvOffV" class="sub"></span></label></span></div>
     <div id="pvWrap"><div id="pvView"></div><div id="pvTop">
-    <div id="pvOv"><button id="pvOvBtn" title="3D の見え方の設定をたたむ・開く（たたんでも設定はそのまま）"><i>▾</i> <b>3D</b> の見え方<span class="sub" id="pvKind"></span><span class="pvNjsTag" id="pvNjsTag"></span></button>
+    <div id="pvOv"><button id="pvOvBtn" title="${th('pv.ovT', '3D の見え方の設定をたたむ・開く（たたんでも設定はそのまま）')}">${th('pv.ov', '{i}▾{/i} {b}3D{/b} の見え方')}<span class="sub" id="pvKind"></span><span class="pvNjsTag" id="pvNjsTag"></span></button>
     <div class="pvOvBody"><div class="pvOvGrp">
-    <label class="pvOvRow"><span class="nm">視点</span><select id="pvCam">${Object.keys(CAMS).map(k => `<option>${k}</option>`).join('')}</select></label>
-    <label class="pvOvRow" title="目の高さ（ゲームは 1.7m・上げると奥と手前のノーツの重なりが減る・下げると下の段が窓の下の縁から離れる・視点「標準」）"><span class="nm">高さ</span><input type="range" id="pvH" min="1.0" max="2.0" step="0.05"><span id="pvHV" class="sub"></span></label>
-    <label class="pvOvRow" title="見える大きさ（ゲームの縦の視野 80° を 100% として・視野を狭める・視点「標準」）"><span class="nm">大きさ</span><input type="range" id="pvZoom" min="100" max="250" step="5"><span id="pvZoomV" class="sub"></span></label>
-    <label class="pvOvRow" title="目の位置の、当たる面（音が鳴る所）からの距離（ゲームは 2m・近づけるほど、鳴る時にノーツが窓の外へ出ている・既定 1.4m＝下の段が 6 割ほど窓の外・視点「標準」）"><span class="nm">距離</span><input type="range" id="pvD" min="0.8" max="2.5" step="0.05"><span id="pvDV" class="sub"></span></label></div>
-    <div class="pvOvGrp"><div class="pvOvRow"><label id="pvNjsLbl" title="ノーツの速さ（3D の見え方だけ・譜面は変わらない）"><span class="nm">NJS</span><input id="pvNjs" type="number" min="5" max="30" step="0.5" value="16"></label>
-    <label title="ノーツが見え始める距離（m・3D の見え方だけ）&#10;アプリは NJS を書く時に、難易度ごとの狙いの JD（ランク譜面の中央値）になるオフセットも書く。NJS を変えると JD もその狙いに合わせる（NLM で決めたオフセットの時はゲームと同じに変わる）&#10;ここに打つと、それからは打った JD のまま">JD <input id="pvJd" type="number" min="5" max="40" step="0.5" value="15"></label></div>
-    <div class="pvOvRow"><span class="nm"></span><label class="pvSw" id="pvNjsSw"><input type="checkbox" id="pvNjsUse"><i></i><span>譜面に使う</span></label></div>
+    <label class="pvOvRow"><span class="nm">${th('pv.cam', '視点')}</span><select id="pvCam">${Object.keys(CAMS).map(k => `<option value="${k}">${esc(CAM_TEXT()[k] || k)}</option>`).join('')}</select></label>
+    <label class="pvOvRow" title="${th('pv.hT', '目の高さ（ゲームは 1.7m・上げると奥と手前のノーツの重なりが減る・下げると下の段が窓の下の縁から離れる・視点「標準」）')}"><span class="nm">${th('pv.h', '高さ')}</span><input type="range" id="pvH" min="1.0" max="2.0" step="0.05"><span id="pvHV" class="sub"></span></label>
+    <label class="pvOvRow" title="${th('pv.zoomT', '見える大きさ（ゲームの縦の視野 80° を 100% として・視野を狭める・視点「標準」）')}"><span class="nm">${th('pv.zoom', '大きさ')}</span><input type="range" id="pvZoom" min="100" max="250" step="5"><span id="pvZoomV" class="sub"></span></label>
+    <label class="pvOvRow" title="${th('pv.dT', '目の位置の、当たる面（音が鳴る所）からの距離（ゲームは 2m・近づけるほど、鳴る時にノーツが窓の外へ出ている・既定 1.4m＝下の段が 6 割ほど窓の外・視点「標準」）')}"><span class="nm">${th('pv.d', '距離')}</span><input type="range" id="pvD" min="0.8" max="2.5" step="0.05"><span id="pvDV" class="sub"></span></label></div>
+    <div class="pvOvGrp"><div class="pvOvRow"><label id="pvNjsLbl" title="${th('pv.njsT', 'ノーツの速さ（3D の見え方だけ・譜面は変わらない）')}"><span class="nm">NJS</span><input id="pvNjs" type="number" min="5" max="30" step="0.5" value="16"></label>
+    <label title="${th('pv.jdT', 'ノーツが見え始める距離（m・3D の見え方だけ）\nアプリは NJS を書く時に、難易度ごとの狙いの JD（ランク譜面の中央値）になるオフセットも書く。NJS を変えると JD もその狙いに合わせる（NLM で決めたオフセットの時はゲームと同じに変わる）\nここに打つと、それからは打った JD のまま')}">JD <input id="pvJd" type="number" min="5" max="40" step="0.5" value="15"></label></div>
+    <div class="pvOvRow"><span class="nm"></span><label class="pvSw" id="pvNjsSw"><input type="checkbox" id="pvNjsUse"><i></i><span>${th('pv.use', '譜面に使う')}</span></label></div>
     <div class="pvNjsNote" id="pvNjsNote"></div>
-    <span class="sub pvOvRt" id="pvRt" title="ノーツが見え始めてから当たる面に来るまで"></span></div></div></div>
+    <span class="sub pvOvRt" id="pvRt" title="${th('pv.rtT', 'ノーツが見え始めてから当たる面に来るまで')}"></span></div></div></div>
     <div id="pvSide"><div id="pvInfo" class="pvInfo"></div></div></div></div>`;
   // ★（rating.js が書く）と結果のファイル名（main.js の fileInfo が書く）は、上の列の物を DOM ごと移す（id と書く側はそのまま・
   // 上の列を 1 段に収めるため・2026-11-09 利用者）。ファイル名は長いので省略して出し、全文は title に
@@ -48,7 +52,7 @@ export async function init() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') $('pvMore').classList.remove('open'); });
   new ResizeObserver(() => fitBar()).observe($('pvBar'));
   const fi = $('fileInfo');
-  if (fi) { const t = () => { fi.title = fi.textContent; }; t(); new MutationObserver(t).observe(fi, {childList: true, subtree: true, characterData: true}); }
+  if (fi) { const syncTitle = () => { fi.title = fi.textContent; }; syncTitle(); new MutationObserver(syncTitle).observe(fi, {childList: true, subtree: true, characterData: true}); }
   // 見え方の設定はたためる（覚える）。窓の大きさ・たたむ・中身が変わったら置き方を合わせ直す（fitOv）
   const fold = v => { $('pvOv').classList.toggle('fold', v); $('pvOvBtn').querySelector('i').textContent = v ? '▸' : '▾'; fitOv(); };
   fold(!!lsGet('automap-pvfold', false));
@@ -63,7 +67,7 @@ export async function init() {
     PV.nlm = true; PV.kind = '';
   } catch (e) {
     PV.impl = new Lite($('pvView')); PV.nlm = false;
-    PV.kind = '（簡単な見え方）';
+    PV.kind = t('pv.lite', '（簡単な見え方）');
     console.warn('3D: NLM の 3D を読めなかったので簡単な見え方を使う', e);
   }
   $('pvKind').textContent = PV.kind;
@@ -111,9 +115,26 @@ function fitOv() {
 function fitBar() {
   const bar = $('pvBar'), more = $('pvMore');
   if (!bar || !bar.clientWidth) return;
+  fitPlay(bar);
   bar.classList.remove('tight');
   if (more.getBoundingClientRect().top >= $('pvPlay').getBoundingClientRect().bottom - 1) bar.classList.add('tight');
   else more.classList.remove('open');
+}
+// 上の列から移した鳴らすパート（#stems）と曲の音量（label.vol・字は top.vol）: 字が欄の右の縁（見える所の端）で切れる時（英語の「Music」・
+// 「Other」は 1280px・表示の大きさ 125% で切れた）は、切れる物から後ろを #pvPlay の外へ出す＝欄の次の行に折り返す（字が見える時は
+// #pvPlay の中のまま＝日本語の画面は前と同じ・音量のつまみだけ切れるのは前から）。出す時も順は ▶・時刻・パート・音量のまま
+function fitPlay(bar) {
+  const play = $('pvPlay');
+  if (!play) return;
+  const vol = $('musVol') && $('musVol').closest('label');
+  const items = [$('stems'), vol].filter(Boolean);
+  for (const el of items) if (el.parentElement !== play) play.append(el);   // 戻して測る（入るなら戻したまま）
+  const edge = bar.getBoundingClientRect().right + 0.5;
+  const tail = el => (el === vol ? vol.querySelector('span') : el.lastElementChild) || el;   // 見えなくなると困る字（音量は札の字・パートは最後のボタン）
+  const i = items.findIndex(el => tail(el).getBoundingClientRect().right > edge);
+  if (i < 0) return;
+  let at = play;
+  for (const el of items.slice(i)) { at.after(el); at = el; }
 }
 // 視点: ゲームと同じ（当たる面の 2m 手前・高さ 1.7m・縦の視野 80°・真っすぐ前を見る）。ノーツの段の中心は高さ 0.85・1.40・1.95m（大きさ 0.46m）。
 // 「標準」（既定・2026-11-03 利用者「上からの見下ろしを止めて、ゲームの視点と同じに・視点の位置を少し下げて下側がよく見えるように・
@@ -134,6 +155,8 @@ function fitBar() {
 // 見下ろす見え方で、当たる面のノーツも小さかった（窓の高さの約 13%）＝やめた。その前の「見下ろす」（高さ 3.4m）も見下ろしすぎて捨てた。
 const CAM_DEFAULT = '標準';
 const CAM_KNOBS = [['pvH', 'automap-pvh2', 1.6], ['pvZoom', 'automap-pvzoom2', 170], ['pvD', 'automap-pvd', 1.4]];   // [つまみ, 覚える名前, 既定]（高さは 1.4m の時の物と分ける）
+// 視点の値（覚える名前・日本語のまま）→ 見せる字
+const CAM_TEXT = () => ({'標準': t('pv.cam.std', '標準'), 'ゲームと同じ': t('pv.cam.game', 'ゲームと同じ'), '少し引く': t('pv.cam.back1', '少し引く'), '引く': t('pv.cam.back', '引く')});
 const CAMS = {'標準': {baseFov: 80, adjust: true},
   'ゲームと同じ': {fov: 80, y: 1.7, back: 2}, '少し引く': {fov: 64, y: 2.1, back: 3.8, lookY: 1.0, lookZ: -10},
   '引く': {fov: 56, y: 2.7, back: 6.0, lookY: 0.9, lookZ: -8}};   // 引く時は少し下（当たる面）を向く
@@ -157,17 +180,17 @@ export function camTest(o = {}) {
   const c = CAMS[$('pvCam').value];
   if (!c.adjust) return {cam: $('pvCam').value};
   const [h, zoom, d] = CAM_KNOBS.map(([id, , def]) => +$(id).value || def);
-  const t = Math.tan(c.baseFov / 2 * Math.PI / 180) / (zoom / 100), pct = y => Math.round((50 + 50 * (y - h) / d / t) * 10) / 10;
-  const lo = h - d * t;   // 当たる面での窓の下の縁の高さ（m）
-  return {cam: $('pvCam').value, h, zoom, d, fov: Math.round(2 * Math.atan(t) * 1800 / Math.PI) / 10,
-    bottom: pct(0.85 - 0.23), top: pct(1.95 + 0.23), note: Math.round(0.46 / d / (2 * t) * 1000) / 10,
+  const tn = Math.tan(c.baseFov / 2 * Math.PI / 180) / (zoom / 100), pct = y => Math.round((50 + 50 * (y - h) / d / tn) * 10) / 10;
+  const lo = h - d * tn;   // 当たる面での窓の下の縁の高さ（m）
+  return {cam: $('pvCam').value, h, zoom, d, fov: Math.round(2 * Math.atan(tn) * 1800 / Math.PI) / 10,
+    bottom: pct(0.85 - 0.23), top: pct(1.95 + 0.23), note: Math.round(0.46 / d / (2 * tn) * 1000) / 10,
     out: Math.round(Math.min(1, Math.max(0, (lo - 0.62) / 0.46)) * 100)};
 }
 function showJump(keepJd) {
   if (!PV.impl.jump) return;
   const j = PV.impl.jump();
   if (!keepJd) $('pvJd').value = +j.jd.toFixed(1);
-  $('pvRt').textContent = `反応 ${Math.round(j.rt * 1000)}ms`;
+  $('pvRt').textContent = tf('pv.rt', '反応 {ms}ms', {ms: Math.round(j.rt * 1000)});
 }
 // ---- 見え始める距離（JD）（2026-11-10 利用者「ストロボで NJS 15.1 はゆっくりなのに 15.2 にした瞬間すごく速くなる」・automap/njs.py の fix_jd）----
 // Beat Saber は見え始める所を 4 拍前から数え、18m を超える間は半分にする＝BPM の低い曲では NJS の小さな違いで JD が倍・半分に跳ぶ。アプリは
@@ -189,8 +212,8 @@ function jdTarget(name, njs) {   // njs.target_jd と同じ（難易度ごとの
 }
 function jdFollow(njs) {   // 3D の NJS を変えた: アプリが決めるオフセットなら狙いの JD に
   if (JD.typed || !JD.auto || !PV.impl.setJD) return;
-  const t = jdTarget(JD.diff, njs);
-  if (t) PV.impl.setJD(t);
+  const tj = jdTarget(JD.diff, njs);
+  if (tj) PV.impl.setJD(tj);
 }
 async function jdFix(file) {   // 曲を開いた: アプリが NJS を書いた難易度のオフセットを狙いの JD に（前の版の譜面はオフセット 0 のまま）
   if (S.readonly || !file) return;
@@ -266,14 +289,14 @@ const NJ = {file: null, synced: 'null', st: null, gen: false, busy: false, typeT
 const njKey = v => JSON.stringify(v && typeof v.base === 'number' ? {base: v.base} : null);
 const njOn = () => !!(S.W && S.W.njs && typeof S.W.njs.base === 'number');
 const njNum = v => Math.round(v * 100) / 100;
-const njSign = v => (v > 0 ? '＋' : v < 0 ? '−' : '±') + Math.abs(njNum(v));
+const njSign = v => (v > 0 ? t('pv.nj.plus', '＋') : v < 0 ? '−' : '±') + Math.abs(njNum(v));
 function njBlocked() {   // 押せない訳（無ければ ''）
-  if (!S.file || !S.D) return '曲を開いていない';
-  if (locked()) return `${diffText(S.view)}（派生）を見ている間は変えられない（基準の NJS の切り替えは基準の ${diffText(S.D.base)} に戻ってから）`;
-  if (PV.given) return '別の案・履歴の版を見ている間は変えられない（結果のファイルに戻ってから）';
-  if (NJ.gen) return '作り直し・展開の間は変えられない';
-  if (S.readonly) return '確かめ用の画面（作業ファイルに書かない）';
-  if (NJ.st && NJ.st.exists && !NJ.st.has_base) return `結果のファイルに基準の ${diffText(NJ.st.base)} が無い`;
+  if (!S.file || !S.D) return t('pv.nj.noSong', '曲を開いていない');
+  if (locked()) return tf('pv.nj.locked', '{view}（派生）を見ている間は変えられない（基準の NJS の切り替えは基準の {base} に戻ってから）', {view: diffText(S.view), base: diffText(S.D.base)});
+  if (PV.given) return t('pv.nj.given', '別の案・履歴の版を見ている間は変えられない（結果のファイルに戻ってから）');
+  if (NJ.gen) return t('pv.nj.gen', '作り直し・展開の間は変えられない');
+  if (S.readonly) return t('pv.nj.readonly', '確かめ用の画面（作業ファイルに書かない）');
+  if (NJ.st && NJ.st.exists && !NJ.st.has_base) return tf('pv.nj.noBase', '結果のファイルに基準の {base} が無い', {base: diffText(NJ.st.base)});
   return '';
 }
 function njRender() {
@@ -289,26 +312,27 @@ function njRender() {
   $('pvNjs').classList.toggle('njsBase', showBase);
   $('pvNjs').classList.toggle('njsUser', nlm);
   let txt = '', cls = '';
-  if (view) { txt = `${diffText(S.view)}（派生）の NJS` + (on_ ? `・基準は 3D で決めた ${dec}` : ''); cls = 'mute'; }
-  else if (PV.given) { txt = on_ ? `基準の NJS は 3D で決めた ${dec}` : ''; cls = 'mute'; }
-  else if (nlm) { txt = `NLM で ${user} に直した値を基準に使っている（派生もこの値から）`; cls = 'warn'; }
-  else if (on_) { txt = `✓ 基準（${diffText(base)}）の NJS（3D で決めた）`; cls = 'on'; }
+  if (view) { txt = on_ ? tf('pv.nj.viewDec', '{view}（派生）の NJS・基準は 3D で決めた {dec}', {view: diffText(S.view), dec}) : tf('pv.nj.view', '{view}（派生）の NJS', {view: diffText(S.view)}); cls = 'mute'; }
+  else if (PV.given) { txt = on_ ? tf('pv.nj.givenDec', '基準の NJS は 3D で決めた {dec}', {dec}) : ''; cls = 'mute'; }
+  else if (nlm) { txt = tf('pv.nj.nlm', 'NLM で {user} に直した値を基準に使っている（派生もこの値から）', {user}); cls = 'warn'; }
+  else if (on_) { txt = tf('pv.nj.on', '✓ 基準（{base}）の NJS（3D で決めた）', {base: diffText(base)}); cls = 'on'; }
   $('pvNjsNote').textContent = txt; $('pvNjsNote').className = 'pvNjsNote ' + cls;
-  const fx = f && on_ ? `式なら ${f.value} → 決めた値 ${dec}（${njSign(dec - f.value)}）` : '';
-  const ftxt = f ? `式なら ${f.value}（${f.how}）` : st && st.formula && st.formula.state === 'running' ? '式の値は★を測っている' : '';
-  const nlmTxt = nlm ? `\n基準（${diffText(base)}）は NLM で ${user} に直した値を使っている（これから作る派生もこの値＋式の差・作り直しでも触らない` +
-    (on_ ? `・3D で決めた ${dec} より後に直した＝NLM の値が勝つ` : '') + '）。ここで値を変える・ON にし直すと 3D の値で上書きする' : '';
+  const fx = f && on_ ? tf('pv.nj.fx', '式なら {f} → 決めた値 {dec}（{diff}）', {f: f.value, dec, diff: njSign(dec - f.value)}) : '';
+  const ftxt = f ? tf('pv.nj.formula', '式なら {f}（{how}）', {f: f.value, how: f.how}) : st && st.formula && st.formula.state === 'running' ? t('pv.nj.measuring', '式の値は★を測っている') : '';
+  const B = diffText(base);
+  const nlmTxt = nlm ? '\n' + (on_ ? tf('pv.nj.nlmLongOn', '基準（{base}）は NLM で {user} に直した値を使っている（これから作る派生もこの値＋式の差・作り直しでも触らない・3D で決めた {dec} より後に直した＝NLM の値が勝つ）。ここで値を変える・ON にし直すと 3D の値で上書きする', {base: B, user, dec})
+    : tf('pv.nj.nlmLong', '基準（{base}）は NLM で {user} に直した値を使っている（これから作る派生もこの値＋式の差・作り直しでも触らない）。ここで値を変える・ON にし直すと 3D の値で上書きする', {base: B, user})) : '';
   $('pvNjsSw').title = (why ? why + '\n' : '') + (on_
-    ? `ON: この曲の基準（${diffText(base)}）の NJS＝3D で決めた ${dec}` + (fx ? `（${fx}）` : '') +
-      '。結果のファイルに書いてある・作り直しても動かさない。これから作る派生（難易度を展開）は 決めた値＋（派生の式 − 基準の式）。作ってある派生はそのまま' +
-      nlmTxt + (ftxt && !fx ? `\n${ftxt}` : '') + '\nOFF にすると式の値に戻す（NLM で直した値は触らない）'
-    : `ON にすると、今の NJS（${$('pvNjs').value}）をこの曲の基準（${diffText(base)}）の NJS にする（結果のファイルにすぐ書く・作り直しても動かさない・` +
-      'ON の間に欄を変えると付いてくる）。これから作る派生も、この値から式の上下の間隔でずらす（作ってある派生はそのまま）' + nlmTxt + (ftxt ? `\n今は ${ftxt}` : ''));
-  $('pvNjsLbl').title = nlm ? `基準（${diffText(base)}）の NJS＝NLM で直した ${user}（譜面に使う値・これから作る派生もこの値から）` +
-      (on_ ? `\n3D で決めた ${dec} より後に NLM で直した＝NLM の値が勝つ\n変えると 0.7 秒待って 3D の値で上書きする` : '\n「譜面に使う」を ON にすると、この欄の値で上書きする')
-    : showBase ? `基準（${diffText(base)}）の NJS＝3D で決めた ${dec}（譜面に使う値）` + (fx ? `\n${fx}` : '') + '\n変えると 0.7 秒待って決めた値も変える'
-    : 'ノーツの速さ（3D の見え方だけ・譜面は変わらない）' + (view ? '' : '\n「譜面に使う」を ON にすると、この値が基準の NJS になる');
-  $('pvNjsTag').textContent = nlm ? `NJS ${user}（NLM）` : showBase ? `NJS ${dec}（基準）` : '';
+    ? (fx ? tf('pv.nj.swOnFx', 'ON: この曲の基準（{base}）の NJS＝3D で決めた {dec}（{fx}）。結果のファイルに書いてある・作り直しても動かさない。これから作る派生（難易度を展開）は 決めた値＋（派生の式 − 基準の式）。作ってある派生はそのまま', {base: B, dec, fx})
+      : tf('pv.nj.swOn', 'ON: この曲の基準（{base}）の NJS＝3D で決めた {dec}。結果のファイルに書いてある・作り直しても動かさない。これから作る派生（難易度を展開）は 決めた値＋（派生の式 − 基準の式）。作ってある派生はそのまま', {base: B, dec})) +
+      nlmTxt + (ftxt && !fx ? `\n${ftxt}` : '') + '\n' + t('pv.nj.swOff', 'OFF にすると式の値に戻す（NLM で直した値は触らない）')
+    : tf('pv.nj.swHow', 'ON にすると、今の NJS（{njs}）をこの曲の基準（{base}）の NJS にする（結果のファイルにすぐ書く・作り直しても動かさない・ON の間に欄を変えると付いてくる）。これから作る派生も、この値から式の上下の間隔でずらす（作ってある派生はそのまま）', {njs: $('pvNjs').value, base: B})
+      + nlmTxt + (ftxt ? '\n' + tf('pv.nj.now', '今は {what}', {what: ftxt}) : ''));
+  $('pvNjsLbl').title = nlm ? tf('pv.nj.lblNlm', '基準（{base}）の NJS＝NLM で直した {user}（譜面に使う値・これから作る派生もこの値から）', {base: B, user}) +
+      '\n' + (on_ ? tf('pv.nj.lblNlmOn', '3D で決めた {dec} より後に NLM で直した＝NLM の値が勝つ\n変えると 0.7 秒待って 3D の値で上書きする', {dec}) : t('pv.nj.lblNlmOff', '「譜面に使う」を ON にすると、この欄の値で上書きする'))
+    : showBase ? tf('pv.nj.lblBase', '基準（{base}）の NJS＝3D で決めた {dec}（譜面に使う値）', {base: B, dec}) + (fx ? `\n${fx}` : '') + '\n' + t('pv.nj.lblBaseHow', '変えると 0.7 秒待って決めた値も変える')
+    : t('pv.njsT', 'ノーツの速さ（3D の見え方だけ・譜面は変わらない）') + (view ? '' : '\n' + t('pv.nj.lblHow', '「譜面に使う」を ON にすると、この値が基準の NJS になる'));
+  $('pvNjsTag').textContent = nlm ? tf('pv.nj.tagNlm', 'NJS {v}（NLM）', {v: user}) : showBase ? tf('pv.nj.tagBase', 'NJS {v}（基準）', {v: dec}) : '';
   $('pvNjsTag').classList.toggle('warn', nlm);
   $('pvOv').classList.toggle('njsOn', showBase || nlm);
   fitOv();
@@ -341,7 +365,7 @@ async function njApply(mode = 'set') {   // 作業ファイルの njs を結果�
     if (r.wrote) emit('chart');   // 3D・★を読み直す（★は NJS も指紋に入る＝測り直す）
     else if (si) si.classList.remove('stale');
   } catch (e) {
-    emit('status', '基準の NJS を変えられなかった: ' + e.message, true);
+    emit('status', tf('pv.nj.fail', '基準の NJS を変えられなかった: {err}', {err: e.message}), true);
     if (si) si.classList.remove('stale');
     if (file === S.file) { S.W.njs = JSON.parse(NJ.synced); saveWork(); emit('work'); }   // 作業ファイルを前の値に戻す（元に戻すの列は増やさない）
   } finally {
@@ -369,7 +393,7 @@ function njInit() {
     clearTimeout(NJ.typeT);
     if (e.target.checked) {
       const v = njNum(+$('pvNjs').value);
-      if (!(v >= 5 && v <= 30)) { e.target.checked = false; emit('status', 'NJS は 5〜30 の数で', true); return; }
+      if (!(v >= 5 && v <= 30)) { e.target.checked = false; emit('status', t('pv.nj.range', 'NJS は 5〜30 の数で'), true); return; }
       commit(W => { W.njs = {base: v}; });
     } else commit(W => { W.njs = null; });
     njRender();
@@ -477,7 +501,7 @@ class Lite {
       else { g.beginPath(); g.arc(0, 0, w * 0.14, 0, 7); g.fill(); }
       g.restore();
     }
-    g.globalAlpha = 1; g.fillStyle = 'rgba(255,255,255,0.6)'; g.font = '11px sans-serif'; g.fillText(`${fmt(now - S.D.lead)}・拍 ${this.b.toFixed(1)}`, 8, H - 8);
+    g.globalAlpha = 1; g.fillStyle = 'rgba(255,255,255,0.6)'; g.font = '11px sans-serif'; g.fillText(tf('pv.lite.at', '{at}・拍 {beat}', {at: fmt(now - S.D.lead), beat: this.b.toFixed(1)}), 8, H - 8);
   }
 }
 
@@ -512,6 +536,8 @@ function noise(ctx, at, dur, ...filters) { const s = ctx.createBufferSource(); s
 function filt(ctx, type, f, q = 1) { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; }
 function tone(ctx, at, f0, f1, dur, type = 'sine') { const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, at);
   o.frequency.exponentialRampToValueAtTime(f1, at + dur); o.start(at); o.stop(at + dur + 0.01); return o; }
+// 音の種類の値（覚える名前・日本語のまま）→ 見せる字
+const SND_TEXT = () => ({'カッ': t('pv.snd.clack', 'カッ'), 'シュッ': t('pv.snd.swish', 'シュッ'), 'パン': t('pv.snd.clap', 'パン'), 'ピッ': t('pv.snd.beep', 'ピッ')});
 const SOUNDS = {   // (ctx, 時刻, 高さの倍率 k, 強さ v, 出す先)
   'カッ': (ctx, at, k, v, out) => {   // 木の板を叩いたような短い音（よく通る）
     tone(ctx, at, 2100 * k, 1300 * k, 0.05, 'triangle').connect(env(ctx, at, 0.9 * v, 0.05, 0.001, out));
@@ -550,9 +576,9 @@ function buildList() {
   } else {
     const ns = S.D.notes.slice().sort((a, b) => a[0] - b[0]);
     for (let i = 0; i < ns.length;) {
-      const t = ns[i][0], cs = new Set();
-      while (i < ns.length && Math.abs(ns[i][0] - t) < 0.005) { cs.add(ns[i][3]); i++; }
-      out.push([t, cs.size >= 2 ? 2 : [...cs][0]]);
+      const at = ns[i][0], cs = new Set();
+      while (i < ns.length && Math.abs(ns[i][0] - at) < 0.005) { cs.add(ns[i][3]); i++; }
+      out.push([at, cs.size >= 2 ? 2 : [...cs][0]]);
     }
   }
   CLICK.list = out; CLICK.est = null; CLICK.song = S.file;
@@ -569,7 +595,9 @@ export function clickInfo() { return {song: CLICK.song, n: (CLICK.list || []).le
 const AHEAD = 1.5;
 function clickTick() {
   if (CLICK.on && P.playing && (!CLICK.ctx || CLICK.ctx.state === 'suspended')) audio();   // 覚えていた「切る音」: 再生の操作の後に音の部品を作る・起こす
-  if (!CLICK.on || !CLICK.ctx || !P.playing || !S.D) { if (CLICK.est != null) clickCancel(); CLICK.est = null; CLICK.lastPn = null; return; }
+  // 本当に鳴っている間だけ（player.sounding・4 つをそろえて待っている間・鳴らし始めて時刻の進みが落ち着くまでは止めている扱い＝その間に時計の
+  // 差を取ると、1.5 秒先まで予約した音が 20〜88ms 早く鳴った）
+  if (!CLICK.on || !CLICK.ctx || !sounding() || !S.D) { if (CLICK.est != null) clickCancel(); CLICK.est = null; CLICK.lastPn = null; return; }
   if (!CLICK.list) buildList();
   // 数える（確かめ用・clickInfo）: 予約した音・時刻が過ぎて鳴らせなかった音・時計の差の作り直し・描き直しの一番長い間
   const stt = CLICK.stat || (CLICK.stat = {sched: 0, late: 0, resets: 0, maxGap: 0, gaps: 0, lateAt: [], resetAt: [], gapAt: []});
@@ -592,5 +620,5 @@ function clickTick() {
     else { stt.late++; stt.lateAt.push([+list[i][0].toFixed(2), Math.round((ctx.currentTime - at) * 1000)]); }
   }
   CLICK.done = Math.max(CLICK.done, tMax);
-  $('pvOffV').title = `自動で引いている音の出口の遅れ ${Math.round(lat * 1000)}ms`;
+  $('pvOffV').title = tf('pv.latT', '自動で引いている音の出口の遅れ {ms}ms', {ms: Math.round(lat * 1000)});
 }

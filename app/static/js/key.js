@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 合言葉（2026-11-11・セキュリティのスキャン CLAUDE-SECURITY-20261111-045144 の F1・F2・F7・F13〜F15・NLM の js/settings-mirror.js と同じ考え）。
 // ふつうの <script>（type="module" を付けない）で index.html の頭から読む＝どのモジュールより先に動く。
 // - サーバー（app/server.py の「出入りの守り」）は、画面の部品の外は起動ごとの合言葉を頭 X-Automap-Key で求める。画面へは URL の #k=… で
@@ -67,8 +68,11 @@
       d.id = 'anpNoKey';
       d.setAttribute('role', 'alert');
       d.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:99999;padding:10px 16px;background:#7f1d1d;color:#fff;font:14px/1.6 sans-serif';
+      // 合言葉が無いと訳（/api/lang/dict）も読めない＝日本語と英語を並べた 1 つの文（docs/開発メモ/多言語.md）
       d.textContent = 'このページは使えません（起動ごとの合言葉がありません）。AutoNotePlotter.exe（開発の環境は app/start.bat か窓のアプリ）から開き直してください。'
-        + '起動しているサーバーで開き直すには、起動した時に出た URL（#k= の付いた物）を使います。';
+        + '起動しているサーバーで開き直すには、起動した時に出た URL（#k= の付いた物）を使います。 / '
+        + 'This page cannot be used (it has no session key). Open the app again from AutoNotePlotter.exe, '
+        + 'or use the URL with #k= that was shown when the app started.';
       document.body.appendChild(d);
     });
   }

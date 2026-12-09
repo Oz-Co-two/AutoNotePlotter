@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 区間の点検（app/check.py・automap/section_check.py）の画面。main.js が init(app) を呼ぶ。
 // タイムラインの「比べる」のグループに帯「区間の点検」を足す（帯「区間」と同じ切り方）。区間ごとに:
 //  1. 人の譜面との近さ＝色の濃さ（4振りの並びが人の譜面（2曲以上）に出る割合。濃い＝人の譜面によくある並び・薄い＝珍しい並び）
@@ -16,16 +17,27 @@
 import {S, css, fmt, api, on, UI, barIdx, timeOf, beatOf, diffText} from './store.js';
 import * as tl from './timeline.js';
 import {viewing} from './versions.js';
+import {t, tf} from './i18n.js';
 
 const LO = 0.6;   // 色の一番薄い所（人の譜面の 32 拍ごとの中央は 85% 前後・作った譜面は 70〜100%）
 const C = {res: null, D: null, notesOf: null, libKey: null, seq: 0, busy: false, err: '', stale: false, tries: 0};
 let timer = null, A = null;   // A＝main.js から渡された口（確かめ用に曲を開く）
 const K = {list: null, notes: [], D: null, seq: 0, file: ''};   // 決めの場所（/api/kime の答え）
 const KC = '#ffd43b';   // 決めの色
+// 決めの場所・珍しさ・難しさの言葉（作り直しの報告の表の字＝automap/kime.py の SCORE と「指示した区間」・library_db の RARITY・HARD）→ 今の言語。
+// 報告は訳さない（次の作り直しが読み戻す）＝画面に出す時に読み替える。知らない言葉（前の版の報告・後で足した言葉）はそのまま。
+// 作る側に言葉を足したら tests/test_i18n_words.py が落ちる＝ここにも足す
+const KW = () => ({
+  '途切れの前': t('ck.w.break', '途切れの前'), '区間の変わり目': t('ck.w.change', '区間の変わり目'), '山の音': t('ck.w.peak', '山の音'),
+  '曲の終わり': t('ck.w.end', '曲の終わり'), 'フレーズの終わり': t('ck.w.phrase', 'フレーズの終わり'), '指示した区間': t('ck.w.intent', '指示した区間'),
+  '定番': t('ck.w.std', '定番'), 'よくある': t('ck.w.common', 'よくある'), 'やや珍しい': t('ck.w.uncommon', 'やや珍しい'), '珍しい': t('ck.w.rare', '珍しい'),
+  'ごく珍しい': t('ck.w.veryRare', 'ごく珍しい'), 'やさしい': t('ck.w.easy', 'やさしい'), 'ふつう': t('ck.w.normal', 'ふつう'), '難しい': t('ck.w.hard', '難しい'),
+});
+const kw = w => { const m = KW(); return w && Object.prototype.hasOwnProperty.call(m, w) ? m[w] : w; };
 const kimes = () => (!S.view && K.D === S.D && K.list) || [];   // 派生を見ている間は出さない（決めは基準の報告）
 const pct = v => (v == null ? '—' : Math.round(v * 100) + '%');
 const pct1 = v => (v == null ? '—' : (v * 100 < 10 ? (v * 100).toFixed(1) : Math.round(v * 100)) + '%');
-const libKey = () => JSON.stringify((S.W && S.W.library) || null);
+const libKey = () => JSON.stringify(((S.W && S.W.place) || {}).tough || 0);   // 人の譜面の選び方は振りにくさの段から（app/check.py・2026-11-28）
 const F = (n, w = '') => (w ? w + ' ' : '') + (n * UI.s).toFixed(1) + 'px ' + css('--font');
 
 async function refresh() {
@@ -33,7 +45,7 @@ async function refresh() {
   const my = ++C.seq, D = S.D, notes = S.D.notes, base = !S.view;
   C.busy = true; tl.draw();
   try {
-    const r = await api('POST', '/api/check', {file: S.file, ...(base ? {notes} : {}), library: (S.W && S.W.library) || null, wait: 6});
+    const r = await api('POST', '/api/check', {file: S.file, ...(base ? {notes} : {}), wait: 6});
     if (my !== C.seq || S.D !== D) return;
     C.res = r; C.D = D; C.notesOf = notes; C.libKey = libKey(); C.err = '';
     if (r.library.state === 'building' && C.tries++ < 30) { timer = setTimeout(refresh, 300); return; }   // ライブラリを数えている＝少し待って聞き直す
@@ -74,12 +86,12 @@ function drawKime(g, X, y, h, t0, t1) {   // 帯「作った譜面」に重ね�
     g.fillStyle = 'rgba(255,212,59,0.10)'; g.fillRect(x0, y + 1, x1 - x0, h - 2);
     g.strokeStyle = KC; g.lineWidth = 1.5; if (k.gone) g.setLineDash([4, 3]);
     g.strokeRect(x0 + 0.5, y + 1.5, x1 - x0 - 1, h - 3); g.setLineDash([]);
-    S.D.notes.forEach(([t, x, yy, c, , b]) => {   // 決めのノーツ（その手・最初と最後の振りの間）を丸で囲む
+    S.D.notes.forEach(([tm, x, yy, c, , b]) => {   // 決めのノーツ（その手・最初と最後の振りの間）を丸で囲む
       if (c !== k.hand || b < k.b0 - 1e-3 || b > k.b1 + 1e-3) return;
-      g.beginPath(); g.arc(X(t) + (fine ? (x - 1.5) * 3 * u : 0), ny + r * (2 - yy) + r / 2, (fine ? 7 : 4) * u, 0, 7); g.stroke();
+      g.beginPath(); g.arc(X(tm) + (fine ? (x - 1.5) * 3 * u : 0), ny + r * (2 - yy) + r / 2, (fine ? 7 : 4) * u, 0, 7); g.stroke();
     });
     g.lineWidth = 1;
-    const lab = x1 - x0 > 90 * u ? `決 ${k.place}` : '決';
+    const lab = x1 - x0 > 90 * u ? tf('ck.kimeTagAt', '決 {place}', {place: kw(k.place)}) : t('ck.kimeTag', '決');
     g.font = F(10, 'bold'); const w = g.measureText(lab).width + 6 * u;
     g.fillStyle = KC; g.fillRect(x0, y + 1, w, tagH);
     g.fillStyle = '#111'; g.textBaseline = 'middle'; g.fillText(lab, x0 + 3 * u, y + 1 + tagH / 2 + 0.5); g.textBaseline = 'alphabetic';
@@ -88,22 +100,25 @@ function drawKime(g, X, y, h, t0, t1) {   // 帯「作った譜面」に重ね�
 }
 const kimeAt = p => kimes().find(k => { const [x0, x1] = kimeX(k, p.X); return p.x >= x0 && p.x <= x1; });
 function kimeText(k) {
-  const hand = k.hand === 1 ? '右手' : '左手', sr = secOfBeat(k.b0), lane = sr ? tl.secs().find(s => Math.abs(s.beat - sr[0]) < 1e-6) : null;
-  const sec = lane && lane.name !== k.sec ? `${k.sec}（作り直しの区間・帯「区間」では ${lane.name}）` : k.sec;   // 流れの表で作った時は、まとまりの記号＋何回目
-  return [`決め（珍しい型）　${fmt(timeOf(k.b0))}〜${fmt(timeOf(k.b1))}（拍 ${+k.b0.toFixed(2)}〜${+k.b1.toFixed(2)}）`,
-    `区間 ${sec}・場所 ${k.place}${k.place_beat != null ? '（拍 ' + (+k.place_beat.toFixed(2)) + '）' : ''}・${hand}`,
-    `型（その手の形・x y）${k.seq_text}`,
-    `曲の数 ${k.maps ?? '?'}（${[k.freq, k.hard].filter(Boolean).join('・')}）・決めたとおりに置けた ${k.placed ?? '?'} / ${k.total ?? k.seq.length}`,
-    ...(k.own ? [] : ['（区間だけ作り直す前の版の報告から。今の譜面にもそのままある）']),
-    ...(k.gone ? ['※ 今の譜面のその手の所は型どおりでない（NLM で直した等）'] : [])].join('\n');
+  const hand = k.hand === 1 ? t('ck.handR', '右手') : t('ck.handL', '左手'), sr = secOfBeat(k.b0), lane = sr ? tl.secs().find(s => Math.abs(s.beat - sr[0]) < 1e-6) : null;
+  const sec = lane && lane.name !== k.sec ? tf('ck.kimeSec', '{sec}（作り直しの区間・帯「区間」では {lane}）', {sec: k.sec, lane: lane.name}) : k.sec;   // 流れの表で作った時は、まとまりの記号＋何回目
+  // 場所・珍しさ（place・freq・hard）は作り直しの報告の表の字（app/check.py の /api/kime）＝kw で今の言語に読み替える
+  return [tf('ck.kimeHead', '決め（珍しい型）　{t0}〜{t1}（拍 {b0}〜{b1}）', {t0: fmt(timeOf(k.b0)), t1: fmt(timeOf(k.b1)), b0: +k.b0.toFixed(2), b1: +k.b1.toFixed(2)}),
+    k.place_beat != null ? tf('ck.kimeAtBeat', '区間 {sec}・場所 {place}（拍 {beat}）・{hand}', {sec, place: kw(k.place), beat: +k.place_beat.toFixed(2), hand})
+      : tf('ck.kimeAt', '区間 {sec}・場所 {place}・{hand}', {sec, place: kw(k.place), hand}),
+    tf('ck.kimeSeq', '型（その手の形・x y）{seq}', {seq: k.seq_text}),
+    tf('ck.kimeMaps', '曲の数 {maps}（{freq}）・決めたとおりに置けた {placed} / {total}',
+      {maps: k.maps ?? '?', freq: [k.freq, k.hard].filter(Boolean).map(kw).join(t('ui.sep', '・')), placed: k.placed ?? '?', total: k.total ?? k.seq.length}),
+    ...(k.own ? [] : [t('ck.kimeOld', '（区間だけ作り直す前の版の報告から。今の譜面にもそのままある）')]),
+    ...(k.gone ? [t('ck.kimeGone', '※ 今の譜面のその手の所は型どおりでない（NLM で直した等）')] : [])].join('\n');
 }
 function secOfBeat(b) {   // 帯「区間」と同じ切り方の、拍 b を含む区間 → [始まりの拍, 終わりの拍]
   const ss = tl.secs(), i = ss.findIndex(s => b >= s.beat - 1e-6 && (timeOf(b) < s.t1));
   if (i < 0) return null;
   return [ss[i].beat, i + 1 < ss.length ? ss[i + 1].beat : beatOf(ss[i].t1)];
 }
-function kimeHover(t, p) { const k = kimeAt(p); return k ? kimeText(k) + '\n（押すとこの区間を選ぶ）' : ''; }
-function kimeClick(t, e, p) {
+function kimeHover(tm, p) { const k = kimeAt(p); return k ? kimeText(k) + '\n' + t('ck.clickSel', '（押すとこの区間を選ぶ）') : ''; }
+function kimeClick(tm, e, p) {
   const k = kimeAt(p), r = k && secOfBeat(k.b0); if (!r) return false;
   tl.selectRange(r[0], r[1], e.shiftKey);
   return true;
@@ -141,11 +156,11 @@ function marks(s) {   // 帯に書く短い印
   if (s.flags.includes('differ')) out.push('≠');
   if (s.flags.includes('mono')) out.push('＝');
   const bad = s.reset + s.warn; if (bad) out.push('⚠' + bad);
-  if (L.dirs.length) out.push('指示' + L.dirs.length);
-  L.vars.forEach(v => out.push('案' + v));
-  if (L.keep.length) out.push('残' + L.keep.length);
-  if (L.holes.length) out.push('消');
-  const km = kimesIn(s).length; if (km) out.push('決' + km);
+  if (L.dirs.length) out.push(tf('ck.m.dirs', '指示{n}', {n: L.dirs.length}));
+  L.vars.forEach(v => out.push(tf('ck.m.alt', '案{n}', {n: v})));
+  if (L.keep.length) out.push(tf('ck.m.keep', '残{n}', {n: L.keep.length}));
+  if (L.holes.length) out.push(t('ck.m.holes', '消'));
+  const km = kimesIn(s).length; if (km) out.push(tf('ck.m.kime', '決{n}', {n: km}));
   return out;
 }
 
@@ -159,7 +174,7 @@ function lane(g, X, y, h, t0) {
   const r = C.res && C.D === S.D ? C.res : null;
   g.textBaseline = 'middle'; g.font = F(11);
   if (!r) {
-    g.fillStyle = css('--textmute'); g.fillText(C.err ? '数えられなかった: ' + C.err : '区間ごとの数字を数えている…', Math.max(X(0), X(t0)) + 6, y + h / 2 + 1);
+    g.fillStyle = css('--textmute'); g.fillText(C.err ? tf('ck.countFail', '数えられなかった: {err}', {err: C.err}) : t('ck.counting', '区間ごとの数字を数えている…'), Math.max(X(0), X(t0)) + 6, y + h / 2 + 1);
     g.textBaseline = 'alphabetic'; return;
   }
   const lib = r.library;
@@ -171,64 +186,76 @@ function lane(g, X, y, h, t0) {
     if (fl.length) { g.setLineDash([4, 3]); g.lineWidth = 2; g.strokeStyle = fl.includes('differ') ? '#ff9f1a' : '#d0a0ff';
       g.strokeRect(x0 + 1.5, y + 2, Math.max(1, x1 - x0 - 4), h - 4); g.setLineDash([]); g.lineWidth = 1; }
     if (x1 - x0 < 22) return;
-    const near = lib.state === 'ok' ? (s.near == null ? '人 ·' : '人' + pct(s.near)) : lib.state === 'building' ? '人 …' : '';
-    const t = [s.name, near, ...marks(s)].filter(Boolean).join(' ');
+    const near = lib.state === 'ok' ? (s.near == null ? t('ck.m.nearNone', '人 ·') : tf('ck.m.near', '人{p}', {p: pct(s.near)})) : lib.state === 'building' ? t('ck.m.nearBusy', '人 …') : '';
+    const txt = [s.name, near, ...marks(s)].filter(Boolean).join(' ');
     g.save(); g.beginPath(); g.rect(x0, y, x1 - x0 - 2, h); g.clip();
-    g.fillStyle = (s.reset + s.warn) ? '#ffd0d8' : css('--text'); g.fillText(t, x0 + 5, y + h / 2 + 1); g.restore();
+    g.fillStyle = (s.reset + s.warn) ? '#ffd0d8' : css('--text'); g.fillText(txt, x0 + 5, y + h / 2 + 1); g.restore();
   });
   if (C.busy || C.stale || lib.state !== 'ok') {   // 数え直している・作り直している・ライブラリが無い＝右の端に書く
-    const msg = C.stale ? '作り直している…' : C.busy ? '数え直している…' : lib.state === 'building' ? 'ライブラリの並びを数えている…' : 'データベースを使えない（人の譜面との近さは出せない）';
+    const msg = C.stale ? t('ck.stale', '作り直している…') : C.busy ? t('ck.recount', '数え直している…') : lib.state === 'building' ? t('ck.libCounting', '型のライブラリの並びを数えている…')
+      : t('ck.noDb', 'データベースを使えない（人の譜面との近さは出せない）');
     g.font = F(10); const w = g.measureText(msg).width + 10, xr = g.canvas.clientWidth - 28 * UI.s - w;
     g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(xr, y + 2, w, h - 4); g.fillStyle = lib.state === 'unavailable' ? '#ffb347' : css('--textdim'); g.fillText(msg, xr + 5, y + h / 2 + 1);
   }
   g.textBaseline = 'alphabetic';
 }
-const secAt = t => (C.res && C.D === S.D ? C.res.sections.find(s => t >= s.t0 && t < s.t1) : null);
+const secAt = tm => (C.res && C.D === S.D ? C.res.sections.find(s => tm >= s.t0 && tm < s.t1) : null);
 
-function hover(t) {
-  const s = secAt(t);
-  if (!s) return C.res ? '' : '区間ごとの数字を数えている…';
-  const r = C.res, lib = r.library, L = s.lib, ref = lib.ref, S_ = r.sections, out = [];
+// 重ねた時の数字（字下げの空白は訳の外）。区間の名前・書き込み・残すクリップの名前と訳（c.reason）・決めの場所と珍しさは利用者のデータか報告の字のまま
+function hover(tm) {
+  const s = secAt(tm);
+  if (!s) return C.res ? '' : t('ck.counting', '区間ごとの数字を数えている…');
+  const r = C.res, lib = r.library, L = s.lib, ref = lib.ref, S_ = r.sections, out = [], sep = t('ui.sep', '・');
   const nb = barIdx(s.b1 - 0.01) - barIdx(s.b0) + 1;
-  out.push(`${s.name}${s.tags.length ? '（' + s.tags.join('') + '）' : ''}　${fmt(s.t0)}〜${fmt(s.t1)}（拍 ${+s.b0.toFixed(2)}〜${+s.b1.toFixed(2)}・${nb}小節）`);
-  out.push('', `■ 人の譜面との近さ（ライブラリ: ${lib.label}${lib.songs ? '・' + lib.songs + ' 曲' : ''}）`);
-  if (lib.state === 'unavailable') out.push('  出せない: ' + (lib.error || 'データベースが無い'));
-  else if (lib.state === 'building') out.push('  ライブラリの並びを数えている…');
+  out.push(tf('ck.secHead', '{name}　{t0}〜{t1}（拍 {b0}〜{b1}・{bars}小節）', {name: s.tags.length ? tf('ck.secTags', '{name}（{tags}）', {name: s.name, tags: s.tags.join('')}) : s.name,
+    t0: fmt(s.t0), t1: fmt(s.t1), b0: +s.b0.toFixed(2), b1: +s.b1.toFixed(2), bars: nb}));
+  out.push('', lib.songs ? tf('ck.libHeadN', '■ 人の譜面との近さ（型のライブラリ: {label}・{n} 曲）', {label: lib.label, n: lib.songs})
+    : tf('ck.libHead', '■ 人の譜面との近さ（型のライブラリ: {label}）', {label: lib.label}));
+  if (lib.state === 'unavailable') out.push('  ' + tf('ck.libNa', '出せない: {err}', {err: lib.error || t('ck.noDbShort', 'データベースが無い')}));
+  else if (lib.state === 'building') out.push('  ' + t('ck.libCounting', '型のライブラリの並びを数えている…'));
   else if (L) {
-    const rq = q => (q ? `（人の譜面の${ref.beats}拍ごと: 10% ${pct1(q[0])}・中央 ${pct1(q[2])}・90% ${pct1(q[4])}）` : '');
-    out.push(`  4振りの並びが人の譜面（${lib.min_songs}曲以上）に出る割合 ${pct(L.hit4)}${rq(ref && ref.hit4)}${s.near == null ? '・並びが少なく色は付けない' : '＝色の濃さ（' + pct(LO) + ' 以下で薄い〜100% で濃い）'}`);
-    out.push(`  3振りの並びが出る割合 ${pct(L.hit3)}`);
-    out.push(`  よくある度（並びが出る曲の割合の中央値）4振り ${pct1(L.med4)}${rq(ref && ref.med4)}・3振り ${pct1(L.med3)}`);
-    if (L.rare.length) out.push('  人の譜面にほぼ無い並び（右手の形・列と段）: ' + L.rare.map(q => `${fmt(q.b * 60 / S.D.bpm - S.D.lead)} ${q.seq}（${q.songs} 曲）`).join('／'));
+    const rq = q => (q ? tf('ck.rq', '（人の譜面の{beats}拍ごと: 10% {p10}・中央 {p50}・90% {p90}）', {beats: ref.beats, p10: pct1(q[0]), p50: pct1(q[2]), p90: pct1(q[4])}) : '');
+    out.push('  ' + tf('ck.hit4', '4振りの並びが人の譜面（{min}曲以上）に出る割合 {p}{rq}{tail}', {min: lib.min_songs, p: pct(L.hit4), rq: rq(ref && ref.hit4),
+      tail: s.near == null ? t('ck.hit4NoColor', '・並びが少なく色は付けない') : tf('ck.hit4Color', '＝色の濃さ（{lo} 以下で薄い〜100% で濃い）', {lo: pct(LO)})}));
+    out.push('  ' + tf('ck.hit3', '3振りの並びが出る割合 {p}', {p: pct(L.hit3)}));
+    out.push('  ' + tf('ck.med', 'よくある度（並びが出る曲の割合の中央値）4振り {m4}{rq}・3振り {m3}', {m4: pct1(L.med4), rq: rq(ref && ref.med4), m3: pct1(L.med3)}));
+    if (L.rare.length) out.push('  ' + tf('ck.rare', '人の譜面にほぼ無い並び（右手の形・列と段）: {list}', {list: L.rare.map(q => tf('ck.rareItem', '{time} {seq}（{n} 曲）',
+      {time: fmt(q.b * 60 / S.D.bpm - S.D.lead), seq: q.seq, n: q.songs})).join(t('ck.slash', '／'))}));
   }
   if (lib.note) out.push('  ' + lib.note);
-  out.push('', '■ 曲の中での似かた（3振りの並びの重なり）');
-  const nm = i => `${S_[i].name}（${fmt(S_[i].t0)}）`;
-  if (s.same.length) out.push(`  同じ音楽の区間: ${s.same.map(nm).join('・')}` + (s.best_same ? `　一番近い ${nm(s.best_same.i)} ${pct(s.best_same.sim)}` : '　（並びが少なく比べられない）'));
-  else out.push('  同じ音楽の区間は無い（区間の名前・流れの表の記号で見る）');
-  if (s.i > 0) out.push(`  前の区間 ${nm(s.i - 1)} との重なり ${pct(s.prev_sim)}${s.prev_same_music ? '（同じ音楽）' : '（違う音楽）'}` +
-    (ref && ref.prev ? `（人の譜面の隣どうし: 中央 ${pct(ref.prev[2])}・90% ${pct(ref.prev[4])}）` : ''));
-  if (s.flags.includes('differ')) out.push(`  ≠ 同じ音楽なのに譜面が違う（一番近い同じ音楽の区間との重なりが ${pct(r.marks.same_low)} 未満・目安は仮）`);
-  if (s.flags.includes('mono')) out.push(`  ＝ 違う音楽なのに前の区間とほぼ同じ（重なり ${pct(r.marks.prev_high)} 以上・目安は仮）`);
-  out.push('', '■ 振り');
-  out.push(`  ノーツ ${s.notes}・1秒 ${s.nps}・両手 ${pct(s.double_rate)}・3振りの並びの種類 ${s.kinds3}`);
-  out.push(`  振りの交互の崩れ ${s.reset}（${s.pairs} のうち）・NLM の振りの警告と同じ決まり ${s.warn}・同じ手が 0.12 秒未満で続く ${s.fast}`);
+  out.push('', t('ck.simHead', '■ 曲の中での似かた（3振りの並びの重なり）'));
+  const nm = i => tf('ck.nm', '{name}（{time}）', {name: S_[i].name, time: fmt(S_[i].t0)});
+  if (s.same.length) out.push('  ' + tf('ck.same', '同じ音楽の区間: {list}{best}', {list: s.same.map(nm).join(sep),
+    best: s.best_same ? tf('ck.sameBest', '　一番近い {nm} {p}', {nm: nm(s.best_same.i), p: pct(s.best_same.sim)}) : t('ck.sameNoCmp', '　（並びが少なく比べられない）')}));
+  else out.push('  ' + t('ck.sameNone', '同じ音楽の区間は無い（区間の名前・流れの表の記号で見る）'));
+  if (s.i > 0) out.push('  ' + tf('ck.prev', '前の区間 {nm} との重なり {p}{kind}{ref}', {nm: nm(s.i - 1), p: pct(s.prev_sim),
+    kind: s.prev_same_music ? t('ck.sameMusic', '（同じ音楽）') : t('ck.diffMusic', '（違う音楽）'),
+    ref: ref && ref.prev ? tf('ck.prevRef', '（人の譜面の隣どうし: 中央 {p50}・90% {p90}）', {p50: pct(ref.prev[2]), p90: pct(ref.prev[4])}) : ''}));
+  if (s.flags.includes('differ')) out.push('  ' + tf('ck.differ', '≠ 同じ音楽なのに譜面が違う（一番近い同じ音楽の区間との重なりが {p} 未満・目安は仮）', {p: pct(r.marks.same_low)}));
+  if (s.flags.includes('mono')) out.push('  ' + tf('ck.mono', '＝ 違う音楽なのに前の区間とほぼ同じ（重なり {p} 以上・目安は仮）', {p: pct(r.marks.prev_high)}));
+  out.push('', t('ck.swingHead', '■ 振り'));
+  out.push('  ' + tf('ck.swingNums', 'ノーツ {notes}・1秒 {nps}・両手 {dbl}・3振りの並びの種類 {kinds}', {notes: s.notes, nps: s.nps, dbl: pct(s.double_rate), kinds: s.kinds3}));
+  out.push('  ' + tf('ck.swingBad', '振りの交互の崩れ {reset}（{pairs} のうち）・NLM の振りの警告と同じ決まり {warn}・同じ手が 0.12 秒未満で続く {fast}',
+    {reset: s.reset, pairs: s.pairs, warn: s.warn, fast: s.fast}));
   const lo = local(s);
   if (lo.dirs.length || lo.vars.length || lo.keep.length || lo.holes.length) {
-    out.push('', '■ 意思入れ・NLM で直した所');
-    if (lo.dirs.length) out.push(`  意思入れの指示 ${lo.dirs.length}${lo.motif ? '（同じ振りあり）' : ''}${lo.rest ? '（休みあり）' : ''}`);
-    if (lo.vars.length) out.push('  選んだ案: ' + lo.vars.map(v => '案 ' + v).join('・'));
-    if (lo.keep.length) out.push('  残すクリップ: ' + lo.keep.map(c => (c.label || c.id) + '（' + c.reason + '）').join('・'));
-    if (lo.holes.length) out.push('  NLM で消した所（空のまま）がある');
+    out.push('', t('ck.intentHead', '■ 意思入れ・NLM で直した所'));
+    if (lo.dirs.length) out.push('  ' + tf('ck.dirs', '意思入れの指示 {n}{extra}', {n: lo.dirs.length,
+      extra: (lo.motif ? t('ck.dirsMotif', '（同じ振りあり）') : '') + (lo.rest ? t('ck.dirsRest', '（休みあり）') : '')}));
+    if (lo.vars.length) out.push('  ' + tf('ck.vars', '選んだ案: {list}', {list: lo.vars.map(v => tf('ck.varItem', '案 {n}', {n: v})).join(sep)}));
+    if (lo.keep.length) out.push('  ' + tf('ck.keep', '残すクリップ: {list}', {list: lo.keep.map(c => tf('ck.keepItem', '{name}（{why}）', {name: c.label || c.id, why: c.reason})).join(sep)}));
+    if (lo.holes.length) out.push('  ' + t('ck.holes', 'NLM で消した所（空のまま）がある'));
   }
   const km = kimesIn(s);
-  if (km.length) out.push('', `■ 決め（珍しい型）${km.length}`, ...km.map(k => `  ${fmt(timeOf(k.b0))} ${k.place}・${k.hand === 1 ? '右' : '左'} ${k.seq_text}（${k.maps ?? '?'} 曲・${k.freq}）${k.gone ? '・今の譜面では型どおりでない' : ''}`));
-  if (S.view) out.push('', `（見ているのは ${diffText(S.view)}・数えたのは基準の ${diffText(S.D.base)} の譜面＝作り直す区間を選ぶ材料）`);
-  out.push('', C.notesOf === S.D.notes ? '（押すとこの区間を選ぶ）' : '（見ている譜面が変わった＝数え直している）');
+  if (km.length) out.push('', tf('ck.kimeBlock', '■ 決め（珍しい型）{n}', {n: km.length}), ...km.map(k => '  ' + tf('ck.kimeItem', '{time} {place}・{hand} {seq}（{maps} 曲・{freq}）{gone}',
+    {time: fmt(timeOf(k.b0)), place: kw(k.place), hand: k.hand === 1 ? t('ck.R', '右') : t('ck.L', '左'), seq: k.seq_text, maps: k.maps ?? '?', freq: kw(k.freq),
+     gone: k.gone ? t('ck.kimeItemGone', '・今の譜面では型どおりでない') : ''})));
+  if (S.view) out.push('', tf('ck.viewNote', '（見ているのは {view}・数えたのは基準の {base} の譜面＝作り直す区間を選ぶ材料）', {view: diffText(S.view), base: diffText(S.D.base)}));
+  out.push('', C.notesOf === S.D.notes ? t('ck.clickSel', '（押すとこの区間を選ぶ）') : t('ck.changed', '（見ている譜面が変わった＝数え直している）'));
   return out.join('\n');
 }
-function click(t, e) {
-  const s = secAt(t); if (!s) return false;
+function click(tm, e) {
+  const s = secAt(tm); if (!s) return false;
   tl.selectRange(s.b0, s.b1, e.shiftKey);
   return true;
 }
@@ -248,7 +275,7 @@ export function init(app) {
   tl.addOverlay('作った譜面', drawKime, {hover: kimeHover, click: kimeClick});   // 決めの場所
   on('work', () => {
     if (S.D && S.D !== C.D) { C.res = null; K.list = null; later(); }     // 曲を開いた
-    else if (S.D && libKey() !== C.libKey && C.res) later();   // ライブラリの設定を変えた
+    else if (S.D && libKey() !== C.libKey && C.res) later();   // 振りにくさを変えた（人の譜面の選び方が変わる）
   });
   on('chart', later);          // 譜面を読み直した・別の案や履歴の版を見ている（S.D.notes が入れ替わった）
   on('generated', later);

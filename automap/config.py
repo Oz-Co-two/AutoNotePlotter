@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """設定（PC ごとの場所・好み）の置き場所と読み書き（docs/アプリ仕様.md 21 節・2026-11-03）。
 
 配布物のふり（環境変数 AUTOMAP_AS_DIST＝同梱物の場所・tools/dist/checkset.py dev）: ソースのまま配布物と同じに動かす
@@ -13,9 +14,13 @@
 - setup_done: 初回の設定画面を終えた
 - update_check・update_skip・update_ng（アプリの更新・控えた急ぎと NG・app/update.py）・bs_levels・bs_playlists・mapper_name・bs_playlist_last（Beat Saber への書き出し）
 - nlm_exe・nlm_rating_exe・library_db・library_root・custom_levels・library_own・njs_auto・njs_offset・expand_step_pct（それぞれのモジュール）
+- lang: 画面の言語（言語の記号・無い・'auto'＝OS の表示言語・automap/i18n.py）。利用者の言語パックの置き場は lang_dir()
 """
+import itertools
 import json
 import os
+import threading
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,39 +67,117 @@ def path():
     return app_dir() / 'config.json'
 
 
-def load(p=None):
-    """設定 → dict（無い・読めない時は空）"""
+def lang_dir(p=None):
+    """利用者の言語パックの置き場（automap/i18n.py）: 設定ファイルと同じ場所の lang/（配布物は <LOCALAPPDATA>/AutoNotePlotter/lang/・
+    AUTOMAP_CONFIG の設定の写しはそのフォルダの lang/）。開発の PC（設定が app/config.local.json）は git の管理外の app/lang.local/。
+    同梱の訳（リポジトリの頭の lang/）はここへ写さない（読む時に重ねるだけ）"""
+    p = Path(p or path())
     try:
-        cfg = json.loads(Path(p or path()).read_bytes().decode('utf-8-sig'))
+        dev = p.resolve() == DEV.resolve()
+    except OSError:
+        dev = False
+    return ROOT / 'app' / 'lang.local' if dev else p.parent / 'lang'
+
+
+# 読み書きが重なった時（2026-12-06・docs/開発メモ/アプリのサーバーと守り.md）: Windows では、置き換え（os.replace）の最中に開くと
+# PermissionError になり（前は load が「設定が無い」＝空を返した）、読んでいる最中のファイルへの置き換えも PermissionError になる
+# （前は update が失敗した）。どちらも一瞬なので、少し待ってやり直す。update はプロセスの中で 1 つずつ（読んでから書くまでに
+# ほかの update が割り込むと、その変更が消えた）・一時ファイルの名前も呼び出しごとに別（同じ名前に 2 つが同時に書くと設定が壊れた）
+READ_WAIT = 1.0       # 在るのに開けない時に読み直す長さ（秒）
+REPLACE_WAIT = 5.0    # 置き換えを断られた時にやり直す長さ（秒）
+BAD_JSON_TRIES = 3    # 読み損ねた（JSON が途中まで・壊れている）時に読む回数（アプリの書き方では途中までは見えない＝手で直した時など）
+_LOCK = threading.RLock()
+_SEQ = itertools.count()
+
+
+def _pause(delay):
+    time.sleep(delay)
+    return min(delay * 2, 0.02)
+
+
+def _read(p):
+    """設定のファイル → (字, 読んだ中身) か None（本当に無い）。在るのに開けない時は READ_WAIT 秒まで、読み損ねた時は BAD_JSON_TRIES 回まで
+    読み直し、それでも駄目なら最後の例外（OSError・ValueError）を投げる"""
+    end, delay, bad = time.monotonic() + READ_WAIT, 0.002, 0
+    while True:
+        try:
+            raw = p.read_bytes().decode('utf-8-sig')
+            return raw, json.loads(raw)
+        except FileNotFoundError as e:
+            if not p.exists():
+                return None
+            err = e
+        except OSError as e:
+            err = e
+        except ValueError as e:
+            err, bad = e, bad + 1
+            if bad >= BAD_JSON_TRIES:
+                raise
+        if time.monotonic() >= end:
+            raise err
+        delay = _pause(delay)
+
+
+def _replace(tmp, p):
+    """os.replace。相手（読んでいる最中の別のスレッド・プロセス・ウイルス対策など）が開いていて断られた（PermissionError）時は
+    REPLACE_WAIT 秒までやり直す"""
+    end, delay = time.monotonic() + REPLACE_WAIT, 0.002
+    while True:
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+        delay = _pause(delay)
+
+
+def load(p=None):
+    """設定 → dict（無い時は空。在るのに開けない・読み損ねた時は少し待って読み直し、それでも駄目なら空）"""
+    try:
+        got = _read(Path(p or path()))
     except (OSError, ValueError):
         return {}
+    cfg = got[1] if got else {}
     return cfg if isinstance(cfg, dict) else {}
 
 
 def update(changes, p=None):
     """設定の項目を書く（値が None の項目は消す）。ほかの項目・字下げ・行の終わり（CRLF）はそのまま、一時ファイルに書いてから置き換える
-    （書いている途中で止まっても設定を壊さない）。設定が読めない時は書かない（ValueError）→ 書いた後の設定"""
+    （書いている途中で止まっても設定を壊さない）。設定が読めない時は書かない（ValueError）→ 書いた後の設定。
+    changes は {項目: 値} か、読んだ設定 → {項目: 値} の関数（読んだ値から決める変更＝ui_prefs に足す等。読んでから書くまでに
+    ほかの update が割り込まない・load が空を返した時に、ほかの項目を消した物で上書きしない）"""
     p = Path(p or path())
-    cfg, nl = {}, '\n'
-    if p.exists():
-        raw = p.read_bytes().decode('utf-8-sig')
+    with _LOCK:
         try:
-            cfg = json.loads(raw)
+            got = _read(p)
         except ValueError as e:
             raise ValueError(f'設定のファイル {p.name} を読めないので書かない（{e}）')
-        if not isinstance(cfg, dict):
-            raise ValueError(f'設定のファイル {p.name} の形が違うので書かない')
-        nl = '\r\n' if '\r\n' in raw else '\n'
-    for k, v in changes.items():
-        if v is None:
-            cfg.pop(k, None)
-        else:
-            cfg[k] = v
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + '.tmp')
-    with open(tmp, 'w', encoding='utf-8', newline='') as f:
-        f.write(json.dumps(cfg, ensure_ascii=False, indent=1).replace('\n', nl) + nl)
-    os.replace(tmp, p)
+        cfg, nl = {}, '\n'
+        if got is not None:
+            raw, cfg = got
+            if not isinstance(cfg, dict):
+                raise ValueError(f'設定のファイル {p.name} の形が違うので書かない')
+            nl = '\r\n' if '\r\n' in raw else '\n'
+        if callable(changes):
+            changes = changes(cfg)
+        for k, v in changes.items():
+            if v is None:
+                cfg.pop(k, None)
+            else:
+                cfg[k] = v
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_name(f'{p.name}.{os.getpid()}-{next(_SEQ)}.tmp')
+        try:
+            with open(tmp, 'w', encoding='utf-8', newline='') as f:
+                f.write(json.dumps(cfg, ensure_ascii=False, indent=1).replace('\n', nl) + nl)
+            _replace(tmp, p)
+        except BaseException:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
     return cfg
 
 

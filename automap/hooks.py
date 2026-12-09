@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """盛り上がりの繰り返し（フック）の候補を探す（docs/アプリ仕様.md 18 節・2026-11-02 利用者）。
 
 歌のくり返しのうち、曲の中で何回も出る一番盛り上がる所（桃源郷の「アイロニー」・BURN の「バーン」のような所）を、同じ振りの
@@ -16,7 +17,7 @@ BURN「バーン」11 回（2 拍）＝上位の組が 10 回を頭から 1 拍�
 """
 import numpy as np
 
-from . import music, rhythm
+from . import music, namewords, rhythm
 
 SHIFTS = (0, 1, 2, 10, 11)   # 比べる半音のずらし（転調した所・画面の「似た所を探す」と同じ）
 W_MEL = 0.7                  # 歌の音名の重み（残りは伴奏の和音）
@@ -37,7 +38,7 @@ def _feats(F):
 
 def _pairs(M, A, v):
     """拍どうしの近さ {k: (歌, 伴奏)}（種の側を k 半音上げて比べる＝後ろの回が k 半音上に転調していれば k で合う）"""
-    return {k: (np.roll(M, k, axis=1) @ M.T, np.roll(A, k, axis=1) @ A.T) for k in SHIFTS}
+    return {k: (music._gram(np.roll(M, k, axis=1), M), music._gram(np.roll(A, k, axis=1), A)) for k in SHIFTS}   # BLAS を使わない（music._gram の訳）
 
 
 def _diag_sum(X, L):
@@ -75,7 +76,7 @@ def _per_beat(n, bars, blocks, markers, sing_bar):
     chorus = np.zeros(n)
     secs = rhythm.sections_from_markers(markers or [], n)
     for s in secs:
-        if 'サビ' in s.name:
+        if namewords.is_chorus(s.name):   # 「サビ」か単語の chorus（Pre-chorus を除く）
             chorus[int(s.b0):int(min(n, s.b1))] = 1
     bars = np.asarray(bars)
     bi = np.clip(np.searchsorted(bars, np.arange(n), side='right') - 1, 0, max(0, len(sing_bar) - 1))

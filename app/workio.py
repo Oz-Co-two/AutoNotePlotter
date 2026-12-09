@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """付けた指示の読み込み（控えた作業ファイル・履歴の版・前の形式の意思入れの表から選んで足す）と、全部外す。
 server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モジュール。OUT 等は呼ばれた時に ctx から読む＝--out で変えられる）。
 
@@ -6,7 +7,8 @@ server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モ
 - 作業ファイル: <OUT>/<曲>.*.automap.json（今の結果のファイルの作業ファイルは除く）
 - 前の形式: <OUT>/<曲>.intent.json（聞き比べのページで作った表。server.default_work と同じ変換）
 - 履歴: <OUT>/.history/<曲>/<曲>.<版>.automap.json（app/versions.py の版。同じ中身の版は新しい1つだけ）
-中身（GET /api/workio/source?file=&src=<OUT からの場所>）は作業ファイルの形（ranges・line・auto_rest・library・amount）にして返す。
+中身（GET /api/workio/source?file=&src=<OUT からの場所>）は作業ファイルの形（ranges・line・auto_rest・amount・place）にして返す
+（前の型のライブラリの設定 library は 2026-11-28 に除いた＝運ばない）。
 区間・量のラインの点は拍で持っているので、読み込む物の目盛り（BPM・無音追加・テンポパート）が今の曲と違う時だけ、秒で合わせ直す
 （作業ファイルは隣の .nlmf、前の形式は表の bpm・lead_ms から。分からない時はそのまま）。
 足す・置き換える・全部外すは画面（js/workio.js）が作業ファイルに入れる（作業ファイルの正は画面＝commit で Ctrl+Z で戻せる）。
@@ -17,13 +19,19 @@ import json
 import time
 from pathlib import Path
 
-from automap import nlmf
+from automap import library_setting, nlmf
+from automap.i18n import T
 from names import rel_parts  # noqa: E402  （app/names.py）
 
 C = None                 # server モジュール（routes で受け取る）
 SAVED = 'saved'          # 控えの置き場（<OUT>/saved/ の下・何段でも）
 KIND_ORDER = {'saved': 0, 'out': 1, 'legacy': 2, 'history': 3}
-KIND_TEXT = {'saved': '控え', 'out': '作業ファイル', 'legacy': '前の形式の表', 'history': '履歴の版'}
+
+
+def kind_text(kind):
+    """読み込める物の種類 → 画面の名前（今の言語）"""
+    return {'saved': T('srv.wio.kind.saved', '控え'), 'out': T('srv.wio.kind.out', '作業ファイル'), 'legacy': T('srv.wio.kind.legacy', '前の形式の表'),
+            'history': T('srv.wio.kind.history', '履歴の版')}[kind]
 EMPTY_REST = {'on': False, 'b': None}
 
 
@@ -66,13 +74,20 @@ def legacy_work(d):
             'auto_rest': d.get('auto_rest') or dict(EMPTY_REST)}
 
 
+def _place(p):
+    """作業ファイルの place → 読み込みに使う形（振りにくさ place.tough の 0 でない段だけ・無ければ None）。前は「置き方の決まり」の
+    side・skew だけを運び、振りにくさを運ばなかった（読み込むと今の振りにくさが 0 に戻った）。side・skew は 2026-11-26 に段へまとめた＝運ばない"""
+    t = library_setting.place_tough({'place': p})
+    return {'tough': t} if t else None
+
+
 def app_work(d):
     """作業ファイル（.automap.json）→ 読み込みに使う項目だけ"""
     return {'ranges': _ranges(d.get('ranges')),
             'line': [{'b': k['b'], 'k': k['k'], 'smooth': bool(k.get('smooth'))} for k in d.get('line') or []],
             'auto_rest': d.get('auto_rest') or dict(EMPTY_REST),
-            'library': d.get('library') or None,
-            'amount': d.get('amount') if (d.get('amount') or {}).get('mode') not in (None, 'auto') else None}
+            'amount': d.get('amount') if (d.get('amount') or {}).get('mode') not in (None, 'auto') else None,
+            'place': _place(d.get('place'))}   # 振りにくさ（place.tough・前の side・skew のチェックは読まない）
 
 
 # ---- 目盛り（BPM・無音追加・テンポパート） ----
@@ -170,7 +185,7 @@ def _work_of(f, song):
 
 
 def _digest(w):
-    body = {k: w.get(k) for k in ('ranges', 'line', 'auto_rest', 'library', 'amount')}
+    body = {k: w.get(k) for k in ('ranges', 'line', 'auto_rest', 'amount', 'place')}
     return hashlib.sha1(json.dumps(body, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
@@ -186,17 +201,18 @@ def _entry(f, kind, p, d, w):
     rel = f.resolve().relative_to(out)
     st = f.stat()
     at = d.get('saved') or d.get('maker_at') or d.get('made') or time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(st.st_mtime))
-    e = {'src': rel.as_posix(), 'kind': kind, 'kind_text': KIND_TEXT[kind], 'name': f.name,
+    e = {'src': rel.as_posix(), 'kind': kind, 'kind_text': kind_text(kind), 'name': f.name,
          'where': '/'.join(rel.parts[:-1]) or '.', 'at': str(at).replace('T', ' ')[:19], 'ts': st.st_mtime,
          'n': len(w['ranges']), 'line': len(w['line']),
          'groups': sorted({(r['set'].get('motif') or {}).get('group') for r in w['ranges']
                            if (r['set'].get('motif') or {}).get('group') and not r['set'].get('rest')}),
-         'auto_rest': bool((w.get('auto_rest') or {}).get('on')), 'library': bool(w.get('library')),
-         'amount': bool(w.get('amount')), 'legacy': _is_legacy(f, song)}
+         'auto_rest': bool((w.get('auto_rest') or {}).get('on')),
+         'amount': bool(w.get('amount')), 'place': bool(w.get('place')), 'legacy': _is_legacy(f, song)}
     if kind == 'history':
         vid = f.name[len(song) + 1:-len('.automap.json')]
         h = _hist_index(p).get(vid) or {}
-        e['title'] = h.get('title') or ''
+        import versions   # noqa: E402  （app/versions.py・版の「したこと」を今の言語で＝控えは日本語のまま）
+        e['title'] = versions.title_text(h) if h.get('title') else ''
         e['at'] = h.get('at') or e['at']
         e['ts'] = h.get('ts') or e['ts']
         e['vid'] = vid
@@ -255,7 +271,7 @@ def read_source(p, src):
     f = _out().joinpath(*parts) if parts else None
     kind = _allowed(f, p) if f is not None else None
     if not kind:
-        raise ValueError('読み込めない場所（この曲の控え・作業ファイル・履歴・前の形式の表だけ）')
+        raise ValueError(T('srv.wio.badSrc', '読み込めない場所（この曲の控え・作業ファイル・履歴・前の形式の表だけ）'))
     d, w = _work_of(f, song)
     g_src = _src_grid(f, song, d)
     try:
@@ -267,11 +283,12 @@ def read_source(p, src):
         w = regrid(w, g_src, g_cur)
     note = ''
     if moved:
-        note = (f'目盛りが今の曲と違う（BPM {g_src["bpm"]:g}・無音追加 {g_src["lead"] * 1000:.0f}ms → BPM {g_cur["bpm"]:g}・'
-                f'無音追加 {g_cur["lead"] * 1000:.0f}ms）ので、区間と量のラインの点を元の音源の同じ秒に合わせ直した（小節の頭からずれる所がある）')
+        note = T('srv.wio.regrid', '目盛りが今の曲と違う（BPM {bpm0}・無音追加 {lead0}ms → BPM {bpm1}・無音追加 {lead1}ms）ので、'
+                 '区間と量のラインの点を元の音源の同じ秒に合わせ直した（小節の頭からずれる所がある）',
+                 bpm0=f'{g_src["bpm"]:g}', lead0=f'{g_src["lead"] * 1000:.0f}', bpm1=f'{g_cur["bpm"]:g}', lead1=f'{g_cur["lead"] * 1000:.0f}')
     elif g_src is None:
-        note = '読み込む物の目盛りが分からない（隣に .nlmf が無い）ので、拍のまま入れる'
-    return dict(w, src=f.resolve().relative_to(_out()).as_posix(), kind=kind, kind_text=KIND_TEXT[kind], name=f.name,
+        note = T('srv.wio.noGrid', '読み込む物の目盛りが分からない（隣に .nlmf が無い）ので、拍のまま入れる')
+    return dict(w, src=f.resolve().relative_to(_out()).as_posix(), kind=kind, kind_text=kind_text(kind), name=f.name,
                 legacy=_is_legacy(f, song), grid_src=g_src, grid_cur=g_cur, regrid=moved, grid_note=note)
 
 

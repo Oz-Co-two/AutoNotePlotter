@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """作業の「やめる」（app/server.cancel_job・2026-11-03 利用者「譜面造りの途中でキャンセル出来るようなボタン」）: 作り直しは compose を止めて
 結果のファイル・報告・書いた時の指紋を作り直しの前に戻す（保存の途中で止めても壊れない）・履歴に残さない。別の案は案ごとの作り直しを
 全部止め、作りかけの案を残さない。compose は小さな台本に置き換える"""

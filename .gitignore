@@ -7,6 +7,10 @@ __pycache__/
 htmlcov/
 /out/
 CLAUDE.local.md
+# CLAUDE.local.md から分けた前の作業の記録（この PC の場所を含む・毎回は読み込まない）
+CLAUDE.local.記録.md
+# Claude Code のこの PC だけの設定（案内の規則 .claude/rules/ は管理する）
+.claude/settings.local.json
 # 曲・譜面（再配布になる・個人の物）
 *.mp3
 *.ogg
@@ -22,3 +26,6 @@ CLAUDE.local.md
 
 # アプリの環境ごとの設定（NLM の場所など）
 app/config.local.json
+
+# 開発の PC の利用者の言語パック（設定が app/config.local.json の時の置き場・automap/config.lang_dir）
+app/lang.local/

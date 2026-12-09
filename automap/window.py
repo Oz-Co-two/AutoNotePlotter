@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """選んだ区間だけ作り直す時（compose --only）の流れの計算を、区間の前後だけで行う（docs/アプリ仕様.md 9 節・2026-11-09）。
 
 区間の外は結果のファイルの今の譜面のまま＝残したノーツで、流れの計算には決めたノーツ（__main__._kept_hits・重み KEPT_FIX_W）として
@@ -58,11 +59,12 @@ def _fixed_notes(evs):
     return [{'beat': ev.beat, 'x': x, 'y': y, 'c': c, 'd': d} for ev in evs for c, (x, y, d) in sorted(ev.fix.items())]
 
 
-def generate(events, hits, style, only, tempo, init=None, pre=(), margin=MARGIN):
+def generate(events, hits, style, only, tempo, init=None, pre=(), margin=MARGIN, bars=None):
     """区間の前後だけで流れの計算 → (曲の全部のノーツ [{beat, x, y, c, d}], 減点の合計（窓の中）, 窓の拍 (始まり, 終わり))。
     hits＝events と同じ並びの打点（残したノーツは kept）。init＝曲の頭から計算する時の始まり（「ここから」の flow.init_from）・
     pre＝「ここから」より前の残したノーツ（窓の頭の振りを引き継ぐ元に足す）。窓の外の打点が残したノーツでない（決めた置き方が無い）
-    時は全部で計算する"""
+    時は全部で計算する。bars＝前の小節の居場所に寄せる時の小節（flow.init_from の bars）: 窓の頭の前の残したノーツから手ごとの
+    小節の居場所も引き継ぐ（全部で計算した時、窓の頭までの残したノーツは決めた置き方のまま数えられる＝同じ居場所）"""
     kept = [bool(getattr(h, 'kept', False)) for h in hits]
     i0, i1 = bounds(events, kept, only, margin)
     outside = events[:i0] + events[i1:]
@@ -70,7 +72,7 @@ def generate(events, hits, style, only, tempo, init=None, pre=(), margin=MARGIN)
         gen, cost = flow.generate(events, style, init=init)
         return gen, cost, (events[0].beat if events else only[0], events[-1].beat if events else only[1])
     if i0 > 0:
-        init = flow.init_from(list(pre) + _fixed_notes(events[:i0]), tempo)
+        init = flow.init_from(list(pre) + _fixed_notes(events[:i0]), tempo, bars=bars, home_min=style.home_min)
     got, cost = flow.generate(events[i0:i1], style, init=init)
     out = _fixed_notes(events[:i0]) + got + _fixed_notes(events[i1:])
     out.sort(key=lambda n: (n['beat'], n['c']))

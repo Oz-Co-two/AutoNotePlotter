@@ -1,7 +1,18 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 作った譜面の★（js/rating.js）の見た目 */
-#starInfo.rating{white-space:nowrap;cursor:help;margin-left:.2rem}
+/* ★と内訳（Pass・Tech・Acc）は横に並べ、入らない時は内訳から次の行へ折り返す（内訳の中も 1 つずつ折り返す＝欄の外へはみ出さない） */
+#starInfo.rating{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;column-gap:.6em;max-width:100%;
+  white-space:nowrap;cursor:help;margin-left:.2rem}
 #starInfo.rating b{color:var(--accent2);font-weight:700}
+#starInfo.rating .rtMain{white-space:nowrap}
 #starInfo.rating .lib{margin-left:.2rem}
 #starInfo.rating.over b,#starInfo.rating.under b{color:var(--red)}
 #starInfo.rating.busy,#starInfo.rating.stale{opacity:.55}
+/* 「測っている」の印 busy は、画面全体の読み込み中の札（app.css の .busy＝隠す・全面に重ねる）と同じ名前＝ここでは打ち消す
+   （前は測っている間★の欄ごと消えていた・2026-11-26） */
+#starInfo.rating.busy{position:static;inset:auto;z-index:auto;background:none;cursor:help}
 #starInfo.rating.bad{color:var(--red)}
+/* 内訳（展開の窓の表の中でも使う） */
+.rtParts{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;column-gap:.55em;font-size:.84em;color:var(--textdim);font-variant-numeric:tabular-nums}
+.rtP{white-space:nowrap}
+.rtP i{font-style:normal;color:var(--textmute)}

@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 譜面づくりのアプリの見た目。色は NLM（css/base.css）にそろえ、強調の色（--accent）は BLNEXT（play-list の web/css/base.css）と同じ緑
    （2026-11-09 利用者「紫の基調を BLNEXT と同じ緑に」・前は #8160e3）。大きさは --u（表示の大きさ・既定 1.25）に合わせる＝1rem は 13px × --u
    --accent: 主なボタン・選んだ物 / --on-accent: その上の文字（緑の上の白は読みにくい） / --accent-text: 暗い地の上の字・線 / --accent-soft: 選んだ行の地
@@ -53,9 +54,16 @@ header#top .logo{color:var(--accent-text)}
 #top #song{width:14rem;text-overflow:ellipsis}
 #top #viewDiff{max-width:10.5rem;text-overflow:ellipsis}
 #top #libBtn,#top #importBtn,#top #expandBtn{max-width:15rem;overflow:hidden;text-overflow:ellipsis}
-#top #libBtn{max-width:12rem}
+#top #libBtn{max-width:16rem}   /* 「量と難しさ・量 ★6.5〜8.5・振り +1」（2026-11-28 に「ライブラリ」から名前が長くなった） */
 #top #fileInfo{max-width:24rem;overflow:hidden;text-overflow:ellipsis}
 #top #genState{flex:1 1 0;min-width:5rem;text-align:right;overflow:hidden;text-overflow:ellipsis}
+/* 日本語でない画面（英語のボタンの字が長い・2026-12-06）: 1920px・表示の大きさ 125% で 1 段に入れる＝ボタンの内側の左右の余白と、まとまりの間・
+   まとまりの中の間を少し詰める（字の大きさは変えない・日本語の画面は前のまま）。空の #viewNote は間だけ取るので隠す。
+   それでも入らない時（派生を見ている・更新の知らせ・長い言葉の言語）はまとまりごとに 2 段に折り返す（上の決まりのまま） */
+html:not([lang="ja"]) #top{gap:.6rem}
+html:not([lang="ja"]) #top .grp{gap:.3rem}
+html:not([lang="ja"]) #top :where(button:not(.big)){padding:.25rem .45rem}
+html:not([lang="ja"]) #top .viewNote:empty{display:none}
 button.big{width:3rem;font-size:1.15rem;padding:.2rem 0}
 .time{font-variant-numeric:tabular-nums;color:var(--textdim)}
 #top .time{min-width:12.5rem}
@@ -98,6 +106,10 @@ button.big{width:3rem;font-size:1.15rem;padding:.2rem 0}
 .bar{display:flex;gap:.4rem;align-items:center;margin:.4rem 0}
 .bar.wrap{flex-wrap:wrap}
 .bar.act{position:sticky;bottom:0;background:var(--panel);padding:.45rem 0 .15rem;flex-wrap:wrap}
+/* 日本語でない画面（2026-12-06）: 右の欄の下のボタン 4 つ（Add to selection・Update this instruction・Delete・Cancel）を既定の幅で 1 段に
+   （ボタンの内側の左右の余白と間を詰める・日本語は前のまま） */
+html:not([lang="ja"]) #insp .bar.act{gap:.3rem}
+html:not([lang="ja"]) #insp .bar.act button{padding-left:.45rem;padding-right:.45rem}
 details{border-top:1px solid var(--outline);padding:.25rem 0}
 summary{cursor:pointer;color:var(--textdim);font-weight:700;padding:.25rem 0}
 .row{display:flex;align-items:flex-start;gap:.45rem;margin:.3rem 0}
@@ -137,11 +149,19 @@ summary{cursor:pointer;color:var(--textdim);font-weight:700;padding:.25rem 0}
 .pvBar .ck{display:flex;align-items:center;gap:.3rem}
 #pvPlay{display:inline-flex;align-items:center;gap:.5rem;white-space:nowrap}
 #pvPlay #time{min-width:0;width:11.5rem;font-size:1rem}
+/* 日本語でない画面（英語の「beat」・パートの名前が長い）: 時刻の欄を少し詰め、1280px・表示の大きさ 125% でパートのボタンを 1 段目に収める（3D の欄の上の段を 2 段に・日本語は前のまま） */
+html:not([lang="ja"]) #pvPlay #time{width:11.2rem}
 #pvPlay .stem{padding:.1rem .5rem}
 #pvPlay .vol input[type=range]{width:4.2rem}
 .pvSep{align-self:stretch;width:1px;background:var(--outline);margin:.1rem 0}
 #pvMore{display:inline-flex;gap:.6rem;align-items:center}
 #pvMoreBtn{display:none;padding:.05rem .6rem}
+/* 日本語でない画面（2026-12-06）: 1920px・表示の大きさ 125% で「音の設定」のボタンが 2 段目に落ちた（英語のパートの名前・ボタンの字が長い）＝
+   間・ボタンの内側の左右の余白を少し詰める（字の大きさは変えない・日本語は前のまま）＋英語のボタンの字を「Sound ▾」に（en.json の pv.more） */
+html:not([lang="ja"]) .pvBar{gap:.4rem}
+html:not([lang="ja"]) #pvPlay{gap:.35rem}
+html:not([lang="ja"]) #pvPlay .stem{padding-left:.35rem;padding-right:.35rem}
+html:not([lang="ja"]) #pvTry,html:not([lang="ja"]) #pvMoreBtn{padding-left:.45rem;padding-right:.45rem}
 .pvBar.tight #pvMoreBtn{display:inline-block}
 .pvBar.tight #pvMore{display:none;position:absolute;top:calc(100% + .25rem);right:.5rem;z-index:20;flex-wrap:wrap;max-width:calc(100% - 1rem);
   background:rgba(25,25,25,.97);border:1px solid var(--widget2);border-radius:.55rem;padding:.45rem .7rem;box-shadow:0 6px 20px #000c}
@@ -264,13 +284,16 @@ summary{cursor:pointer;color:var(--textdim);font-weight:700;padding:.25rem 0}
 #genState{cursor:default}
 /* 未反映の意思入れの知らせ（js/pending.js・3D の窓の中だけ＝ほかの操作はそのまま） */
 #pvWrap{position:relative}
-#pend{display:none;pointer-events:auto;max-width:min(27rem,100%);min-height:0;overflow-y:auto}   /* 3D の中の右上の列（#pvSide・★の札の下） */
-.pendBox{background:rgba(25,25,25,.95);border:2px solid #ffb347;border-radius:.6rem;padding:.5rem .75rem .55rem;font-size:.92rem;box-shadow:0 6px 22px #000c}
+/* 3D の中の右上の列（#pvSide・★の札の下）。字が長い時は字の所（.pendBody）だけを中で送り、ボタン（.pendBtns）はいつも見える
+   （2026-11-30・前は知らせ全体を送る形で、3D の窓の下の端でボタンが切れた）。#pend の display は pending.js が flex にする */
+#pend{display:none;flex-direction:column;pointer-events:auto;max-width:min(27rem,100%);min-height:0;overflow:hidden}
+.pendBox{display:flex;flex-direction:column;min-height:0;max-height:100%;background:rgba(25,25,25,.95);border:2px solid #ffb347;border-radius:.6rem;padding:.5rem .75rem .55rem;font-size:.92rem;box-shadow:0 6px 22px #000c}
+.pendBody{min-height:0;flex:0 1 auto;overflow-y:auto;overscroll-behavior:contain}
 .pendHead{font-weight:700;color:#ffcf80}
 .pendWhat{color:var(--textdim);margin:.15rem 0}
 .pendWhere a{color:#9fc4ff;cursor:pointer;text-decoration:underline;margin-right:.25rem;white-space:nowrap}
 .pendNote{color:#ffb347;font-size:.88rem;margin:.15rem 0}
-.pendBtns{display:flex;gap:.45rem;justify-content:flex-end;margin-top:.4rem}
+.pendBtns{flex:none;display:flex;gap:.45rem;justify-content:flex-end;margin-top:.4rem}
 .pendTag{background:rgba(25,25,25,.92);border:2px solid #ffb347;color:#ffcf80;border-radius:1rem;padding:.1rem .7rem;font-size:.88rem;font-weight:700}
 .pendTag.dim{display:inline-block;border-color:var(--widget2);color:var(--textmute);font-weight:400}
 #gen.pending{box-shadow:0 0 0 2px #ffb347}
@@ -303,3 +326,7 @@ body.dfLock #insp > :not(.lockCover),body.dfLock #iList{pointer-events:none;opac
 body.dfLock .lockable{opacity:.35;filter:grayscale(1);cursor:not-allowed}
 body.dfLock label:has(> .lockable){opacity:.35;cursor:not-allowed}
 body.dfLock .viewNote{font-weight:700}
+
+/* 量 + を付けたのに増やせなかった区間の案内（inspector.js の refreshShort・2026-11-30）: 「元にする音」の行の下・足すと増える音のボタンを橙の枠で */
+#insp .shortHint{margin:2px 0 6px;padding:6px 8px;border-left:3px solid #ffb347;background:rgba(255,179,71,.10);color:#ffd8a8;line-height:1.5}
+#insp button.nudge{outline:2px solid #ffb347;outline-offset:1px}

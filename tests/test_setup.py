@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """準備と設定（app/setup.py・automap/config.py）: 設定の置き場所・起動のたびの確かめ・作業の場所・音を分ける部品（入れる作業・続きから）"""
 import json
 import sys
@@ -30,6 +31,108 @@ def test_config_path_and_update(monkeypatch, tmp_path):
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'lad'))
     monkeypatch.setattr(config, 'DEV', tmp_path / 'none.json')
     assert config.path() == tmp_path / 'lad' / 'AutoNotePlotter' / 'config.json'   # 配布物＝使う人ごとの場所
+
+
+def _flaky(monkeypatch, target, name, fails, exc):
+    """target.name を、初めの fails 回だけ exc を投げる物に替える → 呼ばれた回数の入れ物"""
+    real, n = getattr(target, name), {'calls': 0}
+
+    def f(*a, **k):
+        n['calls'] += 1
+        if n['calls'] <= fails:
+            raise exc
+        return real(*a, **k)
+    monkeypatch.setattr(target, name, f)
+    return n
+
+
+def test_config_load_waits_while_replaced(monkeypatch, tmp_path):
+    """在るのに開けない（Windows で別のスレッド・プロセスが置き換えている最中＝PermissionError）時は読み直す・本当に無い時はすぐ空・
+    壊れた設定は数回読んで空（update は書かない）。2026-12-06 の通しの確かめで、画面の覚えを書いている最中にリプレイを開くと
+    設定が空に見え、PC の本物のリプレイの置き場を探して「リプレイが見つかりません」になった"""
+    p = tmp_path / 'c.json'
+    p.write_text('{"bl_replays": "x", "keep": 1}\n', encoding='utf-8')
+    n = _flaky(monkeypatch, type(p), 'read_bytes', 3, PermissionError(13, 'Permission denied'))
+    assert config.load(p) == {'bl_replays': 'x', 'keep': 1} and n['calls'] == 4
+    monkeypatch.undo()
+    n = _flaky(monkeypatch, type(p), 'read_bytes', 0, None)
+    assert config.load(tmp_path / 'none.json') == {} and n['calls'] == 1   # 本当に無い＝待たない
+    p.write_text('{"keep": ', encoding='utf-8')
+    n['calls'] = 0
+    assert config.load(p) == {} and n['calls'] == config.BAD_JSON_TRIES
+    with pytest.raises(ValueError, match='読めない'):
+        config.update({'a': 1}, p)
+    assert p.read_text(encoding='utf-8') == '{"keep": '
+    monkeypatch.undo()
+    monkeypatch.setattr(config, 'READ_WAIT', 0.05)   # 開けないままなら諦める（空）
+    _flaky(monkeypatch, type(p), 'read_bytes', 10 ** 9, PermissionError(13, 'Permission denied'))
+    assert config.load(p) == {}
+
+
+def test_config_update_retries_replace_and_cleans_tmp(monkeypatch, tmp_path):
+    """置き換えを断られた（読んでいる最中の相手がいる＝PermissionError）時はやり直す・諦めた時も一時ファイルを残さない"""
+    p = tmp_path / 'c.json'
+    p.write_bytes(b'{\r\n "keep": 1\r\n}\r\n')
+    n = _flaky(monkeypatch, config.os, 'replace', 2, PermissionError(5, 'Access is denied'))
+    assert config.update({'a': 1}, p) == {'keep': 1, 'a': 1} and n['calls'] == 3
+    raw = p.read_bytes().decode('utf-8')
+    assert json.loads(raw) == {'keep': 1, 'a': 1} and raw.count('\r\n') == raw.count('\n') and not list(tmp_path.glob('*.tmp'))
+    monkeypatch.undo()
+    monkeypatch.setattr(config, 'REPLACE_WAIT', 0.05)
+    _flaky(monkeypatch, config.os, 'replace', 10 ** 9, PermissionError(5, 'Access is denied'))
+    with pytest.raises(PermissionError):
+        config.update({'b': 2}, p)
+    assert json.loads(p.read_text(encoding='utf-8')) == {'keep': 1, 'a': 1} and not list(tmp_path.glob('*.tmp'))
+
+
+def test_config_update_with_function(tmp_path):
+    """読んだ設定から変更を決める形（ui_prefs に足す等）＝読んだ物はファイルの中身"""
+    p = tmp_path / 'c.json'
+    p.write_text('{"ui_prefs": {"automap-a": 1}, "keep": true}\n', encoding='utf-8')
+    got = config.update(lambda cfg: {'ui_prefs': {**cfg['ui_prefs'], 'automap-b': 2}, 'keep': None}, p)
+    assert got == {'ui_prefs': {'automap-a': 1, 'automap-b': 2}} and config.load(p) == got
+
+
+def test_config_read_and_write_at_once(monkeypatch, tmp_path):
+    """読み書きを重ねても、load は中身のある設定を返し・同時の update で項目が消えず・設定が壊れない（スレッドで重ねる。
+    待ちの長さは CPU が混んでいても足りるように長くする＝答えは時間に頼らない）。直す前のコードはこの形で毎回落ちた
+    （update の PermissionError・load の空・同じ一時ファイルの名前に 2 つが書いて設定が壊れた）"""
+    import threading
+    monkeypatch.setattr(config, 'READ_WAIT', 60.0)
+    monkeypatch.setattr(config, 'REPLACE_WAIT', 60.0)
+    p = tmp_path / 'c.json'
+    p.write_text(json.dumps({'bl_replays': 'x', 'ui_prefs': {}}), encoding='utf-8')
+    done, bad, errs = threading.Event(), [], []
+    N, W = 20, 3
+
+    def read():
+        while not done.is_set():
+            c = config.load(p)
+            if c.get('bl_replays') != 'x':
+                bad.append(c)
+            time.sleep(0.001)   # 続けて読み続けると、書く側が置き換えの順番を待つだけで遅くなる（答えは変わらない）
+
+    def write(i):
+        try:
+            for j in range(N):
+                config.update({f'k{i}': j}, p)
+                config.update(lambda cfg: {'ui_prefs': {**cfg['ui_prefs'], f'automap-{i}': j}}, p)
+        except Exception as e:   # noqa: BLE001
+            errs.append(repr(e))
+
+    rs = [threading.Thread(target=read) for _ in range(2)]
+    ws = [threading.Thread(target=write, args=(i,)) for i in range(W)]
+    for t in rs + ws:
+        t.start()
+    for t in ws:
+        t.join()
+    done.set()
+    for t in rs:
+        t.join()
+    assert not errs and not bad[:3]
+    got = json.loads(p.read_text(encoding='utf-8'))
+    assert got == {'bl_replays': 'x', 'ui_prefs': {f'automap-{i}': N - 1 for i in range(W)}, **{f'k{i}': N - 1 for i in range(W)}}
+    assert not list(tmp_path.glob('*.tmp'))
 
 
 class FakeSep:
@@ -72,6 +175,7 @@ def S(monkeypatch, tmp_path):
     fake = FakeSep()
     monkeypatch.setattr(setup, '_sep_mod', lambda: fake)
     monkeypatch.setattr(setup, 'library_state', lambda: {'ok': True, 'path': 'x', 'dist': True})
+    monkeypatch.setattr(setup, 'box_state', lambda: {'ok': True, 'path': 'x', 'bundled': True, 'dist': True})   # tests/test_box_dist.py が本物を見る
     rat = {'ok': True, 'path': 'nlm-rating.exe', 'version': '0.2.0', 'bundled': True}
     monkeypatch.setattr(setup, 'rating_state', lambda: dict(rat))
     monkeypatch.setattr(setup, 'DEV_SEP', tmp_path / 'no-venv-sep' / 'python.exe')
@@ -127,6 +231,10 @@ def test_sep_pending_resume_and_runner(S):
     st = S.setup.status(S.ctx)
     assert st['need_setup'] and not st['sep']['ok'] and st['sep']['missing']
     S.fake.done.add(d)
+    S.setup.box_state = lambda: {'ok': False, 'path': 'x', 'why': '手本の箱の表が無い（x）'}   # 手本の箱の表も必須（2026-11-28・作り直しが止まる）
+    st = S.setup.status(S.ctx)
+    assert not st['ready'] and st['need_setup'] and st['sep']['ok'] and not st['box']['ok']
+    S.setup.box_state = lambda: {'ok': True, 'path': 'x', 'bundled': True, 'dist': True}
     S.setup.rating_state = lambda: {'ok': False, 'path': None, 'why': '無い'}   # ★を測る部品も必須（2026-11-03 利用者）
     st = S.setup.status(S.ctx)
     assert not st['ready'] and st['need_setup'] and st['sep']['ok']

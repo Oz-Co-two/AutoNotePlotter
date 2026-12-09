@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """同じ音楽の区間（自動の同じ振り・automap/repeat.py）の組と各回の範囲を、帯「作った譜面」に重ねて出すための受け口（2026-11-11 利用者
 「繰り返しの箇所が具体的にどこなのか譜面のラインで見たい。その上で難易度展開でその繰り返しをどう展開しているか確認したい」）。
 server.py の connect() が routes(ctx) を呼んでつなぐ。画面は app/static/js/repeats.js。

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """別の案と履歴（docs/アプリ仕様.md 8 節の3・4）: 選んだ区間で別の案を作って見比べて選ぶ・作り直すたびに控えを取って戻す。
 server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モジュール。作り直しの前後は ctx.BEFORE_GENERATE・AFTER_GENERATE）。
 
@@ -13,10 +14,10 @@ server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モ
   ＝作業ファイルの区間の指示「案 k」と同じ口なので、選んだ後に全部を作り直しても区間のテーマは案 k のまま。
 - 珍しい型まで広げて作る（rare）: compose に --rare も渡す（区間の小節のテーマを、少ない曲にしか出ない型まで広げた束から選ぶ・
   案 k のずらし方はその束の中で。型のデータベースの曲は決めもその区間に入れる側）。これにすると画面が区間に「珍しい型まで」も足す。
-- ★の帯を変えて作る（band＝intent.band_of の値）: compose に --band も渡す（区間の小節のテーマを、★の帯だけ変えた型の束から選ぶ）。
-  これにすると画面が区間に「★の帯」も足す。
+- ★の帯を変えて作る（band）は 2026-11-26 に除いた（区間の指示の「振りにくさ」で足りる・compose の --band も作る側が除いた）。前に作った
+  案の控え（.cand/index.json）に band が残っていても読める（使わない）。
 - compose の --only は --out のファイルがある時だけ動く（それを土台にする）ので、作る前に今の結果のファイルを写して置く。
-- 同じ振りの形の別の案（form＝{group, form: 'A'|'B'}・docs/アプリ仕様.md 15 節）: 形の全部の回の同じ振りの指示に「案 v」（と rare・band）を
+- 同じ振りの形の別の案（form＝{group, form: 'A'|'B'}・docs/アプリ仕様.md 15 節）: 形の全部の回の同じ振りの指示に「案 v」（と rare）を
   付けた表（form_table）を --intent に、今の作業ファイルの表を --prev-intent に（compose_extra が opts.prev_table を渡す）して、全部を
   作り直す（--only 無し）＝指示が変わったのは形の回だけ（同じ振りのグループの全部が自由・ほかは今の譜面に寄せる）。区間だけ（--only）だと
   形のほかの回が作り直されない。決めを引き継ぐように、今の報告を前の表の隣に写す。表の数字は形の全部の回で数える（form_summary）。
@@ -57,7 +58,8 @@ import time
 import uuid
 from pathlib import Path
 
-from automap import diffs, lazy, nlmf, rating_scale, stats, written  # noqa: F401
+from automap import diffs, i18n, lazy, make_mark, namewords, nlmf, rating_scale, stats, written  # noqa: F401
+from automap.i18n import T
 from automap.library_use import amount_of
 # 重い部品（意思入れの比べ＝numpy・作る処理＝scipy 等）は使う時に読む（起動を速く・2026-11-09・automap/lazy.py）。
 # こちらで書いた印（cli._edited_since_written・_state_path・_sha・_save）は軽い automap/written.py から
@@ -71,12 +73,76 @@ RELIABLE = ('generate', 'only', 'cand')   # 作り直しに使った作業ファ
 WORK_ONLY = ('ranges', 'line', 'version', 'song', 'saved', 'from', 'history', 'opts', 'diff', 'expand',
              'archived', 'njs')   # 曲の全体に効く設定ではない作業ファイルの項目（archived＝曲を選ぶ窓のアーカイブの印・譜面に関係ない）
 # （njs＝3D で決めた基準の NJS・app/njsbase.py＝ノーツは変えない＝変えても前の譜面に寄せる）
-KEEP_ON_RESTORE = ('diff', 'expand', 'library', 'amount', 'njs')   # 「意思入れも戻す」でも今の物のままの作業ファイルの項目（njs＝結果のファイルの NJS も戻さない）
-SETTING_TEXT = {'library': 'ライブラリ', 'auto_rest': '自動の休み', 'amount': '量の目安'}
+KEEP_ON_RESTORE = ('diff', 'expand', 'library', 'amount', 'njs', 'place')   # 「意思入れも戻す」でも今の物のままの作業ファイルの項目（njs＝結果のファイルの NJS も戻さない・place＝振りにくさ・library＝前の版に残った曲のライブラリの設定を書き戻さない＝今は無い）
+# 曲の全体に効く設定の名前・版の「したこと」は日本語のまま控え（履歴の index.json）と報告（--no-anchor の理由）に書く。画面に出す時に
+# 今の言語へ（setting_name・title_text＝多言語・2026-12-05・控えに訳した文を入れない）
+SETTING_TEXT = {'library': 'ライブラリ', 'auto_rest': '自動の休み', 'amount': '量の目安', 'place': '振りにくさ'}
 KIND_TEXT = {'generate': '作り直した（全部）', 'only': '選んだ区間だけ作り直した', 'cand': '別の案を選んだ',
              'first': '控えを取り始めた時の版', 'nlm': 'NLM で直して保存した版', 'outside': 'アプリの外で作り直した版',
              'manual': '手で控えた版', 'restore': '前の版に戻した'}
 VID = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{4}$')
+
+
+def setting_name(k):
+    """曲の全体に効く設定の項目 → 画面の名前（今の言語）"""
+    return {'library': T('srv.ver.set.library', 'ライブラリ'), 'auto_rest': T('srv.ver.set.autoRest', '自動の休み'),
+            'amount': T('ui.amount', '量の目安'), 'place': T('ui.tough', '振りにくさ')}.get(k, k)
+
+
+def kind_text(kind):
+    """版の種類 → 画面の「したこと」（今の言語・控えの title は KIND_TEXT の日本語）"""
+    return {'generate': T('srv.ver.kind.generate', '作り直した（全部）'), 'only': T('srv.ver.kind.only', '選んだ区間だけ作り直した'),
+            'cand': T('srv.ver.kind.cand', '別の案を選んだ'), 'first': T('srv.ver.kind.first', '控えを取り始めた時の版'),
+            'nlm': T('srv.ver.kind.nlm', 'NLM で直して保存した版'), 'outside': T('srv.ver.kind.outside', 'アプリの外で作り直した版'),
+            'manual': T('srv.ver.kind.manual', '手で控えた版'), 'restore': T('srv.ver.kind.restore', '前の版に戻した')}.get(kind)
+
+
+_T_GUARD = re.compile('^(' + '|'.join(map(re.escape, KIND_TEXT.values())) + ')(・NLM で直してあった)?（(.+)）$')
+_T_RESTORE = re.compile(r'^(.+) の版に戻した（基準の難易度だけ・ほかは今のまま）$')
+_T_CAND = re.compile(r'^別の案 (\d+)(?:（同じ振り「(.*)」の ([AB]) の形）)?(（ごく珍しい型まで）)? を選んだ(（区間を固定）)?$')
+_T_EXPAND = re.compile(r'^難易度を展開した（基準 (.+?)・作った (.*)）$')   # app/expand.py が控える版
+_W_RESTORE = re.compile(r'^(.+) の版に戻す前$')
+
+
+def why_text(why):
+    """控えた訳（guard の why・日本語）→ 今の言語（知らない字はそのまま）"""
+    m = _W_RESTORE.match(why)
+    if m:
+        return T('srv.ver.why.restore', '{at} の版に戻す前', at=m.group(1))
+    return {'作り直す前': T('srv.ver.why.generate', '作り直す前'), '別の案を選ぶ前': T('srv.ver.why.cand', '別の案を選ぶ前'),
+            '手で控えた': T('srv.ver.why.manual', '手で控えた'), '難易度を展開する前': T('srv.ver.why.expand', '難易度を展開する前')}.get(why, why)
+
+
+def title_text(e):
+    """履歴の版の「したこと」（控えの title＝日本語）→ 画面の字（今の言語）。日本語の画面は控えのまま。読めない形（前の版・ほかの
+    モジュールが書いた知らない字）はそのまま"""
+    title = str(e.get('title') or '')
+    if i18n.lang() == i18n.JA:
+        return title
+    sep = T('ui.sep', '・')
+    for k, jp in KIND_TEXT.items():
+        if title == jp:
+            return kind_text(k)
+    m = _T_GUARD.match(title)
+    if m:
+        k = next(k for k, jp in KIND_TEXT.items() if jp == m.group(1))
+        return T('srv.ver.title.guard', '{kind}{edited}（{why}）', kind=kind_text(k), why=why_text(m.group(3)),
+                 edited=T('srv.ver.title.edited', '・NLM で直してあった') if m.group(2) else '')
+    m = _T_RESTORE.match(title)
+    if m:
+        return T('srv.ver.title.restore', '{at} の版に戻した（基準の難易度だけ・ほかは今のまま）', at=m.group(1))
+    m = _T_CAND.match(title)
+    if m:
+        return T('srv.ver.title.cand', '別の案 {v}{form}{rare} を選んだ{fixed}', v=m.group(1),
+                 form=T('srv.ver.title.candForm', '（同じ振り「{group}」の {form} の形）', group=m.group(2), form=m.group(3)) if m.group(3) else '',
+                 rare=T('srv.ver.title.candRare', '（ごく珍しい型まで）') if m.group(4) else '',
+                 fixed=T('srv.ver.title.candFixed', '（区間を固定）') if m.group(5) else '')
+    m = _T_EXPAND.match(title)
+    if m:
+        made = m.group(2)
+        made = T('ui.none', 'なし') if made == 'なし' else sep.join(made.split('・'))
+        return T('srv.ver.title.expand', '難易度を展開した（基準 {base}・作った {made}）', base=m.group(1), made=made)
+    return title
 
 C = None                       # server モジュール（routes で受け取る。OUT 等は呼ばれた時に読む＝--out で変えられる）
 _LOCK = threading.RLock()
@@ -163,10 +229,10 @@ def _index(p):
 
 def _entry(p, vid):
     if not VID.match(str(vid or '')):
-        raise ValueError('版の名前が違う')
+        raise ValueError(T('srv.ver.badVer', '版の名前が違う'))
     e = next((e for e in _index(p) if e['id'] == vid), None)
     if not e:
-        raise FileNotFoundError('その版は無い')
+        raise FileNotFoundError(T('ui.noVer', 'その版は無い'))
     return e
 
 
@@ -286,8 +352,8 @@ def list_versions(p):
     cur = _sha(p) if p.exists() else None
     now = next((e['id'] for e in reversed(items) if _is(e, cur)), None)
     # diff＝版の基準の難易度（一覧に書く前の版は控えた作業ファイルの diff・無ければ Expert+＝server.file_diff と同じ決まり）
-    out = [dict(e, current=e['id'] == now, diff=e.get('diff') or _work_diff(_read(_ver(p, e['id'], '.automap.json')), diffs.DEFAULT))
-           for e in reversed(items)]
+    out = [dict(e, current=e['id'] == now, diff=e.get('diff') or _work_diff(_read(_ver(p, e['id'], '.automap.json')), diffs.DEFAULT),
+                title=title_text(e)) for e in reversed(items)]   # title＝画面の字（今の言語・控えは日本語のまま）
     return {'file': p.name, 'song': _song(p), 'versions': out, 'current': now, 'exists': p.exists(),
             'known': now is not None or not p.exists(), 'max': HIST_MAX, 'busy': C.busy(p.name)}
 
@@ -335,9 +401,9 @@ def _put_base(p, src, src_diff, as_written):
         _set_state(p, as_written)
         return True
     cur, ver = nlmf.load(p), nlmf.load(src)
-    ks = C.diff_key_in(ver, src_diff, f'戻す版（{src.name}）')
+    ks = C.diff_key_in(ver, src_diff, T('srv.ver.what.src', '戻す版（{name}）', name=src.name))
     d = C.base_diff(p)
-    kd = C.diff_key_in(cur, d, '今の結果のファイル（基準の難易度）')
+    kd = C.diff_key_in(cur, d, T('srv.ver.what.cur', '今の結果のファイル（基準の難易度）'))
     merged = copy.deepcopy(cur)
     _align_lanes(merged, int(ver.get('notesLanes') or 1))
     st = copy.deepcopy(ver['difficulties'][ks])
@@ -381,14 +447,14 @@ def restore(p, vid, work=False):
     """版を結果のファイルに戻す（今の結果のファイルは先に控える）。戻すのは基準の難易度のノーツ系だけ（_put_base）。
     work＝作業ファイル（意思入れ）も戻す（基準の難易度・展開の設定・ライブラリ・量の目安は今のまま）"""
     if C.busy(p.name):
-        raise ValueError('この曲は今作り直している（終わってから戻す）')
+        raise ValueError(T('srv.ver.busyRestore', 'この曲は今作り直している（終わってから戻す）'))
     with _LOCK:
         e = _entry(p, vid)
         src, wsrc = _ver(p, vid), _ver(p, vid, '.automap.json')
         if not src.exists():
-            raise FileNotFoundError('その版のファイルが無い')
+            raise FileNotFoundError(T('srv.ver.noVerFile', 'その版のファイルが無い'))
         if work and not wsrc.exists():
-            raise FileNotFoundError('その版には意思入れの控えが無い（譜面だけ戻す）')
+            raise FileNotFoundError(T('srv.ver.noWork', 'その版には意思入れの控えが無い（譜面だけ戻す）'))
         guard(p, f'{e["at"]} の版に戻す前')
         same = _put_base(p, src, C.file_diff(src), e.get('as_written'))
         rp = _ver(p, vid, '.report.md')
@@ -423,7 +489,7 @@ def delete_version(p, vid):
         items = _index(p)
         e = _entry(p, vid)
         if p.exists() and _is(e, _sha(p)):
-            raise ValueError('今の版は消せない')
+            raise ValueError(T('srv.ver.delCur', '今の版は消せない'))
         items = [x for x in items if x['id'] != vid]
         _remove_files(p, vid)
         _write_json(hist_dir(p) / 'index.json', items)
@@ -440,7 +506,7 @@ def before_generate(job, p):
             prev = _read(_ver(p, e['id'], '.automap.json')) if e else None
         _PENDING[job['id']] = (_read(C.work_path(p)) or '', prev)
     except Exception as e:   # noqa: BLE001
-        job['log'] += f'（履歴の控えに失敗した: {e}）\n'
+        job['log'] += T('srv.ver.snapFail', '（履歴の控えに失敗した: {err}）', err=e) + '\n'
 
 
 def after_generate(job, p):
@@ -562,6 +628,32 @@ def _prev_cached(p):
 
 
 def pending(p):
+    """未反映の意思入れ（_pending）。前の derived_old（最後に展開した時と今の曲のライブラリの設定が違う派生・2026-11-27）は 2026-11-28 に除いた
+    （曲のライブラリの設定が無くなった＝比べる物が無い）"""
+    return _pending(p)
+
+
+_MOTIF_WHY = re.compile(r'^同じ振り「(.*)」の区間（写した先も）$')   # intent.changed_ranges の訳（作る側の字・日本語）
+
+
+def _motif_item(x):
+    """同じ振りの変わった訳（intent の字）→ 未反映の知らせの行（今の言語・読めない形は前と同じ置き換え）"""
+    m = _MOTIF_WHY.match(x)
+    if not m:
+        return x.replace('の区間（写した先も）', '（全部の回が変わる）')
+    return T('srv.ver.pend.motif', '同じ振り「{names}」（全部の回が変わる）', names=T('srv.ver.pend.nameSep', '」「').join(m.group(1).split('」「')))
+
+
+def prev_why_text(why):
+    """前の版が分からない訳（prev_version の字・日本語＝報告の --no-anchor にも書く）→ 画面の字（今の言語）"""
+    return {'前の版が分からない（履歴が無い）': T('srv.ver.prev.noHist', '前の版が分からない（履歴が無い）'),
+            '前の版が分からない（作り直しの控えが無い）': T('srv.ver.prev.noGen', '前の版が分からない（作り直しの控えが無い）'),
+            '前の版が分からない（作ったままのクリップが無い）': T('srv.ver.prev.noClip', '前の版が分からない（作ったままのクリップが無い）'),
+            '前の版が分からない（今の結果のファイルがどの版とも違う）': T('srv.ver.prev.noMatch', '前の版が分からない（今の結果のファイルがどの版とも違う）')
+            }.get(why, why)
+
+
+def _pending(p):
     """未反映の意思入れ（docs/アプリ仕様.md 16 節）: 今の作業ファイルと、今の結果のファイルを作った時の作業ファイル（prev_version）を、
     次の作り直しと同じ決まり（intent.changed_ranges・曲の全体の設定）で比べる → {state, spans, items, settings, version}。
     state: none＝無い・some＝ある・nofile＝結果のファイルがまだ無い・unknown＝前の版が分からない（why）。量のラインは items だけ
@@ -571,7 +663,7 @@ def pending(p):
     with _LOCK:
         e, why = _prev_cached(p)
         if not e:
-            return {'state': 'unknown', 'why': why}
+            return {'state': 'unknown', 'why': prev_why_text(why)}
         pw = _ver_work(p, e['id'])
     w = C.load_work(p)
     pt, ct = C.intent_table(pw), C.intent_table(w)
@@ -582,16 +674,116 @@ def pending(p):
     add, dele = ck - pk, pk - ck
     pos = lambda c: Counter((a, b) for a, b, _ in c.elements())
     chg = sum((pos(add) & pos(dele)).values())
-    n = [('足した', sum(add.values()) - chg), ('変えた', chg), ('消した', sum(dele.values()) - chg)]
-    items = ['区間の指示（' + '・'.join(f'{k} {v}' for k, v in n if v) + '）'] if add or dele else []
-    items += [x.replace('の区間（写した先も）', '（全部の回が変わる）') for x in why if x.startswith('同じ振り')]
+    n = [(T('srv.ver.pend.added', '足した {n}', n=sum(add.values()) - chg), sum(add.values()) - chg), (T('srv.ver.pend.changed', '変えた {n}', n=chg), chg),
+         (T('srv.ver.pend.removed', '消した {n}', n=sum(dele.values()) - chg), sum(dele.values()) - chg)]
+    items = [T('srv.ver.pend.ranges', '区間の指示（{list}）', list=T('ui.sep', '・').join(k for k, v in n if v))] if add or dele else []
+    items += [_motif_item(x) for x in why if x.startswith('同じ振り')]
     if json.dumps(pt['line'], sort_keys=True) != json.dumps(ct['line'], sort_keys=True):
-        items.append('量のライン')
+        items.append(T('srv.ver.pend.line', '量のライン'))
     a, b = _settings(pw), _settings(w)
-    sets = [SETTING_TEXT.get(k, k) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-    return {'state': 'some' if (items or sets) else 'none', 'spans': [[x, y] for x, y in spans], 'items': items, 'settings': sets,
-            'version': {'id': e['id'], 'at': e.get('at'), 'kind': e.get('kind')},
+    sets = [setting_name(k) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+    make = make_change(p)
+    try:   # 基準と作り方の違う派生（2026-11-30・作り直しの印は付けない＝state に入れない。基準の作り方の知らせが出ている間は画面が出さない）
+        der = derived_old(p)
+    except (OSError, ValueError, KeyError):
+        der = None
+    return {'state': 'some' if (items or sets or make) else 'none', 'spans': [[x, y] for x, y in spans], 'items': items, 'settings': sets,
+            'make': make, 'derived': der, 'version': {'id': e['id'], 'at': e.get('at'), 'kind': e.get('kind')},
             'line_was': pt['line']}   # 作り直した時の量のライン（点を直線でつなぐ形）＝画面の量のラインの帯が、違う小節を網掛けにする
+
+
+# 部分の作り直しの報告の行（automap/__main__.py の compose が書く・読むだけ）: 選んだ区間だけ・「ここから」
+_PART_ONLY = re.compile(r'^- \*\*選んだ区間（拍 (-?[\d.]+)〜(-?[\d.]+)）だけ作り直した\*\*')
+_PART_FROM = re.compile(r'^- 「ここから」（拍 (-?[\d.]+)）より前は結果のファイルのまま残した')
+
+
+def _part_of(md):
+    """報告 → 今の作り方で部分だけ作り直した印（{'kind': 'only', 'b': [始め, 終わり]}・{'kind': 'from', 'b': 拍}）か None。
+    作り方の行（make_mark.LINE）の無い報告＝印より前の版（曲の全部が前の作り方）は None。作り方が変わった後の部分の作り直しは、作り方の行に
+    前の版の印を書く（__main__ の make_mark.line＝次の「変えた所だけ」も混ざった譜面に寄せない）＝行はあって作り方は前のまま"""
+    lines = (md or '').splitlines()
+    if not any(ln.startswith(make_mark.LINE) for ln in lines):
+        return None
+    for ln in lines:
+        m = _PART_ONLY.match(ln)
+        if m:
+            return {'kind': 'only', 'b': [float(m.group(1)), float(m.group(2))]}
+        m = _PART_FROM.match(ln)
+        if m:
+            return {'kind': 'from', 'b': float(m.group(1))}
+    return None
+
+
+def _marker_from(p):
+    """結果のファイルの「ここから」のマーカーの拍（一番前の物・無い・読めない＝None）。作る側の rhythm.regen_from と同じ関数
+    （namewords.regen_from＝「※」「//」で始まる名前は人のコメント・別名 #fromhere も）"""
+    try:
+        proj = nlmf.load(p)
+    except (OSError, ValueError):
+        return None
+    return namewords.regen_from(proj.get('markers'))
+
+
+def make_short(t):
+    """作り方の字 → 画面の短い言い方（今の言語）。make_mark.short の日本語の言葉を訳す（報告・作る側は make_mark.short の日本語のまま・
+    日本語の画面は make_mark.short と同じ字）。知らない作り方の字はそのまま"""
+    if t == make_mark.OLD:
+        return T('srv.ver.mk.old', '前の作り')
+    s = make_mark.short(t)
+    if s == t:
+        return s
+    W = {'ドラムの両手': T('srv.ver.mk.drum', 'ドラムの両手'), 'くり返しのセット': T('srv.ver.mk.sets', 'くり返しのセット'),
+         'ドラムの段': T('srv.ver.mk.drumRows', 'ドラムの段'), 'ドラムの型で切り替え': T('srv.ver.mk.drumSwitch', 'ドラムの型で切り替え'),
+         'メロディの組': T('srv.ver.mk.melodySelf', 'メロディの組'), '手本の箱': T('srv.ver.mk.box', '手本の箱'),
+         '両手も量に': T('srv.ver.mk.dbl', '両手も量に'), '速い所の片手': T('srv.ver.mk.erun', '速い所の片手'),
+         '箱の型どおり': T('srv.ver.mk.follow', '箱の型どおり'), '下げ先': T('srv.ver.mk.inner', '下げ先')}
+    return T('ui.sep', '・').join(W.get(x, x) for x in s.split('・'))
+
+
+def make_why(why):
+    """make_mark.changed の言い方（作り方が新しくなった・変わった）→ 画面の字（今の言語）"""
+    return {'作り方が新しくなった': T('srv.ver.mk.new', '作り方が新しくなった'),
+            '作り方が変わった': T('srv.ver.mk.changed', '作り方が変わった')}.get(why, why)
+
+
+def make_change(p):
+    """今の結果のファイルの報告の作り方の印（automap/make_mark.py）と、次の作り直しの作り方（設定の drum_map・melody_box 等＝
+    library.melody_extra）が違えば {why（作り方が新しくなった・変わった）, was, now（画面の短い言い方）, part, marker}・同じなら None。
+    違う時は compose が前の譜面に寄せない（曲の全体の設定を変えた時と同じ）＝未反映の知らせと作り直す時に聞く窓で知らせる。
+    part＝今の作り方で部分だけ作り直した後（_part_of・曲の一部が前の作り方のまま＝画面は「全部を今の作り方にするには」を出す）・
+    marker＝結果のファイルの「ここから」の拍（次の作り直しもそれより前は前の作り方のまま残る）。どちらも無ければ None"""
+    import library   # app/ の中（設定を読むだけ）
+    md = _read(_report_path(p))
+    was = make_mark.of_report(md)
+    now = make_mark.of_argv(library.melody_extra())
+    why = make_mark.changed(was, now)
+    if not why:
+        return None
+    return {'why': make_why(why), 'was': make_short(was), 'now': make_short(now), 'part': _part_of(md), 'marker': _marker_from(p)}   # 画面の字（今の言語）
+
+
+def derived_old(p, proj=None, w=None):
+    """基準と作り方の違う派生（2026-11-30）: 派生（基準でない難易度でノーツがあり、派生の報告 diffs.report_path がある物）の報告の作り方の行
+    （make_mark.of_report・行の無い報告＝前の作り）が基準の報告の作り方と違う物 → {'diffs': [{diff, text, was}], 'base': 基準の短い言い方}・
+    base_diff＝基準の難易度・無ければ None。基準だけ作り直した後の派生は前の作り方のまま（展開し直すまで）＝書き出すと作り方の混ざった譜面になる。
+    未反映の知らせ（pending の derived）・展開の窓の札（expand.info の make_old）・書き出しの窓の注意（bsexport.plan の make_mix）が読む"""
+    p = Path(p)
+    if not p.exists():
+        return None
+    base_mark = make_mark.of_report(_read(_report_path(p)))
+    w = C.load_work(p) if w is None else w
+    base = C.base_diff(p, w)
+    proj = nlmf.load(p) if proj is None else proj
+    out = []
+    for d in reversed(diffs.ORDER):   # 難しい順（画面の並び＝Expert・Hard…）
+        rp = diffs.report_path(p, d)
+        k = diffs.key(d)
+        if d == base or k not in proj.get('difficulties', {}) or not rp.exists() or not nlmf.clip_notes(proj, k, include_muted=True):
+            continue
+        mk = make_mark.of_report(_read(rp))
+        if mk != base_mark:
+            out.append({'diff': d, 'text': diffs.TEXT[d], 'was': make_short(mk)})
+    return {'diffs': out, 'base': make_short(base_mark), 'base_diff': base} if out else None
 
 
 def compose_extra(p, w):
@@ -678,22 +870,20 @@ def form_target(w, form):
     name = str((form or {}).get('form') or 'A').upper()
     forms = intent.motif_forms(w)
     if g not in forms or name not in ('A', 'B') or not forms[g][name]:
-        raise ValueError(f'同じ振りの形「{g} {name}」が作業ファイルに無い')
+        raise ValueError(T('srv.ver.noForm', '同じ振りの形「{group} {form}」が作業ファイルに無い', group=g, form=name))
     sp = lambda rs: [[float(r['b0']), float(r['b1'])] for r in rs]
     return {'group': g, 'form': name, 'spans': sp(forms[g][name]), 'others': sp(forms[g]['B' if name == 'A' else 'A'])}
 
 
-def form_table(w, fm, v, rare=False, band=None):
+def form_table(w, fm, v, rare=False):
     """作業ファイル w → compose の --intent の表（server.intent_table の形）で、形 fm の全部の回の同じ振りの指示に「案 v」（rare＝True なら
-    「珍しい型まで」・band があれば「★の帯」も）を付けた物。形の区間の中に収まる同じ振りでない区間の同じ項目は外す（そちらが勝つので・
+    「珍しい型まで」も）を付けた物。形の区間の中に収まる同じ振りでない区間の同じ項目は外す（そちらが勝つので・
     intent.form_set）。w は変えない"""
     t = C.intent_table(w)
     on = lambda r, sp: abs(float(r['b0']) - sp[0]) < 1e-6 and abs(float(r['b1']) - sp[1]) < 1e-6
     put = {'variant': int(v)}
     if rare:
         put['rare'] = True
-    if band is not None:
-        put['band'] = band
     for r in t['ranges']:
         st = dict(r.get('set') or {})
         if st.get('rest') or not any(sp[0] - 1e-6 <= float(r['b0']) and float(r['b1']) <= sp[1] + 1e-6 for sp in fm['spans']):
@@ -762,36 +952,36 @@ def cands_view(p):
     return dict(meta, making=_making(p))
 
 
-def start_cands(p, only, start=1, n=N_CANDS, rare=False, band=None, form=None):
+def start_cands(p, only, start=1, n=N_CANDS, rare=False, form=None):
     """選んだ区間で別の案を n 個作る作業を始める（案 v＝start…・compose --variant v。ずらし・種は intent.variant_spec＝表に出す数字）。
-    rare＝珍しい型まで広げて作る（compose --rare も渡す）・band＝★の帯を変えて作る（compose --band も渡す・使えない値は無し）。
-    form＝{group, form: 'A'|'B'}: 同じ振りの形の別の案（形の全部の回に「案 v」（と rare・band）を付けて全部を作り直し、今の譜面に寄せる・
+    rare＝珍しい型まで広げて作る（compose --rare も渡す）。★の帯を変えて作る（band）は 2026-11-26 に除いた。
+    form＝{group, form: 'A'|'B'}: 同じ振りの形の別の案（形の全部の回に「案 v」（と rare）を付けて全部を作り直し、今の譜面に寄せる・
     only は形の1回目の区間に読み替える）"""
     if not p.exists():
-        raise ValueError('別の案は、結果のファイルがある時だけ（先に上の「作り直す」で作る）')
+        raise ValueError(T('srv.ver.candNoFile', '別の案は、結果のファイルがある時だけ（先に上の「作り直す」で作る）'))
     if C.busy(p.name):
-        raise ValueError('この曲は今作り直している')
+        raise ValueError(T('ui.songBusy', 'この曲は今作り直している'))
     w = C.load_work(p) if form else None
     fm = form_target(w, form) if form else None
     o0, o1 = fm['spans'][0] if fm else sorted(float(x) for x in only)
     if o1 - o0 <= 1e-6:
-        raise ValueError('区間が空')
-    start, n, rare, band = max(1, int(start)), max(1, min(4, int(n))), bool(rare), intent.band_of(band)
+        raise ValueError(T('srv.ver.emptyRange', '区間が空'))
+    start, n, rare = max(1, int(start)), max(1, min(4, int(n))), bool(rare)
     prev_t = cand_dir(p) / f'{_song(p)}.prev.intent.json'
     with _LOCK:
         drop_cands(p)
         cand_dir(p).mkdir(parents=True)
         written = not cli._edited_since_written(p)
-        specs = [dict(zip(('variant', 'seed'), intent.variant_spec(start + i)), n=i + 1, v=start + i, rare=rare, band=band, state='waiting') for i in range(n)]
+        specs = [dict(zip(('variant', 'seed'), intent.variant_spec(start + i)), n=i + 1, v=start + i, rare=rare, state='waiting') for i in range(n)]
         meta = {'file': p.name, 'only': [o0, o1], 'base_sha': _sha(p), 'start': start, 'made': time.strftime('%Y-%m-%d %H:%M:%S'),
-                'cands': specs, 'done': False, 'rare': rare, 'band': band, 'form': fm}
+                'cands': specs, 'done': False, 'rare': rare, 'form': fm}
         _write_json(cand_dir(p) / 'index.json', meta)
         if fm:   # 形の別の案: 今の作業ファイルの表（前の表）・案ごとの表。決めを引き継ぐように今の報告を前の表の隣に写す
             _write_json(prev_t, C.intent_table(w))
             if _report_path(p).exists():
                 shutil.copy2(_report_path(p), prev_t.with_name(f'{_song(p)}.prev.report.md'))
             for c in specs:
-                _write_json(_cand(p, c['n'], '.intent.json'), form_table(w, fm, c['v'], rare, band))
+                _write_json(_cand(p, c['n'], '.intent.json'), form_table(w, fm, c['v'], rare))
 
     def run(job):
         subs = []
@@ -818,8 +1008,6 @@ def start_cands(p, only, start=1, n=N_CANDS, rare=False, band=None, form=None):
                                                  cand=c['n'], opts={'prev_table': str(prev_t)})))
                 continue
             extra = ['--variant', c['v']] + (['--rare'] if rare else [])   # 案 v（区間の指示「案 v」と同じ決まり・曲全体の種は変えない）
-            if band is not None:   # ★の帯（「-1」が引数の名前に見えないように --band=… の1つで渡す）
-                extra.append('--band=' + (','.join(f'{x:g}' for x in band) if isinstance(band, list) else f'{band:+d}'))
             subs.append((c, C.start_generate(p, only=[o0, o1], out=dst, extra=extra, kind='cand', cand=c['n'])))
         if job.get('cancel'):   # 案を並べている間にやめた
             stop_subs()
@@ -832,7 +1020,7 @@ def start_cands(p, only, start=1, n=N_CANDS, rare=False, band=None, form=None):
             time.sleep(0.5)
         if job.get('cancel'):   # やめた: 作りかけの案は残さない（結果のファイルには触れていない）
             drop_cands(p)
-            raise RuntimeError('やめた')
+            raise RuntimeError(T('ui.cancelled', 'やめた'))
         _, cur = _notes(p)
         meta['current'] = form_summary(p, fm) if fm else region_summary(p, o0, o1)
         for c, sj in subs:
@@ -841,28 +1029,29 @@ def start_cands(p, only, start=1, n=N_CANDS, rare=False, band=None, form=None):
                 c['head'] = _report_head(sj.get('report'))
             else:
                 c['log'] = (sj.get('log') or '')[-1500:]
-                job['log'] += f'案{c["n"]} に失敗した\n{c["log"]}\n'
+                job['log'] += T('srv.ver.candFail', '案{n} に失敗した', n=c['n']) + f'\n{c["log"]}\n'
         meta['done'] = True
         with _LOCK:
             if cand_dir(p).exists():
                 _write_json(cand_dir(p) / 'index.json', meta)
             shutil.rmtree(cand_dir(p) / 'old', ignore_errors=True)
         if not any(c['state'] == 'done' for c in specs):
-            raise RuntimeError('案を1つも作れなかった')
+            raise RuntimeError(T('srv.ver.candNone', '案を1つも作れなかった'))
 
-    return C.start_job(p.name, [('別の案を作る', run)], kind='cands', only=[o0, o1], n=n, rare=rare, band=band, form=fm)
+    return C.start_job(p.name, [(T('srv.ver.candStep', '別の案を作る'), run)], kind='cands', only=[o0, o1], n=n, rare=rare, form=fm)
 
 
 def fix_region(p, o0, o1):
     """区間の中の作ったまま（作り直す）クリップの名前に「固定」を足す（全部を作り直しても残す＝NLM とのやり取りの決まり）→ 足した数。
-    名前は指紋に入らないので id はそのまま。外すのは NLM でクリップの名前から「固定」を消す"""
+    足す字は画面の言語で（namewords.keep_word＝日本語は「固定」・ほかは #keep）。名前は指紋に入らないので id はそのまま。
+    外すのは NLM でクリップの名前から「固定」（#keep）を消す"""
     proj = nlmf.load(p)
     dk = _dk(proj, p)
     k = 0
     for s, st in nlmf.classify(proj, dk)[0]:
         b0 = s.get('beat') or 0
         if st == 'app' and b0 >= o0 - 1e-6 and b0 + (s.get('len') or 0) <= o1 + 1e-6:
-            s['label'] = f'{s.get("label") or nlmf.APP_LABEL} {nlmf.KEEP_WORD}'
+            s['label'] = f'{s.get("label") or namewords.app_label()} {namewords.keep_word()}'
             k += 1
     if k:
         cli._save(proj, p)   # こちらで書いた印（out/.state/）も
@@ -882,17 +1071,18 @@ def choose(p, n, fix=False, work=None):
     （画面が区間に指示「案 k」（広げた案なら「珍しい型まで」も）を足す＝次に全部を作り直しても区間のテーマは案のまま）。fix＝区間のクリップを「固定」にする（1つも変えたくない時）。
     work＝画面が「案 k」を足した後の作業ファイルの中身（選んだ版の控えに。画面は返事の後で同じ物を作業ファイルに保存する）。
     答えの form＝同じ振りの形の案なら {group, form, spans, others}（画面は形の全部の回の同じ振りの指示に variant を書き、rare が真なら
-    「珍しい型まで」・band があれば「★の帯」も書く＝この案で足した物。偽・None は「今の形の設定のまま」）・区間の案は None"""
+    「珍しい型まで」も書く＝この案で足した物。偽・None は「今の形の設定のまま」）・区間の案は None。前に★の帯で作った案（控えの band）は
+    帯を使わない（2026-11-26 に除いた）"""
     if C.busy(p.name):
-        raise ValueError('この曲は今作り直している')
+        raise ValueError(T('ui.songBusy', 'この曲は今作り直している'))
     with _LOCK:
         meta = _cand_meta(p)
         c = next((c for c in (meta or {}).get('cands') or [] if c['n'] == int(n) and c['state'] == 'done'), None)
         if not c or not _cand(p, n).exists():
-            raise FileNotFoundError('その案は無い')
+            raise FileNotFoundError(T('srv.ver.noCand', 'その案は無い'))
         if not p.exists() or _sha(p) != meta['base_sha']:
             drop_cands(p)
-            raise ValueError('結果のファイルが変わったので、この案は使えない（もう一度作る）')
+            raise ValueError(T('srv.ver.candStale', '結果のファイルが変わったので、この案は使えない（もう一度作る）'))
         guard(p, '別の案を選ぶ前')
         pe, _ = prev_version(p)   # 選ぶ前の版の意思入れ（案は区間・形の回だけ作り直した＝外は前の版の意思入れのまま）
         prev = _read(_ver(p, pe['id'], '.automap.json')) if pe else None
@@ -906,22 +1096,19 @@ def choose(p, n, fix=False, work=None):
         fm = meta.get('form')
         k = sum(fix_region(p, x, y) for x, y in (fm['spans'] if fm else [(o0, o1)])) if fix else 0
         v = c.get('v', c['n'])
-        rare, band = bool(c.get('rare')), c.get('band')
+        rare = bool(c.get('rare'))
         cand = {'v': v, 'variant': c['variant'], 'seed': c['seed']}
         if rare:
             cand['rare'] = True
-        if band is not None:
-            cand['band'] = band
         wt = _work_text(p, work)
         if wt and prev:
             wt = _merge_regions(prev, wt, [list(x) for x in (fm['spans'] + fm['others'])] if fm else [[o0, o1]])
-        e = snapshot(p, 'cand', f'別の案 {v}' + (f'（同じ振り「{fm["group"]}」の {fm["form"]} の形）' if fm else '') + ('（ごく珍しい型まで）' if rare else '') + (f'（{intent.band_text(band)}）' if band is not None else '')
+        e = snapshot(p, 'cand', f'別の案 {v}' + (f'（同じ振り「{fm["group"]}」の {fm["form"]} の形）' if fm else '') + ('（ごく珍しい型まで）' if rare else '')
                      + ' を選んだ' + ('（区間を固定）' if k else ''),
                      only=meta['only'], report=rep or '', work=wt, as_written=True, dedupe=False,
                      extra={'cand': cand, 'fixed': k, **({'form': fm} if fm else {})})
         drop_cands(p)
-        return {'ok': True, 'version': e, 'report': rep or '', 'only': [o0, o1], 'fixed': k, 'variant': v, 'rare': rare, 'band': band,
-                'form': fm}
+        return {'ok': True, 'version': e, 'report': rep or '', 'only': [o0, o1], 'fixed': k, 'variant': v, 'rare': rare, 'form': fm}
 
 
 # ---- つなぐ口 ----
@@ -948,20 +1135,20 @@ def routes(ctx):
         p = f(q)
         path = _ver(p, _entry(p, q['id'])['id'])
         if not path.exists():
-            raise FileNotFoundError('その版のファイルが無い')
+            raise FileNotFoundError(T('srv.ver.noVerFile', 'その版のファイルが無い'))
         return path
 
     def cand_file(q):
         p = f(q)
         n = int(q['n'])
         if not _cand_meta(p) or not _cand(p, n).exists():
-            raise FileNotFoundError('その案は無い')
+            raise FileNotFoundError(T('srv.ver.noCand', 'その案は無い'))
         return _cand(p, n)
 
     def snap(b):
         e = guard(f(b), '手で控えた')
         if e is None:
-            raise FileNotFoundError('結果のファイルが無い')
+            raise FileNotFoundError(T('srv.ver.noResult', '結果のファイルが無い'))
         return {'ok': True, 'version': e}
 
     get = {
@@ -980,7 +1167,7 @@ def routes(ctx):
         '/api/versions/delete': lambda b: delete_version(f(b), b['id']),
         '/api/versions/snapshot': snap,
         '/api/cands/start': lambda b: {'id': start_cands(f(b), b.get('only'), b.get('start', 1), b.get('n', N_CANDS), bool(b.get('rare')),
-                                                         b.get('band'), b.get('form'))['id']},
+                                                         form=b.get('form'))['id']},
         '/api/cands/choose': lambda b: choose(f(b), b['n'], bool(b.get('fix')), b.get('work')),
         '/api/cands/discard': lambda b: (drop_cands(f(b)), {'ok': True})[1],
     }

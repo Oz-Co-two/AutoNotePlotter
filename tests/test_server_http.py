@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """手元のサーバーの受け口（app/server.py の H・do_GET／do_POST／do_PUT・_file）を本物の HTTP で確かめる: 出入りの守り（Host・Origin・
 起動ごとの合言葉・2026-11-11）・書き換える要求（POST・PUT）は頭 X-Automap: 1 が無いと断る・受け取った名前は UNC 等をファイルに触る前に断る・/static/・/audio/ の外を指す道（..・%2e%2e・\\・絶対の場所）は出さない・分けた音は Range に答える
 （206・Content-Range・正しいバイト・終わりの無い範囲・後ろからの範囲・範囲の外は 416）・無いファイルは 404。
@@ -112,8 +113,9 @@ def test_static_and_its_outside(srv):
         assert st == 404 and b'import' not in body and b'[fonts]' not in body.lower(), path
     assert _req(port, 'GET', '/api/nothing')[0] == 404
     assert _req(port, 'GET', '/nothing')[0] == 404
-    st, h, body = _req(port, 'GET', '/api/library/bands')   # つないだ受け持ちの口（GET_ROUTES・_reply）
-    assert st == 200 and h['content-type'].startswith('application/json') and 'steps' in json.loads(body)
+    st, h, body = _req(port, 'GET', '/api/library')   # つないだ受け持ちの口（GET_ROUTES・_reply・前の /api/library/bands は 2026-11-26 に除いた）
+    assert st == 200 and h['content-type'].startswith('application/json') and 'tough_steps' in json.loads(body)
+    assert _req(port, 'GET', '/api/library/bands')[0] == 404
 
 
 BAD_AUDIO = [f'/audio/{_q(SONG)}/../../secret.flac', f'/audio/{_q(SONG)}/..%2f..%2fsecret.flac', f'/audio/{_q(SONG)}/..%5c..%5csecret.flac',

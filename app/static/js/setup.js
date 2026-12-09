@@ -1,3 +1,4 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 準備と設定（app/setup.py・docs/アプリ仕様.md 21 節）。main.js が init(app) と check() を呼ぶ。
 // 利用者と決めたこと（2026-11-03）: 音を分ける部品は初回の設定画面でインストールする・起動のたびに揃っているかを確かめ、足りなければ
 // 続きからインストールし直す案内を出す（部品が無いと動かない）・インストールの前に必要な容量とインストール先を必ず予告する・何に使うかを
@@ -8,10 +9,15 @@
 // 「準備と設定」に小さな印。最低の版より古い・NG・入っていない・壊れている時は今と同じく止める（必須の更新・訳つき）。確かめた組そのものに
 // NG がある時は部品の入れ直しでは直らない＝「アプリの更新が必要です」から更新の窓へ（update.js）。NG はアプリの更新の確かめが設定に控える。
 // 言葉の決まり: ダウンロード・インストール・展開後・インストール先・空き容量・更新（「取ってくる」「入れる」は使わない）。
-// 確かめ: #sutest（=first・=resume・=running・=ok・=dev・=move・=rec・=must・=appng・=planng）＝作り物の様子で窓を出す（サーバーに書かない）
-//   → #sutestOut（--dump-dom）
+// 言語（6. の欄・2026-12-05・docs/アプリ仕様.md 27 節・app/langpack.py）: 今の言語・一覧（自動／日本語／English／インストールしたパック＝訳した数／全部）・
+// 言語パックをインストール・パックのフォルダを開く・ひな形を書き出す。選ぶと設定に書いて画面を読み込み直す（読み込み直した後もこの欄を開く）。
+// 画面の字は i18n.js の t・tf・th で包む（キーの頭は su.・上の列のボタンは top.・共通の ui.・docs/開発メモ/多言語.md）。
+// 確かめ: #…&nosetup＝準備が足りなくても窓を自動で開かない（ほかの窓・画面を撮る時）。
+// #sutest（=first・=resume・=running・=ok・=dev・=move・=rec・=must・=appng・=planng・=nobox・=lang＝本物の様子で開く）＝作り物の様子で窓を出す
+//   （サーバーに書かない）→ #sutestOut（--dump-dom）。後ろに &lang＝言語の欄までずらす・&langask＝インストールした後に聞く欄を作り物で出す
 import {$, api} from './store.js';
 import * as update from './update.js';
+import {t, tf, th, esc as escT, lang as LANG_NOW} from './i18n.js';
 
 let A = null;          // main.js の口（status・loadSongs）
 let ST = null;         // /api/setup/status の答え
@@ -23,21 +29,23 @@ let JOB = null, timer = 0;
 let FAKE = null;       // #sutest の作り物
 let REINSTALL = false; // インストール済みの時に「インストールし直す…」を押した（インストールの欄を開く）
 let TOLD_REC = false;  // おすすめの更新を下の列で知らせた（起動して 1 回だけ）
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+let LANG = null;       // /api/lang の答え（今の言語・一覧）
+const esc = escT;
+const SEP = () => t('ui.sep', '・');   // 並べる時の区切り（英語は「, 」）
 const gb = n => n == null ? '?' : n >= 100e9 ? `${Math.round(n / 1e9)}GB` : n >= 1e9 ? `${(n / 1e9).toFixed(1)}GB` : `${Math.max(1, Math.round(n / 1e6))}MB`;
 const GPU = v => v && v !== 'cpu';
-const VTEXT = v => GPU(v) ? 'GPU 版' : 'CPU 版';
-const VSUB = v => GPU(v) ? 'NVIDIA のグラフィックボードで計算します。4 分の曲を約 1 分で分けます'
-  : 'グラフィックボードを使いません。4 分の曲を約 5 分で分けます（GPU 版より遅い）';
+const VTEXT = v => GPU(v) ? t('su.gpu', 'GPU 版') : t('su.cpu', 'CPU 版');
+const VSUB = v => GPU(v) ? t('su.gpuSub', 'NVIDIA のグラフィックボードで計算します。4 分の曲を約 1 分で分けます')
+  : t('su.cpuSub', 'グラフィックボードを使いません。4 分の曲を約 5 分で分けます（GPU 版より遅い）');
 // ダウンロードする物の名前と用途（sep_install.plan の key ごと。知らない key は道具の文のまま）
-const ITEM = {
-  torch: ['PyTorch', '音を分ける計算に使う部品（GPU 版はグラフィックボードで速く計算する）'],
-  libs: ['Demucs と、それが使う小さな部品', '曲を歌・ドラム・ベース・その他の4つの音に分けるプログラム（Meta が公開している物）'],
-  weights: ['Demucs の学習済みモデル（htdemucs_ft）', '4つの音を聞き分けるためのデータ（Demucs の作者が公開している物）'],
-  pip: ['pip', '部品をインストールする道具（インストールの時だけ使い、終わったら消す）'],
-  python: ['Python', '上の部品を動かすためのもの（アプリに入っている Python をコピーするので、ダウンロードしない）'],
-};
-const itemText = it => ITEM[it.key] || [it.name, it.what];
+const ITEM = () => ({
+  torch: ['PyTorch', t('su.item.torch', '音を分ける計算に使う部品（GPU 版はグラフィックボードで速く計算する）')],
+  libs: [t('su.item.libsName', 'Demucs と、それが使う小さな部品'), t('su.item.libs', '曲を歌・ドラム・ベース・その他の4つの音に分けるプログラム（Meta が公開している物）')],
+  weights: [t('su.item.weightsName', 'Demucs の学習済みモデル（htdemucs_ft）'), t('su.item.weights', '4つの音を聞き分けるためのデータ（Demucs の作者が公開している物）')],
+  pip: ['pip', t('su.item.pip', '部品をインストールする道具（インストールの時だけ使い、終わったら消す）')],
+  python: ['Python', t('su.item.python', '上の部品を動かすためのもの（アプリに入っている Python をコピーするので、ダウンロードしない）')],
+});
+const itemText = it => ITEM()[it.key] || [it.name, it.what];
 
 async function call(method, url, body) {
   if (FAKE) return FAKE.api(method, url, body);
@@ -48,78 +56,85 @@ function build() {
   const d = document.createElement('div');
   d.id = 'suDlg'; d.className = 'modal su';
   d.innerHTML = `<div class="dlg">
-  <div class="dlgHead"><b>Auto Note Plotter の準備</b><span class="sub" id="suHeadSub"></span><button id="suClose">閉じる</button></div>
+  <div class="dlgHead"><b>${th('su.title', 'Auto Note Plotter の準備')}</b><span class="sub" id="suHeadSub"></span><button id="suClose">${th('ui.close', '閉じる')}</button></div>
   <div class="dlgBody">
     <div id="suAlert" class="suAlert" hidden></div>
     <section class="suAbout">
-      <h3>このアプリのしくみ</h3>
-      <p>Auto Note Plotter は、Beat Saber の譜面を自動で作るアプリです。</p>
-      <p><b>ノーツの置き方</b>（どこに置くか・左右どちらの手で切るか・どの向きに切るか）は、<b>BeatLeader と ScoreSaber のランク譜面から集めた「型」</b>
-        （人が作った譜面によく出てくる、数回の振りのまとまり）を組み合わせて、決まりと計算で自動的に決めます。ノーツを置くのに AI（学習済みのモデル）は使いません。</p>
-      <p>ノーツを置く前に<b>曲を理解します</b>。曲を「歌・ドラム・ベース・その他」の4つの音に分けて、歌が入る所・ドラムが鳴る所・盛り上がる所を調べ、
-        ノーツを置くタイミングの手がかりにします。</p>
-      <p>学習済みのモデルを使うのは、次の2つの部品だけです。<b>どちらも譜面は作りません</b>。</p>
-      <ul><li><b>音を分ける部品</b>（Demucs・PyTorch）: 曲を4つの音に分ける、曲を理解するための部品</li>
-        <li><b>★を測る部品</b>（nlm-rating）: できた譜面の難しさ（★）を BeatLeader と同じ計算で見積もる部品（BeatLeader の計算に入っている学習済みのモデルをそのまま使います）</li></ul>
+      <h3>${th('su.about.h', 'このアプリのしくみ')}</h3>
+      <p>${th('su.about.p1', 'Auto Note Plotter は、Beat Saber の譜面を自動で作るアプリです。')}</p>
+      <p>${th('su.about.p2', '{b}ノーツの置き方{/b}（どこに置くか・左右どちらの手で切るか・どの向きに切るか）は、{b}BeatLeader と ScoreSaber のランク譜面から集めた「型」{/b} （人が作った譜面によく出てくる、数回の振りのまとまり）を組み合わせて、決まりと計算で自動的に決めます。ノーツを置くのに AI（学習済みのモデル）は使いません。')}</p>
+      <p>${th('su.about.p3', 'ノーツを置く前に{b}曲を理解します{/b}。曲を「歌・ドラム・ベース・その他」の4つの音に分けて、歌が入る所・ドラムが鳴る所・盛り上がる所を調べ、 ノーツを置くタイミングの手がかりにします。')}</p>
+      <p>${th('su.about.p4', '学習済みのモデルを使うのは、次の2つの部品だけです。{b}どちらも譜面は作りません{/b}。')}</p>
+      <ul><li>${th('su.about.sep', '{b}音を分ける部品{/b}（Demucs・PyTorch）: 曲を4つの音に分ける、曲を理解するための部品')}</li>
+        <li>${th('su.about.rat', '{b}★を測る部品{/b}（nlm-rating）: できた譜面の難しさ（★）を BeatLeader と同じ計算で見積もる部品（BeatLeader の計算に入っている学習済みのモデルをそのまま使います）')}</li></ul>
     </section>
     <section class="suSec" id="suWork">
-      <h3><span class="suMark" id="suWorkMark"></span>1. 作業フォルダ</h3>
-      <p class="sub">作った譜面（NLM のプロジェクトファイル .nlmf）と、曲を分けた音（歌・ドラムなど）を保存するフォルダです。1 曲につき約 100MB 使います。</p>
-      <div class="suRow" id="suWorkSetRow"><input id="suWorkPath" spellcheck="false" placeholder="例 D:\\AutoNotePlotter"><button id="suWorkPick">フォルダを選ぶ…</button>
-        <button id="suWorkSet" class="main">このフォルダにする</button></div>
+      <h3><span class="suMark" id="suWorkMark"></span>${th('su.work.h', '1. 作業フォルダ')}</h3>
+      <p class="sub">${th('su.work.about', '作った譜面（NLM のプロジェクトファイル .nlmf）と、曲を分けた音（歌・ドラムなど）を保存するフォルダです。1 曲につき約 100MB 使います。')}</p>
+      <div class="suRow" id="suWorkSetRow"><input id="suWorkPath" spellcheck="false" placeholder="${th('su.work.ph', '例 D:\\AutoNotePlotter')}"><button id="suWorkPick">${th('su.pickFolder', 'フォルダを選ぶ…')}</button>
+        <button id="suWorkSet" class="main">${th('su.work.set', 'このフォルダにする')}</button></div>
       <div id="suWorkMsg" class="suMsg"></div>
-      <div class="suRow" id="suWorkNow" hidden><span class="sub">作業フォルダを別の場所（別のドライブなど）へ移したい時は</span><button id="suMoveOpen">作業フォルダを引っ越す…</button></div>
+      <div class="suRow" id="suWorkNow" hidden><span class="sub">${th('su.move.lead', '作業フォルダを別の場所（別のドライブなど）へ移したい時は')}</span><button id="suMoveOpen">${th('su.move.open', '作業フォルダを引っ越す…')}</button></div>
       <div id="suMove" class="suMove" hidden>
-        <p class="sub">作業フォルダの中身（作った譜面・分けた音・音を分ける部品）を全部、新しいフォルダへ移します。同じドライブの中ならすぐ終わります。
-          別のドライブなら、全部コピーして確かめてから元を消します（途中で止めても元はそのまま残ります）。作った譜面の中に書かれた場所も新しい場所に直します。</p>
-        <div class="suRow"><label for="suMovePath">引っ越し先</label><input id="suMovePath" spellcheck="false" placeholder="例 E:\\AutoNotePlotter（空のフォルダか、まだ無い名前）">
-          <button id="suMovePick">フォルダを選ぶ…</button></div>
+        <p class="sub">${th('su.move.about', '作業フォルダの中身（作った譜面・分けた音・音を分ける部品）を全部、新しいフォルダへ移します。同じドライブの中ならすぐ終わります。 別のドライブなら、全部コピーして確かめてから元を消します（途中で止めても元はそのまま残ります）。作った譜面の中に書かれた場所も新しい場所に直します。')}</p>
+        <div class="suRow"><label for="suMovePath">${th('su.move.to', '引っ越し先')}</label><input id="suMovePath" spellcheck="false" placeholder="${th('su.move.ph', '例 E:\\AutoNotePlotter（空のフォルダか、まだ無い名前）')}">
+          <button id="suMovePick">${th('su.pickFolder', 'フォルダを選ぶ…')}</button></div>
         <div id="suMovePlan" class="suNotice"></div>
         <div id="suMoveRun" class="suRun" hidden><div id="suMoveLabel" class="suRunLabel"></div><div class="suBar"><div id="suMoveBar"></div></div>
           <div class="sub" id="suMoveMsg"></div></div>
-        <div class="suRow suActs"><span class="sub" id="suMoveNote"></span><button id="suMoveCancel">やめる</button><button id="suMoveGo" class="main" disabled>引っ越す</button></div>
+        <div class="suRow suActs"><span class="sub" id="suMoveNote"></span><button id="suMoveCancel">${th('ui.cancel', 'やめる')}</button><button id="suMoveGo" class="main" disabled>${th('su.move.go', '引っ越す')}</button></div>
       </div>
     </section>
     <section class="suSec" id="suSep">
-      <h3><span class="suMark" id="suSepMark"></span>2. 音を分ける部品（曲を理解するための部品）</h3>
-      <p class="sub">曲を歌・ドラム・ベース・その他の4つの音に分けて、ノーツを置くタイミングの手がかり（歌の始まり・ドラムの音・盛り上がり）を取り出します。
-        ノーツの置き方は決めません。この部品が無いと、新しい曲を取り込めません。</p>
+      <h3><span class="suMark" id="suSepMark"></span>${th('su.sep.h', '2. 音を分ける部品（曲を理解するための部品）')}</h3>
+      <p class="sub">${th('su.sep.about', '曲を歌・ドラム・ベース・その他の4つの音に分けて、ノーツを置くタイミングの手がかり（歌の始まり・ドラムの音・盛り上がり）を取り出します。 ノーツの置き方は決めません。この部品が無いと、新しい曲を取り込めません。')}</p>
       <div id="suSepState"></div>
       <div id="suUpd" class="suUpd" hidden></div>
       <div id="suSepSetup">
         <div id="suGpu" class="suGpu"></div>
         <div id="suVariants" class="suVariants"></div>
-        <div class="suRow"><label for="suSepPath">インストール先</label><input id="suSepPath" spellcheck="false"><button id="suSepPick">フォルダを選ぶ…</button></div>
+        <div class="suRow"><label for="suSepPath">${th('su.sep.dir', 'インストール先')}</label><input id="suSepPath" spellcheck="false"><button id="suSepPick">${th('su.pickFolder', 'フォルダを選ぶ…')}</button></div>
         <table id="suItems" class="suItems"></table>
         <div id="suNotice" class="suNotice"></div>
-        <div class="suRow suActs"><span class="sub" id="suSepNote"></span><button id="suInstall" class="main">インストールする</button></div>
+        <div class="suRow suActs"><span class="sub" id="suSepNote"></span><button id="suInstall" class="main">${th('su.install', 'インストールする')}</button></div>
       </div>
       <div id="suRun" class="suRun" hidden>
         <div id="suRunLabel" class="suRunLabel"></div>
         <div class="suBar"><div id="suBarIn"></div></div>
-        <div class="suRow"><span class="sub" id="suRunMsg"></span><button id="suStop" title="一時停止しても、次に「続きからインストールする」でダウンロード済みの所から再開できます">一時停止（あとで続きから）</button></div>
+        <div class="suRow"><span class="sub" id="suRunMsg"></span><button id="suStop" title="${th('su.stopT', '一時停止しても、次に「続きからインストールする」でダウンロード済みの所から再開できます')}">${th('su.stop', '一時停止（あとで続きから）')}</button></div>
       </div>
     </section>
     <section class="suSec" id="suRat">
-      <h3><span class="suMark" id="suRatMark"></span>3. ★を測る部品（nlm-rating）</h3>
-      <p class="sub">できた譜面の難しさ（★）を、BeatLeader と同じ計算で見積もります。ノーツの速さ（NJS）を決める時と、難易度（Expert・Hard など）を
-        作り分ける時の目安に使います。アプリに同梱しているので、インストールは要りません。</p>
+      <h3><span class="suMark" id="suRatMark"></span>${th('su.rat.h', '3. ★を測る部品（nlm-rating）')}</h3>
+      <p class="sub">${th('su.rat.about', 'できた譜面の難しさ（★）を、BeatLeader と同じ計算で見積もります。ノーツの速さ（NJS）を決める時と、難易度（Expert・Hard など）を 作り分ける時の目安に使います。アプリに同梱しているので、インストールは要りません。')}</p>
       <div id="suRatState"></div>
-      <div class="suRow" id="suRatRow" hidden><label for="suRating">nlm-rating</label><input id="suRating" spellcheck="false" placeholder="nlm-rating.exe の場所">
-        <button data-pick="suRating">ファイルを選ぶ…</button><button data-save="nlm_rating_exe" data-from="suRating">決める</button></div>
+      <div class="suRow" id="suRatRow" hidden><label for="suRating">nlm-rating</label><input id="suRating" spellcheck="false" placeholder="${th('su.rat.ph', 'nlm-rating.exe の場所')}">
+        <button data-pick="suRating">${th('su.pickFile', 'ファイルを選ぶ…')}</button><button data-save="nlm_rating_exe" data-from="suRating">${th('su.set', '決める')}</button></div>
     </section>
     <section class="suSec" id="suLib">
-      <h3><span class="suMark" id="suLibMark"></span>4. 型のライブラリ</h3>
+      <h3><span class="suMark" id="suLibMark"></span>${th('su.lib.h', '4. 型のライブラリ')}</h3>
       <div id="suLibState"></div>
+      <div id="suBoxState"></div>
     </section>
     <section class="suSec" id="suOpt">
-      <h3><span class="suMark" id="suNlmMark"></span>5. NLM（なくてもアプリは動きます）</h3>
-      <p class="sub">作った譜面を NLM（Non-Linear Mapper）で開いて、手直し・ライティングをします。Beat Saber への書き出しは、NLM が無くてもこのアプリからできます（上の「Beat Saber に書き出す」）。</p>
-      <div class="suRow"><label for="suNlm">NLM</label><input id="suNlm" spellcheck="false" placeholder="NonLinearMapper.exe の場所">
-        <button data-pick="suNlm">ファイルを選ぶ…</button><button data-save="nlm_exe" data-from="suNlm">決める</button></div>
+      <h3><span class="suMark" id="suNlmMark"></span>${th('su.nlm.h', '5. NLM（なくてもアプリは動きます）')}</h3>
+      <p class="sub">${th('su.nlm.about', '作った譜面を NLM（Non-Linear Mapper）で開いて、手直し・ライティングをします。Beat Saber への書き出しは、NLM が無くてもこのアプリからできます（上の「Beat Saber に書き出す」）。')}</p>
+      <div class="suRow"><label for="suNlm">NLM</label><input id="suNlm" spellcheck="false" placeholder="${th('su.nlm.ph', 'NonLinearMapper.exe の場所')}">
+        <button data-pick="suNlm">${th('su.pickFile', 'ファイルを選ぶ…')}</button><button data-save="nlm_exe" data-from="suNlm">${th('su.set', '決める')}</button></div>
       <div id="suOptMsg" class="suMsg"></div>
     </section>
-    <div class="suFoot"><span id="suFootMsg" class="sub"></span><button id="suStart" class="main">始める</button></div>
+    <section class="suSec" id="suLang">
+      <h3><span class="suMark" id="suLangMark">・</span>${th('su.lang.h', '6. 言語（Language）')}</h3>
+      <p class="sub">${th('su.lang.about', '画面の言語を選びます。選ぶと画面を読み込み直します。「自動」は Windows の表示言語に合わせます（日本語なら日本語・それ以外は English）。ほかの言語は、訳す人が作った言語パック（例 ko.json）をインストールすると選べます。')}</p>
+      <div class="suRow"><label for="suLangSel">${th('su.lang.label', '画面の言語')}</label><select id="suLangSel" data-i18n-skip></select><span class="sub" id="suLangNow"></span></div>
+      <table id="suLangList" class="suItems suLangTab"></table>
+      <div id="suLangAsk" class="suNotice suLangAsk" hidden></div>
+      <div class="suRow suActs"><span class="sub" id="suLangMsg"></span>
+        <button id="suLangInstall" title="${th('su.lang.installT', 'この PC にある言語パック（.json）を選んでインストールします（同じ言語のパックは置き換えます）')}">${th('su.lang.install', '言語パックをインストール…')}</button>
+        <button id="suLangOpen" title="${th('su.lang.openT', 'インストールした言語パックとひな形を置くフォルダを開きます')}">${th('su.lang.open', 'パックのフォルダを開く')}</button>
+        <button id="suLangTpl" title="${th('su.lang.tplT', '訳す人に渡すファイル（訳す文ごとに日本語と英語の見本・今の言語の訳）をパックのフォルダに書き出します')}">${th('su.lang.tpl', 'ひな形を書き出す')}</button></div>
+    </section>
+    <div class="suFoot"><span id="suFootMsg" class="sub"></span><button id="suStart" class="main">${th('su.start', '始める')}</button></div>
   </div></div>`;
   document.body.appendChild(d);
   $('suClose').onclick = close;
@@ -137,13 +152,17 @@ function build() {
   $('suStart').onclick = finish;
   d.querySelectorAll('[data-pick]').forEach(b => { b.onclick = () => pick('exe', b.dataset.pick); });
   d.querySelectorAll('[data-save]').forEach(b => { b.onclick = () => saveOpt(b.dataset.save, $(b.dataset.from).value); });
+  $('suLangSel').onchange = () => chooseLang($('suLangSel').value);
+  $('suLangInstall').onclick = installLang;
+  $('suLangOpen').onclick = openLangDir;
+  $('suLangTpl').onclick = writeTemplate;
 }
 
 async function pick(kind, inputId, then) {
   try {
     const r = await call('POST', '/api/setup/pick', {kind, initial: $(inputId).value});
     if (r.path) { $(inputId).value = r.path; if (then) then(); }
-  } catch (e) { msg(inputId === 'suWorkPath' ? 'suWorkMsg' : 'suOptMsg', '選ぶ窓を出せませんでした（場所を文字で書いてください）: ' + e.message, true); }
+  } catch (e) { msg(inputId === 'suWorkPath' ? 'suWorkMsg' : 'suOptMsg', tf('su.pickFail', '選ぶ窓を出せませんでした（場所を文字で書いてください）: {err}', {err: e.message}), true); }
 }
 
 function msg(id, text, bad) { const el = $(id); el.textContent = text || ''; el.classList.toggle('bad', !!bad); }
@@ -152,15 +171,15 @@ function msg(id, text, bad) { const el = $(id); el.textContent = text || ''; el.
 let MOVE = null, moveTimer = 0;
 async function movePlan() {
   const dir = $('suMovePath').value.trim();
-  if (!dir) { $('suMovePlan').innerHTML = '<span class="sub">引っ越し先のフォルダを選んでください</span>'; $('suMoveGo').disabled = true; return; }
+  if (!dir) { $('suMovePlan').innerHTML = `<span class="sub">${th('su.move.choose', '引っ越し先のフォルダを選んでください')}</span>`; $('suMoveGo').disabled = true; return; }
   try {
     const p = await call('GET', `/api/setup/move-plan?dir=${encodeURIComponent(dir)}`);
     const ok = !(p.problems || []).length;
     $('suMovePlan').className = 'suNotice' + (ok ? '' : ' bad');
-    $('suMovePlan').innerHTML = `<div>移す量: <b>約 ${gb(p.bytes)}</b>（${(p.files || 0).toLocaleString()} 個のファイル）</div>
-      <div>今の場所: ${esc(p.old || '')}</div><div>引っ越し先: <b>${esc(p.new || '')}</b>${p.free != null ? `（空き容量 ${gb(p.free)}）` : ''}</div>
-      <div class="sub">${p.same_drive ? '同じドライブの中なので、名前を変えるだけですぐ終わります。' : '別のドライブなので、全部コピーしてから元を消します（量によっては数分かかります）。'}</div>` +
-      (p.problems || []).map(x => `<div class="bad">${esc(x)}</div>`).join('') + (p.warnings || []).map(x => `<div class="sub">注意: ${esc(x)}</div>`).join('');
+    $('suMovePlan').innerHTML = `<div>${th('su.move.amount', '移す量: {b}約 {size}{/b}（{files} 個のファイル）', {size: gb(p.bytes), files: (p.files || 0).toLocaleString()})}</div>
+      <div>${th('su.move.from', '今の場所: {dir}', {dir: p.old || ''})}</div><div>${th('su.move.toDir', '引っ越し先: {b}{dir}{/b}', {dir: p.new || ''})}${p.free != null ? th('su.move.free', '（空き容量 {size}）', {size: gb(p.free)}) : ''}</div>
+      <div class="sub">${p.same_drive ? th('su.move.same', '同じドライブの中なので、名前を変えるだけですぐ終わります。') : th('su.move.other', '別のドライブなので、全部コピーしてから元を消します（量によっては数分かかります）。')}</div>` +
+      (p.problems || []).map(x => `<div class="bad">${esc(x)}</div>`).join('') + (p.warnings || []).map(x => `<div class="sub">${th('su.note', '注意: {text}', {text: x})}</div>`).join('');
     $('suMoveGo').disabled = !ok || !!MOVE;
   } catch (e) { $('suMovePlan').innerHTML = `<span class="bad">${esc(e.message)}</span>`; $('suMoveGo').disabled = true; }
 }
@@ -173,17 +192,17 @@ async function moveGo() {
       let j;
       try { j = await call('GET', `/api/job?id=${MOVE}`); } catch (e) { setTimeout(tick, 1000); return; }
       const p = j.progress || {};
-      $('suMoveLabel').textContent = p.label || (j.steps || [])[j.step] || '引っ越しています…';
+      $('suMoveLabel').textContent = p.label || (j.steps || [])[j.step] || t('su.move.running', '引っ越しています…');
       const pct = p.total ? Math.min(100, 100 * (p.done || 0) / p.total) : null;
       $('suMoveBar').style.width = pct == null ? '100%' : pct.toFixed(1) + '%';
       $('suMoveBar').classList.toggle('busy', pct == null);
       $('suMoveMsg').textContent = p.total > 1e6 ? `${gb(p.done)} / ${gb(p.total)}` : '';
       if (j.state === 'running') { setTimeout(tick, 500); return; }
       MOVE = null; $('suMoveCancel').disabled = false;
-      $('suMoveLabel').innerHTML = j.state === 'done' ? '<b class="ok">引っ越しました</b>' : '<b class="bad">引っ越せませんでした</b>';
+      $('suMoveLabel').innerHTML = j.state === 'done' ? `<b class="ok">${th('su.move.done', '引っ越しました')}</b>` : `<b class="bad">${th('su.move.fail', '引っ越せませんでした')}</b>`;
       $('suMoveMsg').textContent = String(j.log || '').trim().split('\n').slice(-3).join(' / ');
       ST = await call('GET', '/api/setup/status'); render();
-      if (j.state === 'done' && A) { A.loadSongs().catch(() => {}); A.status('作業フォルダを引っ越しました: ' + (ST.work.dir || '')); }
+      if (j.state === 'done' && A) { A.loadSongs().catch(() => {}); A.status(tf('su.move.status', '作業フォルダを引っ越しました: {dir}', {dir: ST.work.dir || ''})); }
     };
     tick();
   } catch (e) { $('suMoveNote').textContent = e.message; }
@@ -199,19 +218,19 @@ async function setWork() {
 }
 
 async function saveOpt(key, value) {
-  try { ST = await call('POST', '/api/setup/settings', {[key]: value}); render(); msg('suOptMsg', value ? '決めました' : '外しました'); if (A && A.fileInfo) A.fileInfo(); }
+  try { ST = await call('POST', '/api/setup/settings', {[key]: value}); render(); msg('suOptMsg', value ? t('su.saved', '決めました') : t('su.cleared', '外しました')); if (A && A.fileInfo) A.fileInfo(); }
   catch (e) { msg('suOptMsg', e.message, true); }
 }
 
 async function loadPlan() {
   const dir = $('suSepPath').value.trim();
   PLAN = null; PLAN_ERR = '';
-  if (!dir) { PLAN_ERR = 'インストール先を決めてください'; return renderSep(); }
+  if (!dir) { PLAN_ERR = t('su.sep.noDir', 'インストール先を決めてください'); return renderSep(); }
   try {
     const q = `/api/setup/plan?dir=${encodeURIComponent(dir)}` + (VARIANT ? `&variant=${VARIANT}` : '');
     PLAN = await call('GET', q);
     VARIANT = PLAN.variant;
-  } catch (e) { PLAN_ERR = 'ダウンロードの量を調べられませんでした: ' + e.message; }
+  } catch (e) { PLAN_ERR = tf('su.planFail', 'ダウンロードの量を調べられませんでした: {err}', {err: e.message}); }
   renderSep();
 }
 
@@ -227,40 +246,50 @@ function render() {
   $('suWorkSetRow').hidden = settled;
   $('suWorkNow').hidden = !settled || !$('suMove').hidden;
   if (document.activeElement !== $('suWorkPath')) $('suWorkPath').value = w.dir && !w.dev ? w.dir : (w.dev ? '' : ST.default_work);
-  $('suWorkPath').placeholder = w.dev ? '開発用の PC（リポジトリの out・cache フォルダを使用中）' : '例 D:\\AutoNotePlotter';
-  msg('suWorkMsg', w.ok ? `✓ ${w.dev ? '開発用の PC（リポジトリの out・cache フォルダを使用中）' : esc(w.dir)}（空き容量 ${gb(w.free)}）`
-    : `${w.why || ''}${w.dir ? '' : '（フォルダを選んで「このフォルダにする」）'}`, !w.ok);
+  $('suWorkPath').placeholder = w.dev ? t('su.work.dev', '開発用の PC（リポジトリの out・cache フォルダを使用中）') : t('su.work.ph', '例 D:\\AutoNotePlotter');
+  msg('suWorkMsg', w.ok ? tf('su.work.ok', '✓ {dir}（空き容量 {size}）', {dir: w.dev ? t('su.work.dev', '開発用の PC（リポジトリの out・cache フォルダを使用中）') : esc(w.dir), size: gb(w.free)})
+    : `${w.why || ''}${w.dir ? '' : t('su.work.hint', '（フォルダを選んで「このフォルダにする」）')}`, !w.ok);
   if (!SEP_EDITED && !$('suSepPath').value) $('suSepPath').value = (ST.sep.pending && ST.sep.pending.dir) || ST.default_sep;
   const r = ST.rating;
   mark('suRatMark', r.ok);
+  const ver = r.version ? ' ' + r.version : '';
   $('suRatState').innerHTML = r.ok
-    ? `<p>✓ ${r.bundled ? 'アプリに同梱' : '使えます'}（nlm-rating${r.version ? ' ' + esc(r.version) : ''}${r.bundled ? '' : '・' + esc(r.path)}）</p>`
-    : `<p class="bad">見つかりません。アプリをインストールし直してください（parts\\nlm-rating フォルダに入っています）。</p>`;
+    ? `<p>${r.bundled ? th('su.rat.bundled', '✓ アプリに同梱（nlm-rating{ver}）', {ver}) : th('su.rat.path', '✓ 使えます（nlm-rating{ver}・{path}）', {ver, path: r.path})}</p>`
+    : `<p class="bad">${th('su.rat.missing', '見つかりません。アプリをインストールし直してください（parts\\nlm-rating フォルダに入っています）。')}</p>`;
   $('suRatRow').hidden = r.ok && r.bundled;
   if (document.activeElement !== $('suRating')) $('suRating').value = r.path || '';
   const lib = ST.library;
-  mark('suLibMark', lib.ok);
+  const box = ST.box || {ok: true, off: true};
+  mark('suLibMark', lib.ok && box.ok);
+  const songs = n => tf('su.lib.maps', '{n} 曲', {n: (+n).toLocaleString()});
   $('suLibState').innerHTML = lib.ok
-    ? `<p>✓ ${lib.dist ? `アプリに同梱（${lib.ss ? 'BeatLeader と ScoreSaber' : 'BeatLeader'} のランク譜面 ${lib.maps ? lib.maps.toLocaleString() + ' 曲' : ''}から集めた型・作成日 ${esc(date(lib.made_at || lib.built_at))}）`
-        : `開発用の型のデータベースを使用中（${esc(lib.path)}）`}。ノーツの置き方は、この型から選びます。</p>`
-    : `<p class="bad">使えません（見つからない・版が合わない）。アプリをインストールし直してください（data フォルダに入っています）。<br><span class="sub">${esc(lib.why || '')}</span></p>`;
+    ? `<p>${lib.dist ? th('su.lib.dist', '✓ アプリに同梱（{src} のランク譜面 {maps}から集めた型・作成日 {date}）。ノーツの置き方は、この型から選びます。',
+        {src: lib.ss ? t('su.lib.blss', 'BeatLeader と ScoreSaber') : 'BeatLeader', maps: lib.maps ? songs(lib.maps) : '', date: date(lib.made_at || lib.built_at)})
+        : th('su.lib.dev', '✓ 開発用の型のデータベースを使用中（{path}）。ノーツの置き方は、この型から選びます。', {path: lib.path})}</p>`
+    : `<p class="bad">${th('su.lib.bad', '使えません（見つからない・版が合わない）。アプリをインストールし直してください（data フォルダに入っています）。')}<br><span class="sub">${esc(lib.why || '')}</span></p>`;
+  // 手本の箱の表（2026-11-28・app/setup.py の box_state）: 小節ごとの型を、曲のメロディ・ドラムの運びが近い手本の所の置き方から選ぶ表
+  $('suBoxState').innerHTML = box.off ? ''
+    : box.ok ? `<p>${box.bundled ? th('su.box.dist', '✓ 手本の箱の表: アプリに同梱（ランク譜面{songs}の置き方を、メロディ・ドラムの運びで引けるようにした表・作成日 {date}）。小節ごとの型は、曲の運びが近い手本の所の置き方から選びます。',
+        {songs: box.songs ? ' ' + songs(box.songs) : '', date: date(box.made_at || box.built_at)})
+        : th('su.box.dev', '✓ 手本の箱の表: 開発用の表を使用中（{path}）。小節ごとの型は、曲の運びが近い手本の所の置き方から選びます。', {path: box.path || ''})}</p>`
+    : `<p class="bad">${th('su.box.bad', '手本の箱の表が使えません（見つからない・版が合わない）。このままでは譜面を作れないので、アプリをインストールし直してください（data フォルダに入っています）。')}<br><span class="sub">${esc(box.why || '')}</span></p>`;
   mark('suNlmMark', ST.nlm.ok);
   if (!ST.nlm.ok) { $('suNlmMark').textContent = '・'; $('suNlmMark').className = 'suMark'; }   // なくても動く＝警告にしない
   if (document.activeElement !== $('suNlm')) $('suNlm').value = ST.nlm.path || '';
   renderSep();
-  const miss = [!w.ok && '作業フォルダ', !ST.sep.ok && '音を分ける部品', !r.ok && '★を測る部品', !lib.ok && '型のライブラリ'].filter(Boolean);
+  const miss = [!w.ok && t('su.miss.work', '作業フォルダ'), !ST.sep.ok && t('su.miss.sep', '音を分ける部品'), !r.ok && t('su.miss.rat', '★を測る部品'),
+    !lib.ok && t('su.miss.lib', '型のライブラリ'), !box.ok && t('su.miss.box', '手本の箱の表')].filter(Boolean).join(SEP());
   $('suStart').disabled = !ST.ready;
-  $('suFootMsg').textContent = ST.ready ? '準備ができました' : `まだ足りない物: ${miss.join('・')}（揃うと始められます）`;
-  $('suHeadSub').textContent = ST.ready ? (ST.setup_done ? '準備はできています' : '最初に 1 回だけ必要です') : '足りない物があります';
+  $('suFootMsg').textContent = ST.ready ? t('su.ready', '準備ができました') : tf('su.missing', 'まだ足りない物: {list}（揃うと始められます）', {list: miss});
+  $('suHeadSub').textContent = ST.ready ? (ST.setup_done ? t('su.head.ok', '準備はできています') : t('su.head.first', '最初に 1 回だけ必要です')) : t('su.head.miss', '足りない物があります');
   const al = $('suAlert');
   const um = updMode(ST.sep);
   const resume = !ST.sep.ok && ST.sep.pending && !um;
   al.hidden = ST.ready || !(ST.setup_done || resume || ST.sep.kind);
-  al.innerHTML = um === 'app' ? 'アプリの更新が必要です（このアプリの版がインストールする音を分ける部品に、使ってはいけない版が見つかりました）。'
-      + '更新するまで新しい曲を取り込めないので、下の「アプリの更新を確かめる」から更新してください。'
-    : um === 'required' ? `音を分ける部品の更新が必要です（${esc(reqWhy(ST.sep))}）。更新するまで新しい曲を取り込めないので、下の「更新する」から更新してください。`
-    : resume ? `前回、音を分ける部品のインストールが途中で止まりました${resumeText(ST.sep.resume)}。下の「続きからインストールする」で、ダウンロード済みの所から再開します。`
-    : `足りない物があります（${miss.join('・')}）。揃うまで新しい曲を取り込めないので、下の手順で直してください。`;
+  al.innerHTML = um === 'app' ? th('su.alert.app', 'アプリの更新が必要です（このアプリの版がインストールする音を分ける部品に、使ってはいけない版が見つかりました）。更新するまで新しい曲を取り込めないので、下の「アプリの更新を確かめる」から更新してください。')
+    : um === 'required' ? th('su.alert.req', '音を分ける部品の更新が必要です（{why}）。更新するまで新しい曲を取り込めないので、下の「更新する」から更新してください。', {why: reqWhy(ST.sep)})
+    : resume ? th('su.alert.resume', '前回、音を分ける部品のインストールが途中で止まりました{where}。下の「続きからインストールする」で、ダウンロード済みの所から再開します。', {where: resumeText(ST.sep.resume)})
+    : th('su.alert.miss', '足りない物があります（{list}）。揃うまで新しい曲を取り込めないので、下の手順で直してください。', {list: miss});
   topButton();
 }
 
@@ -273,14 +302,16 @@ function updMode(s) {
   if (!s.partial || !(s.changes || []).length || !s.stage || s.stage === 'none') return null;
   return s.stage === 'required' ? 'required' : 'recommended';
 }
-const WHY = {diff: '違う版', ng: '使ってはいけない版', missing: '入っていない', broken: '壊れている', kind: 'GPU 版・CPU 版が違う', model: '版が変わった'};
-const whyText = c => c.why === 'older' ? `古すぎる（${c.min} 以上が要る）` : WHY[c.why] || c.why;
-const vshow = v => v || 'なし';
+const WHY = () => ({diff: t('su.why.diff', '違う版'), ng: t('su.why.ng', '使ってはいけない版'), missing: t('su.why.missing', '入っていない'),
+  broken: t('su.why.broken', '壊れている'), kind: t('su.why.kind', 'GPU 版・CPU 版が違う'), model: t('su.why.model', '版が変わった')});
+const whyText = c => c.why === 'older' ? tf('su.why.older', '古すぎる（{min} 以上が要る）', {min: c.min}) : WHY()[c.why] || c.why;
+const vshow = v => v || t('su.none', 'なし');
 const sz = n => n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))}KB` : gb(n);   // 小さな部品は KB で
+const DASH = () => t('su.dash', '－');
 function reqWhy(s) {
   const cs = s.changes || [], has = w => cs.some(c => c.required && c.why === w);
-  return [has('ng') && '使ってはいけない版が入っている', has('older') && '古すぎる版が入っている',
-    (has('missing') || has('broken') || has('kind') || has('model')) && '足りない・壊れた部品がある'].filter(Boolean).join('・') || '部品を直す必要がある';
+  return [has('ng') && t('su.req.ng', '使ってはいけない版が入っている'), has('older') && t('su.req.older', '古すぎる版が入っている'),
+    (has('missing') || has('broken') || has('kind') || has('model')) && t('su.req.broken', '足りない・壊れた部品がある')].filter(Boolean).join(SEP()) || t('su.req.other', '部品を直す必要がある');
 }
 
 function renderUpd(s, mode) {
@@ -289,49 +320,49 @@ function renderUpd(s, mode) {
   if (box.hidden) { box.innerHTML = ''; return; }
   box.className = 'suUpd ' + mode;
   const cs = s.changes || [];
-  const at = ST.ng && ST.ng.at ? `（配布元の情報・${esc(date(ST.ng.at))} に確かめた）` : '（配布元の情報）';
-  const ngLine = s.ng_why && (mode === 'app' || cs.some(c => c.why === 'ng')) ? `<div class="suUpdWhy">使ってはいけない理由: ${esc(s.ng_why)}<span class="sub">${at}</span></div>` : '';
+  const at = ST.ng && ST.ng.at ? th('su.upd.at', '（配布元の情報・{date} に確かめた）', {date: date(ST.ng.at)}) : th('su.upd.src', '（配布元の情報）');
+  const ngLine = s.ng_why && (mode === 'app' || cs.some(c => c.why === 'ng')) ? `<div class="suUpdWhy">${th('su.upd.why', '使ってはいけない理由: {why}', {why: s.ng_why})}<span class="sub">${at}</span></div>` : '';
   let head, lead;
   if (mode === 'app') {
-    head = '⚠ アプリの更新が必要です';
-    lead = `このアプリの版がインストールする音を分ける部品に、使ってはいけない版が見つかりました。部品をインストールし直しても同じ版が入るので直りません。
-      アプリを新しい版に更新してください。更新するまで新しい曲を取り込めません。`;
+    head = th('su.upd.appH', '⚠ アプリの更新が必要です');
+    lead = th('su.upd.app', 'このアプリの版がインストールする音を分ける部品に、使ってはいけない版が見つかりました。部品をインストールし直しても同じ版が入るので直りません。 アプリを新しい版に更新してください。更新するまで新しい曲を取り込めません。');
   } else if (mode === 'required') {
-    head = '⚠ 音を分ける部品の更新が必要です';
-    lead = `${esc(reqWhy(s))}ので、下の部品をダウンロードして入れ替えます。更新するまで新しい曲を取り込めません。`;
+    head = th('su.upd.reqH', '⚠ 音を分ける部品の更新が必要です');
+    lead = th('su.upd.req', '{why}ので、下の部品をダウンロードして入れ替えます。更新するまで新しい曲を取り込めません。', {why: reqWhy(s)});
   } else {
-    head = 'おすすめの状態ではありません';
-    lead = '音を分ける部品に、このアプリの版で動作を確かめた版と違う物があります。今のままでも使えますが、確かめた組に揃えるのをおすすめします（あとでもかまいません）。';
+    head = th('su.upd.recH', 'おすすめの状態ではありません');
+    lead = th('su.upd.rec', '音を分ける部品に、このアプリの版で動作を確かめた版と違う物があります。今のままでも使えますが、確かめた組に揃えるのをおすすめします（あとでもかまいません）。');
   }
-  const ngs = (s.ng_set || []).map(x => `${x.name} ${x.version}`).join('・');
-  const table = mode === 'app' ? `<div>使ってはいけない版: <b>${esc(ngs)}</b></div>`
-    : `<table class="suItems suUpdTab"><tr><th>部品</th><th>今の版</th><th></th><th>確かめた版</th><th>訳</th><th class="num">ダウンロード</th></tr>` +
+  const ngs = (s.ng_set || []).map(x => `${x.name} ${x.version}`).join(SEP());
+  const table = mode === 'app' ? `<div>${th('su.upd.ngSet', '使ってはいけない版: {b}{list}{/b}', {list: ngs})}</div>`
+    : `<table class="suItems suUpdTab"><tr><th>${th('su.upd.colPart', '部品')}</th><th>${th('su.upd.colNow', '今の版')}</th><th></th><th>${th('su.upd.colWant', '確かめた版')}</th><th>${th('su.upd.colWhy', '訳')}</th><th class="num">${th('su.colDl', 'ダウンロード')}</th></tr>` +
       cs.map(c => `<tr class="${c.required ? 'req' : ''}"><td>${esc(c.label || c.name)}</td><td>${esc(vshow(c.have))}</td><td>→</td><td>${esc(c.want)}</td>
-        <td>${esc(whyText(c))}</td><td class="num">${c.size ? sz(c.size) : '－'}</td></tr>`).join('') + '</table>';
-  const amount = mode === 'app' ? '' : `<div class="sub">ダウンロードする量: <b>約 ${gb(s.update_bytes)}</b>（変わる部品だけをダウンロードして入れ替えます・インストール先 ${esc(s.dir || '')}）。
-    更新の途中は新しい曲を取り込めません。途中で止めても、次は続きからダウンロードします。</div>`;
-  const go = mode === 'app' ? '<button id="suUpdApp" class="main">アプリの更新を確かめる</button>'
-    : `<button id="suUpdGo" class="main">${s.resume ? '続きから更新する' : '更新する'}（約 ${gb(s.update_bytes)} をダウンロード）</button>`;
+        <td>${esc(whyText(c))}</td><td class="num">${c.size ? sz(c.size) : esc(DASH())}</td></tr>`).join('') + '</table>';
+  const amount = mode === 'app' ? '' : `<div class="sub">${th('su.upd.amount', 'ダウンロードする量: {b}約 {size}{/b}（変わる部品だけをダウンロードして入れ替えます・インストール先 {dir}）。 更新の途中は新しい曲を取り込めません。途中で止めても、次は続きからダウンロードします。',
+    {size: gb(s.update_bytes), dir: s.dir || ''})}</div>`;
+  const go = mode === 'app' ? `<button id="suUpdApp" class="main">${th('su.upd.appGo', 'アプリの更新を確かめる')}</button>`
+    : `<button id="suUpdGo" class="main">${s.resume ? th('su.upd.goResume', '続きから更新する（約 {size} をダウンロード）', {size: gb(s.update_bytes)})
+      : th('su.upd.go', '更新する（約 {size} をダウンロード）', {size: gb(s.update_bytes)})}</button>`;
   box.innerHTML = `<div class="suUpdHead">${head}</div><p>${lead}</p>${ngLine}${table}${amount}
-    <div class="suRow suActs"><span class="sub" id="suUpdNote"></span>${mode === 'recommended' ? '<button id="suUpdLater">あとで</button>' : ''}${go}</div>`;
+    <div class="suRow suActs"><span class="sub" id="suUpdNote"></span>${mode === 'recommended' ? `<button id="suUpdLater">${th('su.upd.later', 'あとで')}</button>` : ''}${go}</div>`;
   const g = $('suUpdGo'); if (g) g.onclick = () => install(s.variant, s.dir, 'suUpdNote');
   const l = $('suUpdLater'); if (l) l.onclick = close;
   const a = $('suUpdApp'); if (a) a.onclick = () => { close(); update.openCheck(); };
 }
 
-function resumeText(r) {   // sep_install.check の resume（stage・label・downloaded_bytes・download_bytes）
+function resumeText(r) {   // sep_install.check の resume（stage・label・downloaded_bytes・download_bytes）→ 字（th が囲む）
   if (!r) return '';
   const got = r.downloaded_bytes, all = r.download_bytes;
-  const dl = all ? `・ダウンロード済み ${gb(got || 0)} / ${gb(all)}` : '';
-  return `（次の段: ${esc(r.label || r.stage || '')}${dl}）`;
+  const dl = all ? tf('su.resume.dl', '・ダウンロード済み {got} / {all}', {got: gb(got || 0), all: gb(all)}) : '';
+  return tf('su.resume.where', '（次の段: {stage}{dl}）', {stage: r.label || r.stage || '', dl});
 }
 
 function gpuLine(g) {
   if (!g) return '';
-  if (!g.nvidia) return `NVIDIA のグラフィックボードが見つからないので、CPU 版をインストールします。`;
-  const name = `この PC のグラフィックボード: <b>${esc(g.name || 'NVIDIA')}</b>`;
-  return GPU(g.variant) ? `${name} → GPU 版が使えます（おすすめ）`
-    : `${name} → グラフィックボードのドライバーが古いので、CPU 版をすすめます（ドライバーを新しくすると GPU 版が使えます）`;
+  if (!g.nvidia) return th('su.gpu.none', 'NVIDIA のグラフィックボードが見つからないので、CPU 版をインストールします。');
+  const name = g.name || 'NVIDIA';
+  return GPU(g.variant) ? th('su.gpu.ok', 'この PC のグラフィックボード: {b}{name}{/b} → GPU 版が使えます（おすすめ）', {name})
+    : th('su.gpu.old', 'この PC のグラフィックボード: {b}{name}{/b} → グラフィックボードのドライバーが古いので、CPU 版をすすめます（ドライバーを新しくすると GPU 版が使えます）', {name});
 }
 
 function renderSep() {
@@ -339,13 +370,14 @@ function renderSep() {
   const s = ST.sep, running = !!JOB, um = updMode(s);
   mark('suSepMark', s.ok);
   if (s.ok && um === 'recommended') { $('suSepMark').textContent = '●'; $('suSepMark').className = 'suMark rec'; }   // 使えるがおすすめの更新あり
-  const warn = (s.warnings || []).map(w => `<p class="bad">注意: ${esc(w)}</p>`).join('');
-  const where = `${VTEXT(s.variant)}・${esc(s.dir || '')}${s.installed_at ? '・' + esc(date(s.installed_at)) : ''}`;
+  const warn = (s.warnings || []).map(w => `<p class="bad">${th('su.note', '注意: {text}', {text: w})}</p>`).join('');
+  const where = [VTEXT(s.variant), s.dir || '', ...(s.installed_at ? [date(s.installed_at)] : [])].join(SEP());
+  const inst = th('su.sep.installed', 'インストール済み（{where}）', {where});
   $('suSepState').innerHTML = (s.ok
-    ? `<p>✓ ${s.kind === 'dev' ? '開発用の環境（.venv-sep）を使用中' : `インストール済み（${where}）`}${
-        s.kind === 'pack' && !REINSTALL && !running ? ' <button id="suReinstall">インストールし直す…</button>' : ''}</p>`
-    : um ? `<p>インストール済み（${where}）</p>`   // 何を直すかは下の更新の欄
-    : (s.missing || []).length && (s.kind || s.pending) ? `<p class="bad">足りない物: ${esc(s.missing.join('・'))}</p>` : '') + warn;
+    ? `<p>✓ ${s.kind === 'dev' ? th('su.sep.dev', '開発用の環境（.venv-sep）を使用中') : inst}${
+        s.kind === 'pack' && !REINSTALL && !running ? ` <button id="suReinstall">${th('su.sep.reinstallOpen', 'インストールし直す…')}</button>` : ''}</p>`
+    : um ? `<p>${inst}</p>`   // 何を直すかは下の更新の欄
+    : (s.missing || []).length && (s.kind || s.pending) ? `<p class="bad">${th('su.sep.missing', '足りない物: {list}', {list: s.missing.join(SEP())})}</p>` : '') + warn;
   renderUpd(s, um);
   $('suSepSetup').hidden = (s.ok && (s.kind === 'dev' || !REINSTALL)) || running || (!!um && !REINSTALL);   // インストール済みなら畳む（押した時だけ開く）
   const ri = $('suReinstall'); if (ri) ri.onclick = () => { REINSTALL = true; renderSep(); };
@@ -355,32 +387,32 @@ function renderSep() {
   $('suGpu').title = g && g.why ? g.why : '';
   const opts = !g ? [] : g.nvidia ? [GPU(g.variant) ? g.variant : 'cu128', 'cpu'] : ['cpu'];
   $('suVariants').innerHTML = opts.map(v => `<label class="suVar${v === VARIANT ? ' on' : ''}"><input type="radio" name="suVar" value="${v}"${v === VARIANT ? ' checked' : ''}>
-    <b>${VTEXT(v)}${g && v === g.variant ? '（おすすめ）' : ''}</b><span class="sub">${VSUB(v)}</span></label>`).join('');
+    <b>${esc(VTEXT(v))}${g && v === g.variant ? th('su.recommended', '（おすすめ）') : ''}</b><span class="sub">${esc(VSUB(v))}</span></label>`).join('');
   $('suVariants').querySelectorAll('input').forEach(r => { r.onchange = () => { VARIANT = r.value; loadPlan(); }; });
-  $('suItems').innerHTML = P ? `<tr><th>ダウンロードする物</th><th>何に使うか</th><th>ダウンロード元</th><th class="num">ダウンロード</th><th class="num">展開後</th></tr>` +
+  $('suItems').innerHTML = P ? `<tr><th>${th('su.items.what', 'ダウンロードする物')}</th><th>${th('su.items.use', '何に使うか')}</th><th>${th('su.items.src', 'ダウンロード元')}</th><th class="num">${th('su.colDl', 'ダウンロード')}</th><th class="num">${th('su.items.size', '展開後')}</th></tr>` +
     P.items.filter(it => it.key !== 'python').map(it => { const [name, what] = itemText(it);   // Python はダウンロードしない＝一覧に出さない（2026-11-03 利用者）
-      return `<tr><td>${esc(name)}</td><td>${esc(what)}</td><td class="suSrc">${it.download ? esc(it.source || '') : 'アプリの中からコピー'}</td>
-      <td class="num">${it.download ? gb(it.download) : '－'}</td><td class="num">${gb(it.install)}</td></tr>`; }).join('') : '';
+      return `<tr><td>${esc(name)}</td><td>${esc(what)}</td><td class="suSrc">${it.download ? esc(it.source || '') : th('su.items.copy', 'アプリの中からコピー')}</td>
+      <td class="num">${it.download ? gb(it.download) : esc(DASH())}</td><td class="num">${gb(it.install)}</td></tr>`; }).join('') : '';
   const ngSet = P && P.ng_set && P.ng_set.length ? P.ng_set : null;   // インストールする組の中の使ってはいけない版＝アプリの更新が要る
   const enough = P ? P.enough !== false && !(P.problems || []).length && !ngSet : true;
   const peak = P ? (P.peak_bytes || (P.download_bytes || 0) + (P.install_bytes || 0)) : 0;
   $('suNotice').className = 'suNotice' + (P && !enough ? ' bad' : '');
-  $('suNotice').innerHTML = P ? `${ngSet ? `<div class="bad"><b>アプリの更新が必要です</b>: このアプリの版がインストールする部品に、使ってはいけない版があります
-      （${esc(ngSet.map(x => `${x.name} ${x.version}`).join('・'))}${ST.ng && ST.ng.why ? '・' + esc(ST.ng.why) : ''}）。アプリを新しい版に更新してからインストールしてください。
-      <button id="suPlanApp">アプリの更新を確かめる</button></div>` : ''}<b>インストールの前に確かめてください</b>
-    <div>ダウンロードする量: <b>約 ${gb(P.download_bytes)}</b>${P.estimated ? '（見積もり）' : ''}</div>
-    <div>インストール後に使う容量: <b>約 ${gb(P.install_bytes)}</b><span class="sub">（インストール中は、ダウンロードした物も一時的に置くので最大 約 ${gb(peak)}）</span></div>
-    <div>インストール先: <b>${esc(P.dir)}</b></div>
-    <div>そのドライブの空き容量: <b>${gb(P.free_bytes)}</b>${P.enough !== false ? '' : '（足りません。別のドライブを選ぶか、空きを作ってください）'}</div>
-    ${[...(P.problems || []).map(x => `<div class="bad">${esc(x)}</div>`), ...(P.warnings || []).map(x => `<div class="bad">注意: ${esc(x)}</div>`)].join('')}
-    <div class="sub">ダウンロード元は PyTorch・PyPI（Python の部品の公式の配布サイト）・Hugging Face（学習済みモデルの公式の配布サイト）です。
-      インストールした後は、インターネットにつながっていなくても動きます。途中で止めても、次は続きからダウンロードします。</div>`
-    : `<span class="${PLAN_ERR ? 'bad' : 'sub'}">${esc(PLAN_ERR || 'ダウンロードの量を調べています…')}</span>`;
+  $('suNotice').innerHTML = P ? `${ngSet ? `<div class="bad">${th('su.plan.ng', '{b}アプリの更新が必要です{/b}: このアプリの版がインストールする部品に、使ってはいけない版があります （{list}）。アプリを新しい版に更新してからインストールしてください。',
+      {list: ngSet.map(x => `${x.name} ${x.version}`).join(SEP()) + (ST.ng && ST.ng.why ? SEP() + ST.ng.why : '')})}
+      <button id="suPlanApp">${th('su.upd.appGo', 'アプリの更新を確かめる')}</button></div>` : ''}<b>${th('su.plan.check', 'インストールの前に確かめてください')}</b>
+    <div>${th('su.plan.dl', 'ダウンロードする量: {b}約 {size}{/b}', {size: gb(P.download_bytes)})}${P.estimated ? th('su.plan.est', '（見積もり）') : ''}</div>
+    <div>${th('su.plan.size', 'インストール後に使う容量: {b}約 {size}{/b}{sub}（インストール中は、ダウンロードした物も一時的に置くので最大 約 {peak}）{/sub}', {size: gb(P.install_bytes), peak: gb(peak)})}</div>
+    <div>${th('su.plan.dir', 'インストール先: {b}{dir}{/b}', {dir: P.dir})}</div>
+    <div>${th('su.plan.free', 'そのドライブの空き容量: {b}{size}{/b}', {size: gb(P.free_bytes)})}${P.enough !== false ? '' : th('su.plan.short', '（足りません。別のドライブを選ぶか、空きを作ってください）')}</div>
+    ${[...(P.problems || []).map(x => `<div class="bad">${esc(x)}</div>`), ...(P.warnings || []).map(x => `<div class="bad">${th('su.note', '注意: {text}', {text: x})}</div>`)].join('')}
+    <div class="sub">${th('su.plan.src', 'ダウンロード元は PyTorch・PyPI（Python の部品の公式の配布サイト）・Hugging Face（学習済みモデルの公式の配布サイト）です。 インストールした後は、インターネットにつながっていなくても動きます。途中で止めても、次は続きからダウンロードします。')}</div>`
+    : `<span class="${PLAN_ERR ? 'bad' : 'sub'}">${esc(PLAN_ERR || t('su.plan.loading', 'ダウンロードの量を調べています…'))}</span>`;
   const pa = $('suPlanApp'); if (pa) pa.onclick = () => { close(); update.openCheck(); };
   const resume = !s.ok && s.pending;
-  $('suInstall').textContent = resume ? '続きからインストールする' : s.ok ? 'インストールし直す' : `インストールする（約 ${P ? gb(P.download_bytes) : '?'} をダウンロード）`;
+  $('suInstall').textContent = resume ? t('su.installResume', '続きからインストールする') : s.ok ? t('su.reinstall', 'インストールし直す')
+    : tf('su.installDl', 'インストールする（約 {size} をダウンロード）', {size: P ? gb(P.download_bytes) : '?'});
   $('suInstall').disabled = !P || !enough || !ST.work.ok;
-  if (!ST.work.ok) $('suSepNote').textContent = '先に作業フォルダを決めてください';
+  if (!ST.work.ok) $('suSepNote').textContent = t('su.sep.workFirst', '先に作業フォルダを決めてください');
 }
 
 // ---- インストール（入っているパックの更新も同じ＝違う部品だけダウンロードして入れ替える） ----
@@ -398,22 +430,22 @@ function watch(id) {
     let j;
     try { j = await call('GET', `/api/job?id=${id}`); } catch (e) { timer = setTimeout(tick, 1500); return; }
     const p = j.progress || {};
-    $('suRunLabel').textContent = (p.steps && p.step ? `${p.step} / ${p.steps.length || p.steps}: ` : '') + (p.label || p.stage || '準備しています…');
+    $('suRunLabel').textContent = (p.steps && p.step ? `${p.step} / ${p.steps.length || p.steps}: ` : '') + (p.label || p.stage || t('su.run.prep', '準備しています…'));
     const pct = p.total ? Math.min(100, 100 * (p.done || 0) / p.total) : null;
     $('suBarIn').style.width = pct == null ? '100%' : pct.toFixed(1) + '%';
     $('suBarIn').classList.toggle('busy', pct == null);
-    $('suRunMsg').textContent = [p.msg, p.total > 1e6 ? `${gb(p.done)} / ${gb(p.total)}` : '', pct != null ? `${Math.floor(pct)}%` : ''].filter(Boolean).join('・');
+    $('suRunMsg').textContent = [p.msg, p.total > 1e6 ? `${gb(p.done)} / ${gb(p.total)}` : '', pct != null ? `${Math.floor(pct)}%` : ''].filter(Boolean).join(SEP());
     topButton(p);
     if (j.state === 'running') { timer = setTimeout(tick, 700); return; }
     JOB = null;
     ST = await call('GET', '/api/setup/status');
     render();
-    const done = j.state === 'done' ? 'インストールが終わりました'
-      : j.cancelled ? '一時停止しました（「続きから」で再開できます）'
-      : '失敗しました: ' + String(j.log || '').trim().split('\n').slice(-1)[0];
+    const done = j.state === 'done' ? t('su.run.done', 'インストールが終わりました')
+      : j.cancelled ? t('su.run.paused', '一時停止しました（「続きから」で再開できます）')
+      : tf('su.run.fail', '失敗しました: {err}', {err: String(j.log || '').trim().split('\n').slice(-1)[0]});
     $('suSepNote').textContent = done;
     const un = $('suUpdNote'); if (un) un.textContent = done;
-    if (A && j.state === 'done') A.status('音を分ける部品: ' + done);
+    if (A && j.state === 'done') A.status(tf('su.run.status', '音を分ける部品: {msg}', {msg: done}));
   };
   tick();
 }
@@ -424,14 +456,99 @@ async function stop() {
 }
 
 async function finish() {
-  try { ST = await call('POST', '/api/setup/done', {}); close(); if (A) A.status('準備ができました。「＋ 曲を取り込む」から始めてください'); }
+  try { ST = await call('POST', '/api/setup/done', {}); close(); if (A) A.status(t('su.started', '準備ができました。「＋ 曲を取り込む」から始めてください')); }
   catch (e) { $('suFootMsg').textContent = e.message; }
+}
+
+// ---- 言語（6. の欄・app/langpack.py・作り物の #sutest でも本物の様子を読む＝読むだけ） ----
+const OPEN_KEY = 'anp-open-setup';   // 言語を切り替えて読み込み直した後も、この欄を開く（sessionStorage）
+async function loadLang() {
+  try { LANG = await api('GET', '/api/lang'); } catch (e) { LANG = null; msg('suLangMsg', e.message, true); }
+  renderLang();
+}
+
+const langName = it => it.name || it.code;
+// パックが読めない訳（automap/i18n.parse の error の記号）→ 使う人の言葉
+const errText = e => ({'too-big': t('su.lang.errBig', 'ファイルが大きすぎる'), 'not-json': t('su.lang.errJson', '中身が JSON の形でない'),
+  'not-object': t('su.lang.errShape', '言語パックの形でない'), unreadable: t('su.lang.errRead', 'ファイルを読めない')})[e] || e;   // 言語の名前はその言語の字のまま（パックの lang.name・日本語は「日本語」）
+
+function renderLang() {
+  const sel = $('suLangSel'); if (!sel) return;
+  const L = LANG;
+  if (!L) { sel.replaceChildren(); $('suLangList').innerHTML = ''; return; }
+  const by = Object.fromEntries(L.list.map(it => [it.code, it]));
+  const osName = by[L.os] ? langName(by[L.os]) : L.os;
+  const opts = [['auto', tf('su.lang.auto', '自動（Windows の表示言語: {name}）', {name: osName})],
+    ...L.list.map(it => [it.code, it.code === 'ja' ? langName(it) : it.translated < it.total
+      ? tf('su.lang.optPart', '{name}（{n}／{total} を訳した）', {name: langName(it), n: it.translated, total: it.total}) : langName(it)])];
+  sel.replaceChildren(...opts.map(([v, text]) => new Option(text, v)));
+  sel.value = L.setting === 'auto' || !by[L.setting] ? 'auto' : L.setting;
+  const cur = by[L.lang];
+  $('suLangNow').textContent = L.env ? tf('su.lang.env', '今は {name}（環境変数 AUTOMAP_LANG で決めています）', {name: cur ? langName(cur) : L.lang})
+    : tf('su.lang.now', '今の言語: {name}', {name: cur ? langName(cur) : L.lang});
+  const where = it => it.code === 'ja' ? t('su.lang.code', '標準（アプリの元の文）') : it.bundled && it.user ? t('su.lang.both', '同梱＋インストールした物（重ねて使う）')
+    : it.bundled ? t('su.lang.bundled', 'アプリに同梱') : t('su.lang.user', 'インストールした物');
+  $('suLangList').innerHTML = `<tr><th>${th('su.lang.colName', '言語')}</th><th>${th('su.lang.colFile', 'ファイル')}</th><th class="num">${th('su.lang.colN', '訳した数／全部')}</th>`
+    + `<th>${th('su.lang.colBy', '作者')}</th><th>${th('su.lang.colWhere', '場所')}</th></tr>`
+    + L.list.map(it => `<tr${it.code === L.lang ? ' class="on"' : ''}><td data-i18n-skip>${esc(langName(it))}</td><td>${it.code === 'ja' ? '' : esc(it.code + '.json')}</td>`
+      + `<td class="num">${it.translated.toLocaleString()} / ${it.total.toLocaleString()}</td><td>${esc(it.author || '')}${it.for ? ` <span class="sub">${th('su.lang.for', '（{ver} 向け）', {ver: it.for})}</span>` : ''}</td>`
+      + `<td>${esc(where(it))}${it.problems ? ` <span class="bad">${th('su.lang.dropped', '使えない訳 {n} 個を読み飛ばし', {n: it.problems})}</span>` : ''}`
+      + `${it.error ? ` <span class="bad">${th('su.lang.broken', '読めないパックがあります（{why}）', {why: errText(it.error)})}</span>` : ''}</td></tr>`).join('');
+}
+
+function reloadTo() {   // 言語を切り替えた＝画面を読み込み直す（この欄を開いたまま）
+  try { sessionStorage.setItem(OPEN_KEY, 'lang'); } catch (_) {}
+  location.reload();
+}
+
+async function chooseLang(code) {
+  try {
+    LANG = await api('POST', '/api/lang/set', {lang: code});
+    if (A && A.saveWork) { try { await A.saveWork(); } catch (_) {} }
+    reloadTo();
+  } catch (e) { msg('suLangMsg', e.message, true); renderLang(); }
+}
+
+async function installLang() {
+  msg('suLangMsg', '');
+  try {
+    const r = await api('POST', '/api/lang/pick', {});
+    if (!r.path) return;
+    const got = await api('POST', '/api/lang/install', {path: r.path});
+    LANG = got.status || LANG; renderLang();
+    showAsk(got);
+  } catch (e) { msg('suLangMsg', e.message, true); }
+}
+
+function showAsk(got) {   // インストールした後に「この言語に切り替えますか」と聞く
+  const box = $('suLangAsk');
+  box.hidden = false;
+  box.innerHTML = `<div>${th('su.lang.installed', '「{name}」（{lang}）をインストールしました（訳した数 {n}／全部 {total}）。', {name: got.name, lang: got.code, n: got.translated, total: got.total})}`
+    + `${got.replaced ? ' ' + th('su.lang.replaced', '前の同じ言語のパックと置き換えました。') : ''}`
+    + `${got.problems ? ' ' + th('su.lang.droppedN', '使えない訳 {n} 個は読み飛ばします（形が違う・使えない記号を含む）。', {n: got.problems}) : ''}</div>`
+    + `<div class="suRow suActs"><b class="suLangQ">${th('su.lang.ask', 'この言語に切り替えますか？（画面を読み込み直します）')}</b>`
+    + `<button id="suLangNo">${th('su.lang.no', '今はしない')}</button><button id="suLangYes" class="main">${th('su.lang.yes', '切り替える')}</button></div>`;
+  $('suLangNo').onclick = () => { box.hidden = true; };
+  $('suLangYes').onclick = () => chooseLang(got.code);
+}
+
+async function openLangDir() {
+  try { const r = await api('POST', '/api/lang/open', {}); msg('suLangMsg', tf('su.lang.opened', 'フォルダを開きました: {dir}', {dir: r.dir})); }
+  catch (e) { msg('suLangMsg', e.message, true); }
+}
+
+async function writeTemplate() {
+  try {
+    const r = await api('POST', '/api/lang/template', {code: LANG ? LANG.lang : null});
+    msg('suLangMsg', tf('su.lang.tplDone', 'ひな形を書き出しました: {path}（訳す文 {n} 個）。訳したら、ファイルの名前を言語を表す名前（例 ko.json）に変えてからインストールします', {path: r.path, n: r.keys}));
+  } catch (e) { msg('suLangMsg', e.message, true); }
 }
 
 // ---- 開く・閉じる・上の列のボタン ----
 export async function open() {
   if (!$('suDlg')) build();
   $('suDlg').style.display = 'flex';
+  loadLang();
   if (!ST) ST = await call('GET', '/api/setup/status');
   render();
   if (ST.running && !JOB) watch(ST.running);
@@ -445,23 +562,29 @@ function topButton(p) {
   const rec = ST.ready && !JOB && updMode(ST.sep) === 'recommended';   // 使えるが、おすすめの更新がある＝小さな印
   b.classList.toggle('suWarn', !ST.ready);
   b.classList.toggle('suRec', rec);
-  b.textContent = JOB ? `インストール中 ${p && p.total ? Math.floor(100 * (p.done || 0) / p.total) + '%' : '…'}` : ST.ready ? '準備と設定' : '⚠ 準備が足りない';
+  b.textContent = JOB ? tf('su.top.installing', 'インストール中 {pct}', {pct: p && p.total ? Math.floor(100 * (p.done || 0) / p.total) + '%' : '…'})
+    : ST.ready ? t('top.setup', '準備と設定') : t('su.top.notReady', '⚠ 準備が足りない');
   if (rec) { const d = document.createElement('span'); d.className = 'suDot'; d.setAttribute('aria-hidden', 'true'); b.appendChild(d); }
-  b.title = !ST.ready ? '足りない物があります（押すと準備の窓が開きます）'
-    : rec ? '音を分ける部品に、おすすめの更新があります（今のままでも使えます・押すと準備の窓が開きます）'
-    : '準備と設定（作業フォルダ・音を分ける部品・★を測る部品・型のライブラリ・NLM の場所）';
+  b.title = !ST.ready ? t('su.top.missT', '足りない物があります（押すと準備の窓が開きます）')
+    : rec ? t('su.top.recT', '音を分ける部品に、おすすめの更新があります（今のままでも使えます・押すと準備の窓が開きます）')
+    : t('top.setupT', '準備と設定（作業フォルダ・音を分ける部品・★を測る部品・型のライブラリ・NLM の場所・言語）');
 }
 
 // 起動のたびに揃っているかを確かめ、足りなければ（初回・部品が消えた・インストールが途中で止まった・使ってはいけない版・古すぎる版）
-// 窓を出す。おすすめの更新だけの時は窓を出さず、上の列の印と下の列の一言（起動して 1 回だけ）
+// 窓を出す。おすすめの更新だけの時は窓を出さず、上の列の印と下の列の一言（起動して 1 回だけ）。言語を切り替えて読み込み直した後は言語の欄を開く
 export async function check() {
   try { ST = await call('GET', '/api/setup/status'); } catch (e) { return null; }
   topButton();
-  if (ST.need_setup || ST.running) await open();
+  let reopen = null;
+  try { reopen = sessionStorage.getItem(OPEN_KEY); sessionStorage.removeItem(OPEN_KEY); } catch (_) {}
+  // URL の # に nosetup（確かめの撮影・tools/i18n/screen.py が付ける）＝足りない物があっても窓を自動では開かない（合言葉のある URL だけ・key.js）
+  const noAuto = /[#&]nosetup(?=&|$)/.test(location.hash) && !reopen;
+  if ((ST.need_setup || ST.running || reopen) && !noAuto) await open();
   else if ($('suDlg') && $('suDlg').style.display === 'flex') render();
+  if (reopen === 'lang' && $('suLang')) $('suLang').scrollIntoView({block: 'start'});
   if (!ST.need_setup && updMode(ST.sep) === 'recommended' && !TOLD_REC && A) {
     TOLD_REC = true;
-    A.status('音を分ける部品: おすすめの状態ではありません（今のままでも使えます・上の「準備と設定」から更新できます）');
+    A.status(t('su.recStatus', '音を分ける部品: おすすめの状態ではありません（今のままでも使えます・上の「準備と設定」から更新できます）'));
   }
   return ST;
 }
@@ -482,43 +605,59 @@ export function init(app) {
   update.onChecked(j => { if (j && j.ng_changed && !FAKE) check(); });
 }
 
-// ---- 確かめ（#sutest=first|resume|running|ok|dev） ----
-export async function selfTest(kind) {
+// ---- 確かめ（#sutest=first|resume|running|ok|dev|move|rec|must|appng|planng|nobox|lang[&lang][&langask]）----
+// 作り物の答え（下の states・plans）はサーバーの答えの写し。本物の道でサーバーが訳して返す字（T・道具の文をキーで訳し直す app/setup.py の _tr）は、
+// 本物と同じキー・同じ既定の文で引く（英語の画面で作り物だけ日本語が残らない・チュートリアルの画像に写る・2026-12-06）。
+// 本物の道でも訳さない字（配布元の NG の理由＝update.json の日本語・場所・版の名前）はそのまま
+const STAGE_DL = () => t('sep.stage.download', '部品をダウンロードする（PyTorch・Demucs ほか）');   // 本物は道具の段の名前（sep_install の TEXT）を app/setup.py の _tr が訳す
+export async function selfTest(arg) {
+  const [kind, ...opt] = String(arg || 'first').split('&');
   const work = {ok: true, dir: 'D:\\AutoNotePlotter', free: 412e9};
   const lib = {ok: true, dist: true, maps: 1600, made_at: '2026-11-09T08:00:00+00:00'};
+  const box = {ok: true, bundled: true, dist: true, songs: 2211, rows: 1046195, made_at: '2026-11-28T15:00:00'};
   const rating = {ok: true, path: 'C:\\Program Files\\AutoNotePlotter\\parts\\nlm-rating\\nlm-rating.exe', version: '4.1.0', bundled: true};
   const base = {ready: false, setup_done: false, need_setup: true, distributed: true, default_work: 'C:\\Users\\me\\Documents\\AutoNotePlotter',
-    default_sep: 'D:\\AutoNotePlotter\\parts\\separate', work, library: lib, rating, nlm: {path: null, ok: false}, running: null,
-    sep: {ok: false, kind: null, missing: ['音を分ける部品がまだ入っていない'], pending: null}};
+    default_sep: 'D:\\AutoNotePlotter\\parts\\separate', work, library: lib, box, rating, nlm: {path: null, ok: false}, running: null,
+    sep: {ok: false, kind: null, missing: [t('sep.miss.notYet', 'まだインストールしていない')], pending: null}};
   const states = {
-    first: {...base, work: {ok: false, dir: null, why: '作業フォルダがまだ決まっていません'}, default_sep: 'C:\\Users\\me\\Documents\\AutoNotePlotter\\parts\\separate'},
-    resume: {...base, setup_done: true, sep: {ok: false, kind: null, dir: 'D:\\AutoNotePlotter\\parts\\separate', missing: ['PyTorch がまだ'],
-      pending: {dir: 'D:\\AutoNotePlotter\\parts\\separate', variant: 'cu128'}, resume: {stage: 'download', label: '部品をダウンロードする（PyTorch・Demucs ほか）', downloaded_bytes: 1.2e9, download_bytes: 3.14e9}}},
+    first: {...base, work: {ok: false, dir: null, why: t('srv.setup.noWork', '作業フォルダがまだ決まっていません')}, default_sep: 'C:\\Users\\me\\Documents\\AutoNotePlotter\\parts\\separate'},
+    resume: {...base, setup_done: true, sep: {ok: false, kind: null, dir: 'D:\\AutoNotePlotter\\parts\\separate', missing: [tf('sep.miss.parts', '部品が足りない: {list}', {list: 'PyTorch'})],
+      pending: {dir: 'D:\\AutoNotePlotter\\parts\\separate', variant: 'cu128'}, resume: {stage: 'download', label: STAGE_DL(), downloaded_bytes: 1.2e9, download_bytes: 3.14e9}}},
     running: {...base, running: 'fake'},
     ok: {...base, ready: true, setup_done: true, need_setup: false, nlm: {path: 'C:\\NLM\\NonLinearMapper.exe', ok: true},
       sep: {ok: true, kind: 'pack', variant: 'cu128', dir: 'D:\\AutoNotePlotter\\parts\\separate', installed_at: '2026-11-03', missing: []}},
     dev: {...base, ready: true, setup_done: true, need_setup: false, work: {ok: true, dir: 'D:\\repo', dev: true, free: 900e9},
       rating: {ok: true, path: 'D:\\nlm-rating\\nlm-rating.exe', version: '4.1.0', bundled: false},
-      sep: {ok: true, kind: 'dev', variant: 'dev', dir: 'D:\\repo\\.venv-sep', missing: []}, library: {ok: true, dist: false, path: 'D:\\lib\\library.sqlite'}},
+      sep: {ok: true, kind: 'dev', variant: 'dev', dir: 'D:\\repo\\.venv-sep', missing: []}, library: {ok: true, dist: false, path: 'D:\\lib\\library.sqlite'},
+      box: {ok: true, bundled: false, dist: false, path: 'D:\\lib\\box_c8.sqlite', songs: 2211}},
   };
+  // 手本の箱の表が無い（同梱の data フォルダから消えた・2026-11-28）
+  states.nobox = {...states.ok, ready: false, need_setup: true, box: {ok: false, bundled: true,
+    path: 'C:\\Program Files\\AutoNotePlotter\\data\\melody-box.sqlite', why: tf('srv.lib.box.none', '手本の箱の表が無い（{path}）', {path: 'C:\\Program Files\\AutoNotePlotter\\data\\melody-box.sqlite'})}};
   // 版の 2 段: おすすめ（違う版・最低の版以上）・必須（NG・古すぎる）・確かめた組そのものが NG（アプリの更新）・初めてのインストールの組が NG
   const pack = {kind: 'pack', variant: 'cu128', dir: 'D:\\AutoNotePlotter\\parts\\separate', installed_at: '2026-11-03', partial: true, rebuild: false, ng_set: [],
     app_update: false, ng_why: null};
   const ch = (name, label, have, want, why, size, min = null, fixable = true) => ({key: name, name, label, have, want, min, why, required: why !== 'diff', fixable, size});
-  const NGWHY = 'ファイルを書く途中で止まると壊れる不具合';
+  // 使ってはいけない版（NG）の理由は update.json の日本語と英語からサーバーが今の言語の方を返す（app/setup.py・app/update.why_lang＝日本語でない画面は英語）
+  const WHY = (ja, en) => LANG_NOW() !== 'ja' ? en : ja;
+  const NGWHY = WHY('ファイルを書く途中で止まると壊れる不具合', 'A bug that corrupts files when writing is interrupted');
+  const GPUWHY = WHY('GPU 版で分けた音が無音になる不具合', 'A bug that makes sounds separated with the GPU version silent');
   states.rec = {...states.ok, sep: {...states.ok.sep, ...pack, ok: true, stage: 'recommended', missing: [], update_bytes: 2.84e9,
     changes: [ch('torch', 'PyTorch', '2.11.0+cu128', '2.12.1+cu128', 'diff', 2.81e9, '2.11.0'), ch('numpy', 'numpy', '2.5.4', '2.6.1', 'diff', 12.9e6, '2.5.4'),
       ch('einops', 'einops', '0.8.2', '0.8.3', 'diff', 66e3)]}};
   states.must = {...states.ok, ready: false, need_setup: true, ng: {why: NGWHY, at: '2026-11-03T09:12:00'}, sep: {...pack, ok: false, stage: 'required', ng_why: NGWHY,
-    missing: [`使ってはいけない版の部品が入っている: filelock 4.2.7（${NGWHY}）`, 'このアプリには古すぎる版の部品がある: Demucs 4.0.1（4.1.0 以上が要る）'],
+    missing: [tf('sep.miss.ngWhy', '使ってはいけない版の部品が入っている: {list}（{why}）', {list: 'filelock 4.2.7', why: NGWHY}),
+      tf('sep.miss.older', 'このアプリには古すぎる版の部品がある: {list}', {list: tf('sep.chg.older', '{label} {have}（{min} 以上が要る）', {label: 'Demucs', have: '4.0.1', min: '4.1.0'})})],
     update_bytes: 2.1e6, changes: [ch('filelock', 'filelock', '4.2.7', '4.2.9', 'ng', 165e3, '4.2.7'), ch('demucs', 'Demucs', '4.0.1', '4.1.0', 'older', 101e3, '4.1.0'),
       ch('einops', 'einops', '0.8.2', '0.8.3', 'diff', 66e3)]}};
-  states.appng = {...states.ok, ready: false, need_setup: true, ng: {why: 'GPU 版で分けた音が無音になる不具合', at: '2026-11-03T09:12:00'},
-    sep: {...pack, ok: false, stage: 'required', app_update: true, ng_why: 'GPU 版で分けた音が無音になる不具合', ng_set: [{key: 'torch-cu128', name: 'torch', version: '2.11.0+cu128'}],
-      missing: ['使ってはいけない版の部品が入っている: PyTorch 2.11.0+cu128', 'このアプリの版がインストールする部品が使ってはいけない版＝アプリを更新してください'],
+  states.appng = {...states.ok, ready: false, need_setup: true, ng: {why: GPUWHY, at: '2026-11-03T09:12:00'},
+    sep: {...pack, ok: false, stage: 'required', app_update: true, ng_why: GPUWHY, ng_set: [{key: 'torch-cu128', name: 'torch', version: '2.11.0+cu128'}],
+      missing: [tf('sep.miss.ng', '使ってはいけない版の部品が入っている: {list}', {list: 'PyTorch 2.11.0+cu128'}),
+        t('sep.miss.appUpdate', 'このアプリの版がインストールする部品が使ってはいけない版（部品をインストールし直しても直らない）＝アプリを更新してください')],
       update_bytes: 2.77e9, changes: [ch('torch-cu128', 'PyTorch', '2.11.0+cu128', '2.11.0+cu128', 'ng', 2.77e9, '2.11.0', false)]}};
-  states.planng = {...states.first, work, ng: {why: 'GPU 版で分けた音が無音になる不具合', at: '2026-11-03T09:12:00'}};
-  const gpu = {nvidia: true, name: 'NVIDIA GeForce RTX 4070 SUPER', driver: '581.57', variant: 'cu128', why: 'CUDA 12.8 に足りるドライバー'};
+  states.planng = {...states.first, work, ng: {why: GPUWHY, at: '2026-11-03T09:12:00'}};
+  const gpu = {nvidia: true, name: 'NVIDIA GeForce RTX 4070 SUPER', driver: '581.57', variant: 'cu128',
+    why: tf('sep.gpu.cu128', '{name} で分ける（4 分の曲で 1 分ほど）', {name: 'NVIDIA GeForce RTX 4070 SUPER'})};
   const plans = {
     cu128: {download_bytes: 3.14e9, install_bytes: 4.99e9, items: [['python', '', 0, 27e6], ['torch', 'https://download.pytorch.org/whl/cu128', 2.77e9, 4.43e9],
       ['libs', 'https://pypi.org/', 33e6, 199e6], ['pip', 'https://pypi.org/', 2e6, 0], ['weights', 'https://huggingface.co/adefossez/HTDemucs-ft', 336e6, 336e6]]},
@@ -526,7 +665,7 @@ export async function selfTest(kind) {
       ['libs', 'https://pypi.org/', 33e6, 199e6], ['pip', 'https://pypi.org/', 2e6, 0], ['weights', 'https://huggingface.co/adefossez/HTDemucs-ft', 336e6, 336e6]]},
   };
   let st = states[kind === 'move' ? 'ok' : kind] || states.first;
-  FAKE = {api: async (m, url, body) => {
+  FAKE = kind === 'lang' ? null : {api: async (m, url, body) => {   // =lang は本物の様子（読むだけ）
     if (url.startsWith('/api/setup/status')) return st;
     if (url.startsWith('/api/setup/plan')) {
       const v = (url.match(/variant=(\w+)/) || [])[1] || gpu.variant, p = plans[v] || plans.cpu;
@@ -535,21 +674,27 @@ export async function selfTest(kind) {
               items: p.items.map(([key, source, download, install]) => ({key, name: key, what: '', source, download, install})),
               ng_set: kind === 'planng' && v === 'cu128' ? [{key: 'torch-cu128', name: 'torch', version: '2.11.0+cu128'}] : []};
     }
-    if (url.startsWith('/api/job')) return {state: 'running', progress: {stage: 'download', label: '部品をダウンロードする（PyTorch・Demucs ほか）', done: 1.31e9, total: 3.14e9, msg: 'torch-2.11.0+cu128-cp314-cp314-win_amd64.whl', step: 2, steps: 6}};
+    if (url.startsWith('/api/job')) return {state: 'running', progress: {stage: 'download', label: STAGE_DL(), done: 1.31e9, total: 3.14e9, msg: 'torch-2.11.0+cu128-cp314-cp314-win_amd64.whl', step: 2, steps: 6}};
     if (url === '/api/setup/settings') { st = {...st, work: {ok: true, dir: body.work_dir, free: 412e9}}; return st; }
     if (url.startsWith('/api/setup/move-plan')) return {old: 'D:\\AutoNotePlotter', new: 'E:\\AutoNotePlotter', bytes: 5.3e9, files: 2841, free: 2.4e12,
-      same_drive: false, problems: [], warnings: ['NLM でこのアプリの曲を開いている時は、先に NLM を閉じてください（NLM が古い場所に保存してしまうため）']};
+      same_drive: false, problems: [], warnings: [t('srv.move.closeNlm', 'NLM でこのアプリの曲を開いている時は、先に NLM を閉じてください（NLM が古い場所に保存してしまうため）')]};
     return {};
   }};
   ST = null;
   await open();
   if (kind === 'move') { $('suMoveOpen').click(); $('suMovePath').value = 'E:\\AutoNotePlotter'; await movePlan(); }
   await new Promise(r => setTimeout(r, 300));
-  const out = document.createElement('pre'); out.id = 'sutestOut'; out.style.display = 'none';
+  if (opt.includes('langask')) showAsk({code: 'xx-test', name: 'Test (xx)', translated: 12, total: (LANG && LANG.list[0].total) || 0, replaced: false, problems: 1});
+  if (opt.includes('lang') || opt.includes('langask') || kind === 'lang') { await new Promise(r => setTimeout(r, 200)); $('suLang').scrollIntoView({block: 'start'}); }
+  // &langpick=記号＝言語の選びを本物の操作と同じに変える（設定に書いて読み込み直す＝写しの場所の確かめだけで使う）
+  const pickTo = (location.hash.match(/[#&]langpick=([A-Za-z0-9_-]+)/) || [])[1];   // main.js は最初の = の後ろしか渡さない＝URL から読む
+  if (pickTo) { $('suLangSel').value = pickTo; $('suLangSel').dispatchEvent(new Event('change')); return 'langpick'; }
+  const out = document.createElement('pre'); out.id = 'sutestOut'; out.style.display = 'none'; out.setAttribute('data-i18n-skip', '');
   out.textContent = [`kind=${kind}`, `head=${$('suHeadSub').textContent}`, `alert=${$('suAlert').hidden ? '' : $('suAlert').textContent}`,
     `install=${$('suInstall').textContent} disabled=${$('suInstall').disabled}`, `foot=${$('suFootMsg').textContent}`,
     `notice=${$('suNotice').textContent.replace(/\s+/g, ' ').trim()}`, `top=${($('setupBtn') || {}).textContent} class=${($('setupBtn') || {}).className}`,
-    `upd=${$('suUpd').hidden ? '' : $('suUpd').textContent.replace(/\s+/g, ' ').trim()}`, `setupHidden=${$('suSepSetup').hidden}`].join('\n');
+    `upd=${$('suUpd').hidden ? '' : $('suUpd').textContent.replace(/\s+/g, ' ').trim()}`, `setupHidden=${$('suSepSetup').hidden}`,
+    `lang=${LANG ? LANG.lang : '-'} langSel=${$('suLangSel').value} langList=${LANG ? LANG.list.map(x => `${x.code}:${x.translated}/${x.total}`).join(',') : '-'}`].join('\n');
   document.body.appendChild(out);
   return out.textContent;
 }

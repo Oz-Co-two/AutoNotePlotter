@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """結果のファイルを土台にした作り直しを compose を通して確かめる（作り物の曲・32 秒・分けた音とテーマの型も作り物）:
 - 前の譜面に寄せる（--prev-intent・__main__._prev_plan・_prev_sync・_prev_parity・docs/アプリ仕様.md 11 節）: 指示を変えていない所は前の
   譜面のまま・変えた区間だけ変わる・自由に作る所（前後 kime.ANCHOR_MARGIN 拍）の振りの数の偶奇は前の譜面に合わせる。
@@ -24,7 +25,11 @@ NAME = '曲'
 BPM, SECS, SR = 120.0, 32.0, 22050
 END = SECS * BPM / 60   # 64 拍＝16 小節
 EMPTY = {'ranges': [], 'line': [], 'auto_rest': {'on': False, 'b': None}}
-PLAIN = ('--no-auto-repeat', '--no-echo')   # 前の譜面に寄せる仕組みだけを見る時（自動の同じ振り・続けて左右反転を切る）
+# 前の譜面に寄せる仕組みだけを見る時（自動の同じ振り・続けて左右反転・振りにくい置き方を避ける既定を切る）。振りにくい置き方を避ける既定
+# （__main__.EASE_*・2026-11-26）は、16 小節の作り物の曲では点数の近い置き方が多く、前の譜面に寄せても 2〜4 ノーツが入れ替わる（本物の 6 曲
+# × 種 3 では指示を変えない作り直しで前のまま 98.6%・切った時 97.8%＝悪くならない・docs/方針.md 6.38）＝寄せる仕組みの確かめは切って見る
+NO_EASE = ('--no-ease',)
+PLAIN = ('--no-auto-repeat', '--no-echo', *NO_EASE)
 MARKERS = [{'beat': 0, 'name': 'Aメロ'}, {'beat': 16, 'name': 'Bメロ'}, {'beat': 32, 'name': 'サビ'}, {'beat': 48, 'name': 'Cメロ'}]
 
 
@@ -86,10 +91,11 @@ def _make(d):
     src, it = d / f'{NAME}.nlmf', d / 'empty.intent.json'
     nlmf.save(_proj(), src)
     it.write_text(json.dumps(EMPTY), encoding='utf-8')
-    first, settled, plain = (d / k / f'{NAME}.intent-s1.nlmf' for k in ('first', 'settled', 'plain'))
+    first, settled, plain, first_ne = (d / k / f'{NAME}.intent-s1.nlmf' for k in ('first', 'settled', 'plain', 'first_ne'))
     with pytest.MonkeyPatch.context() as mp:
         _no_rating(mp, d)
         _run(d, src, first, it)
+        _run(d, src, first_ne, it, *NO_EASE)
         settled.parent.mkdir()
         _copy(first, settled)
         _run(d, settled, settled, it, '--prev-intent', str(it))
@@ -155,6 +161,13 @@ def work(song, tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def work_ne(song, tmp_path, monkeypatch):
+    """振りにくい置き方を避ける既定を切って 1 回作った結果のファイルの写し（work と別の場所）"""
+    (tmp_path / 'ne').mkdir()
+    return _work(song / 'first_ne' / f'{NAME}.intent-s1.nlmf', tmp_path / 'ne', monkeypatch)
+
+
+@pytest.fixture
 def settled(song, tmp_path, monkeypatch):
     """同じ表で 1 回作り直した結果のファイルの写し → (作業の場所, 結果のファイル)"""
     return _work(song / 'settled' / f'{NAME}.intent-s1.nlmf', tmp_path, monkeypatch)
@@ -188,20 +201,70 @@ def test_same_table_keeps_the_previous_chart(song, settled):
     assert '前の譜面に寄せた' in rep and '自由に作った所: 無し' in rep
 
 
-def test_same_table_keeps_the_first_chart(song, work):
+def test_same_table_keeps_the_first_chart(song, work_ne, work):
     """新しく作った譜面（続けて左右反転・自動の同じ振り・短い往復あり）を、指示を変えずに初めて作り直しても前の譜面のまま。
     前は 58 ノーツ中 17 が変わった（2 回目からは同じ）: 反転の印（echo.plan）と短い往復（loops.plan）が前の譜面に寄せた打点を決めたノーツとみて
-    印を付けず、同じ振りの手本（_fix_motifs）を写す側も前の譜面に寄せた 1 回目の計算から取った。くり返しの数も 1 回目と同じ"""
+    印を付けず、同じ振りの手本（_fix_motifs）を写す側も前の譜面に寄せた 1 回目の計算から取った。くり返しの数も 1 回目と同じ。
+    寄せる仕組みは振りにくい置き方を避ける既定を切って見る（NO_EASE）。既定のままでも 9 割 5 分以上は前のまま"""
     d, out = work
-    before = _notes(out)
-    rep0 = (song / 'first' / out.with_suffix('.report.md').name).read_text(encoding='utf-8')
     t0 = _table(d, 'prev', EMPTY)
-    rep = _run(song, out, out, t0, '--prev-intent', str(t0))
+    before = _notes(out)
+    _run(song, out, out, t0, '--prev-intent', str(t0))
+    after = _notes(out)
+    assert len(set(before) & set(after)) / len(before) >= 0.95
+    d, out = work_ne
+    before = _notes(out)
+    rep0 = (song / 'first_ne' / out.with_suffix('.report.md').name).read_text(encoding='utf-8')
+    t0 = _table(d, 'prev', EMPTY)
+    rep = _run(song, out, out, t0, '--prev-intent', str(t0), *NO_EASE)
     assert _notes(out) == before
     line = lambda r, k: next(x for x in r.splitlines() if x.startswith(f'- {k}')).split('。できた譜面')[0]
     for k in ('同じ音楽の区間', '続けて左右反転', '短い往復'):
         assert line(rep, k) == line(rep0, k)
     assert '往復の区間 0' not in rep and '左右反転になった 0' not in rep
+
+
+def test_home_mark_and_old_versions(song, settled):
+    """前の小節の居場所（__main__.HOME_W・_plan_of）: 新しく作った譜面の報告は「曲の全部で寄せた」・前の譜面に寄せる時の重みは
+    HOME_ANCHOR_W。寄せる仕組みより前の版（報告に HOME_LINE の行が無い・寄せずに作った譜面）を指示を変えずに作り直すと、前の譜面と
+    1 つも違わない（寄せるのは自由に作る所だけ＝報告に HOME_PART）・もう一度作り直しても同じ"""
+    d, out = settled
+    rp = out.with_suffix('.report.md')
+    assert cli._home_mark(rp.read_text(encoding='utf-8')) == 'full'
+    t0 = _table(d, 'prev', EMPTY)
+    rep = _run(song, out, out, t0, '--prev-intent', str(t0))
+    assert cli._home_mark(rep) == 'full' and f'前の譜面に寄せた（重み {cli.HOME_ANCHOR_W:g}' in rep
+    # 寄せずに作った前の版（今の作りで --no-home にして 2 回作った物＝前の譜面に寄せて変わらない所まで）の報告から行を消す＝前の版
+    _run(song, out, out, t0, '--no-home', '--no-anchor', '試し')
+    _run(song, out, out, t0, '--prev-intent', str(t0), '--no-home')
+    rep = rp.read_text(encoding='utf-8')
+    assert cli._home_mark(rep) == 'none'
+    rp.write_text(chr(10).join(ln for ln in rep.splitlines() if not ln.startswith(cli.HOME_LINE)), encoding='utf-8')
+    assert cli._home_mark(rp.read_text(encoding='utf-8')) is None
+    before = _notes(out)
+    for _ in range(2):
+        rep = _run(song, out, out, t0, '--prev-intent', str(t0))
+        assert _notes(out) == before
+        assert cli._home_mark(rep) == 'part' and f'前の譜面に寄せた（重み {kime.ANCHOR_W:g}' in rep
+
+
+def test_theme_cont_mark_and_old_versions(song, settled):
+    """型を使い切る（__main__.CONT_BARS・_plan_of）: 新しく作った譜面の報告は「曲の全部で続けた」。どちらの仕組みより前の版（報告に
+    HOME_LINE・CONT_LINE の行が無い・寄せず続けずに作った譜面）を指示を変えずに作り直すと、前の譜面と 1 つも違わない（効かせるのは自由に
+    作る所だけ＝報告に HOME_PART）・もう一度作り直しても同じ・--no-theme-cont は「続けない」"""
+    d, out = settled
+    rp = out.with_suffix('.report.md')
+    assert cli._cont_mark(rp.read_text(encoding='utf-8')) == 'full'
+    t0 = _table(d, 'prev', EMPTY)
+    _run(song, out, out, t0, '--no-home', '--no-theme-cont', '--no-anchor', '試し')
+    rep = _run(song, out, out, t0, '--prev-intent', str(t0), '--no-home', '--no-theme-cont')
+    assert cli._cont_mark(rep) == 'none' and cli._home_mark(rep) == 'none'
+    rp.write_text(chr(10).join(ln for ln in rep.splitlines() if not ln.startswith((cli.HOME_LINE, cli.CONT_LINE))), encoding='utf-8')
+    before = _notes(out)
+    for _ in range(2):
+        rep = _run(song, out, out, t0, '--prev-intent', str(t0))
+        assert _notes(out) == before
+        assert cli._cont_mark(rep) == 'part' and cli._home_mark(rep) == 'part'
 
 
 def _swings(notes, a, b):
@@ -293,6 +356,139 @@ def test_changed_range_only_changes_there_with_repeats(song, settled):
     assert _same_outside(before, back, -1, -1) >= 0.9
     _run(song, out, out, t0, '--prev-intent', str(t0))
     assert _notes(out) == back
+
+
+def test_make_change_does_not_anchor(song, settled):
+    """作り方の印（automap/make_mark.py・報告の「- 作り方: 」の行）: 前の版と作り方（--drum-map 等）が違えば「変えた所だけ」でも前の譜面に
+    寄せない＝寄せずに全部作り直した譜面と同じ（前は両手だけ新しく・置き方は前に半分寄せた混ざった譜面になった）。次からは寄せる。
+    区間だけで作り方を変えた報告は前の版の印のまま（曲の大半は前の作り＝次の「変えた所だけ」も寄せない）。印の行が無い報告（印より前の版）は
+    前の作り＝作り方を変えなければ今まで通り寄せる"""
+    from automap import make_mark
+    d, out = settled
+    rp = out.with_suffix('.report.md')
+    rep0 = rp.read_text(encoding='utf-8')
+    assert make_mark.of_report(rep0) == make_mark.OLD and make_mark.line(make_mark.OLD) in rep0.splitlines()
+    t0 = _table(d, 'prev', EMPTY)
+    ref = d / 'ref' / out.name
+    ref.parent.mkdir()
+    _copy(out, ref)
+    _run(song, ref, ref, t0, '--no-anchor', '全部', '--drum-map')   # 比べ: 寄せずに全部作り直した物
+    part = d / 'part' / out.name
+    part.parent.mkdir()
+    _copy(out, part)
+    rep = _run(song, out, out, t0, '--prev-intent', str(t0), '--drum-map')
+    assert _notes(out) == _notes(ref)
+    assert '前の譜面に寄せなかった（作り方が新しくなった: 前の作り → ドラムの両手・両手も量に）' in rep   # 両手も量に合わせる（--dbl-scale・既定は入り・2026-11-28）
+    assert make_mark.of_report(rep) == 'ドラムの種類で両手（--drum-map）・両手も量に合わせる（--dbl-scale）'
+    after = _notes(out)
+    rep = _run(song, out, out, t0, '--prev-intent', str(t0), '--drum-map')
+    assert '前の譜面に寄せた' in rep and len(set(after) & set(_notes(out))) / len(after) >= 0.95
+    # 区間だけで作り方を変えた: 印は前の作りのまま → 次の「変えた所だけ」は寄せない（曲の全部を今の作りに）
+    rep = _run(song, part, part, t0, '--prev-intent', str(t0), '--drum-map', '--only', '24,40')
+    assert make_mark.of_report(rep) == make_mark.OLD and '前の譜面に寄せなかった（作り方が新しくなった' in rep
+    rep = _run(song, part, part, t0, '--prev-intent', str(t0), '--drum-map')
+    assert '前の譜面に寄せなかった（作り方が新しくなった' in rep and _notes(part) == _notes(ref)
+    # 印の行が無い報告＝前の作り: 作り方を変えなければ寄せる（譜面も同じ）
+    back = d / 'back' / out.name
+    back.parent.mkdir()
+    _copy(song / 'settled' / out.name, back)
+    br = back.with_suffix('.report.md')
+    br.write_text(chr(10).join(ln for ln in rep0.splitlines() if not ln.startswith(make_mark.LINE)), encoding='utf-8')
+    before = _notes(back)
+    rep = _run(song, back, back, t0, '--prev-intent', str(t0))
+    assert '前の譜面に寄せた' in rep and _notes(back) == before
+
+
+def test_make_mark_text(tmp_path):
+    """作り方の字: 引数の並び（アプリの library.melody_extra）と compose の引数から同じ字・手本の箱は表の見出し（名前・形の版・作った日・場所の数）・
+    読めない表・形の版が違う表は書かない（compose も箱を使わない）"""
+    import sqlite3
+    from automap import make_mark, melody
+    db = tmp_path / 'box.sqlite'
+    con = sqlite3.connect(db)
+    con.execute('CREATE TABLE info (k TEXT, v TEXT)')
+    con.executemany('INSERT INTO info VALUES (?, ?)', [('version', str(melody.VERSION)), ('built_at', '"2026-11-27"'), ('places', '535591')])
+    con.commit()
+    con.close()
+    t = make_mark.of_argv(['--pick', 'lottery', '--melody-box', str(db), '--drum-map'])
+    base = f'ドラムの種類で両手（--drum-map）・手本の箱（box.sqlite・表の版 {melody.VERSION}・2026-11-27・場所 535591）'
+    assert t == base + '・両手も量に合わせる（--dbl-scale）'   # 両手も量に合わせる（--dbl-scale）は既定で入り＝字にも入る（2026-11-28）
+    a = types.SimpleNamespace(drum_map=True, melody_box=str(db), drum_rows=False, drum_switch=False, melody_self=False)
+    assert make_mark.of_args(a) == t and make_mark.short(t) == 'ドラムの両手・手本の箱・両手も量に'
+    assert make_mark.of_argv(['--melody-box', str(db), '--drum-map', '--no-dbl-scale']) == base   # 切ると前の字のまま
+    tr = make_mark.of_argv(['--melody-box', str(db), '--drum-map', '--erun-min-sec', '0.25', '--echo-min-sec', '0.25', '--box-follow', '3'])
+    assert tr == t + '・速い所の片手・反転を外す（--erun-min-sec 0.25・--echo-min-sec 0.25）・箱の型どおり ×3（--box-follow）'
+    a2 = types.SimpleNamespace(drum_map=True, melody_box=str(db), dbl_scale=True, erun_min_sec=0.25, echo_min_sec=0.25, box_follow=3.0,
+                               box_follow_echo=False, ease_inner='out31')
+    assert make_mark.of_args(a2) == tr and make_mark.changed(t, tr) == '作り方が変わった'
+    assert make_mark.of_argv([]) == make_mark.OLD == make_mark.of_report('') == make_mark.of_report(None)
+    assert make_mark.of_argv(['--melody-box', str(tmp_path / '無い.sqlite')]) == make_mark.OLD
+    assert make_mark.of_report('# 報告\n' + make_mark.line(t) + '\n- 出力: x') == t
+    assert make_mark.changed(make_mark.OLD, t) == '作り方が新しくなった' and make_mark.changed(t, make_mark.OLD) == '作り方が変わった'
+    assert make_mark.changed(t, t) is None
+
+
+def test_model_drift_retakes_the_model():
+    """同じ振りの手本の回が決めた置き方（Event.fix）から外れたら（写す側の入りの前で打点を抜く・足すと、後ろの手本の振りの向きの位相も
+    入れ替わる）、_model_drift が見つけ、_fix_motifs の取り直しで写す側も今の譜面の手本（左右反転の回は反転）にそろえる。前は写す側が古い
+    手本を写したまま残り、全部作り直した直後の「変えた所だけ」が今の手本から写し直して曲の後ろの手を入れ替えた（BURN の写しで前のまま
+    63.5%・前の作り 90.6% → 99.9%・99.1%）"""
+    from automap import rhythm
+    H = lambda b, m: types.SimpleNamespace(**vars(rhythm.Hit(b, 1, 0, 0, 'vocal', 0.5)), motif=m)
+    hits = [H(b, {'key': 'g', 'occ': 0, 'b0': 0.0}) for b in (0.0, 1.0)] + [H(b, {'key': 'g', 'occ': 1, 'b0': 8.0, 'mirror': True})
+                                                                          for b in (8.0, 9.0)]
+    events = [flow.Event(h.beat, h.beat / 2, 1) for h in hits]
+    gen = [{'beat': 0.0, 'x': 1, 'y': 0, 'c': 0, 'd': 1}, {'beat': 1.0, 'x': 2, 'y': 0, 'c': 1, 'd': 6},
+           {'beat': 8.0, 'x': 2, 'y': 0, 'c': 1, 'd': 1}, {'beat': 9.0, 'x': 1, 'y': 0, 'c': 0, 'd': 7}]
+    assert cli._fix_motifs(hits, events, gen) == {'g': [0.0, 8.0]}
+    assert not cli._model_drift(hits, events, gen)   # 手本は決めたとおり（写す側はまだ合っていなくてよい＝手本だけを見る）
+    moved = [dict(gen[0], d=0, x=0)] + gen[1:]   # 手本の頭が外れた（向きの位相が入れ替わった）
+    assert cli._model_drift(hits, events, moved)
+    cli._fix_motifs(hits, events, moved)
+    assert events[2].fix == {1: (3, 0, 0)} and events[3].fix == {0: (1, 0, 7)}   # 写す側は今の手本の左右反転（手を入れ替え・列を 3−x）
+    assert not cli._model_drift(hits, events, moved)
+
+
+def _carried(rep):
+    """報告から次の作り直しが引き継ぐ物（同じ音楽の区間の組・続けて左右反転の続き・短い往復の区間）"""
+    from automap import echo, loops, repeat
+    return repeat.parse_line(rep), echo.parse_table(rep), loops.parse_line(rep)
+
+
+def test_only_then_same_keeps_the_repeats(song, settled):
+    """区間だけ作り直した（--only）次の「変えた所だけ」でも、曲の全部のくり返し（同じ音楽の区間の組・続けて左右反転の続き・短い往復の区間）
+    は前の版のまま・譜面も前のまま。前は区間だけの報告に続けて左右反転の表と短い往復の区間が区間の中の分しか載らず、次の作り直しがそれを
+    曲の全部の引き継ぎとして読んで、区間の外の続け・往復を全部外した（BURN の写しで続き 18 → 2・ノーツ 683 → 648・前のまま 55.6%・
+    作り物の曲で 58 ノーツ中 10 が変わり、次の作り直しでもまだ動いた）。区間だけ → 変えた所だけ、を 2 回くり返しても崩れない。
+    区間 24〜40（自動の同じ振りの手本の終わりと写す側の頭）は譜面も前のまま。区間 8〜20（手本の中だけ）は区間の中の続けを窓の中だけで
+    置き直して手本が変わり（直す前も同じ）、次の作り直しで写す側が追いつく＝その次からは変わらない"""
+    d, out = settled
+    before, rep0 = _notes(out), out.with_suffix('.report.md').read_text(encoding='utf-8')
+    groups, chains, lps = _carried(rep0)
+    assert groups and chains and lps   # 作り物の曲にも 3 つともある（無いと確かめにならない）
+    t0 = _table(d, 'prev', EMPTY)
+    for only in ('24,40', '8,20'):
+        rep = _run(song, out, out, t0, '--prev-intent', str(t0), '--only', only)
+        assert '選んだ区間（拍' in rep and _carried(rep) == (groups, chains, lps) and cli._PART_LINE in rep
+        seen = []
+        for _ in range(2):
+            rep = _run(song, out, out, t0, '--prev-intent', str(t0))
+            assert _carried(rep) == (groups, chains, lps)
+            seen.append(_notes(out))
+        assert seen[0] == seen[1]
+        if only == '24,40':
+            assert seen[0] == before
+    # 前の形の区間だけの報告（作り直さなかった所の続け・往復が載っていない＝_PART_LINE の行が無い）は、続け・往復を分からない物として
+    # 曲の全部で選び直す（区間の中の分だけを引き継がない）
+    rp = out.with_suffix('.report.md')
+    rep = _run(song, out, out, t0, '--prev-intent', str(t0), '--only', '24,40')
+    old = chr(10).join(ln for ln in rep.splitlines() if ln != cli._PART_LINE)
+    assert cli._whole_report(rep) and not cli._whole_report(old) and cli._whole_report(rep0)
+    a = types.SimpleNamespace(prev_intent=str(t0), no_anchor=None, fresh=False, variant=0, rare=False)
+    mu = json.loads((song / 'cache' / NAME / 'music.json').read_text(encoding='utf-8'))
+    rp.write_text(old, encoding='utf-8')
+    got = cli._prev_groups(a, out, EMPTY, mu, END, None)
+    assert got['groups'] == groups and got['chains'] is None and got['loops'] is None
 
 
 def test_prev_plan_does_not_anchor(tmp_path):

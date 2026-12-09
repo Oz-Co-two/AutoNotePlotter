@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 from automap import intent, rhythm
 
 
@@ -80,12 +81,25 @@ def test_speed_and_motif_pass_to_flow():
 def test_place_mods_and_not_yet():
     """置き方の指示は打点に印（mods）を付けて流れの計算へ渡し、報告の「置き方:」に出す。そのまま残すは打点を変えず報告に出す
     （前の譜面を残すのは compose＝_keep_plan）"""
-    out, rep = _apply(_it([{'id': 1, 'b0': 0, 'b1': 8, 'set': {'height': 1, 'diag': -1, 'keep': True}}]))
+    out, rep = _apply(_it([{'id': 1, 'b0': 0, 'b1': 8, 'set': {'height': -1, 'diag': -1, 'keep': True}}]))
     assert len(out) == 32
-    assert all(h.mods == {'height': 1, 'diag': -1} for h in out if h.beat < 8)
+    assert all(h.mods == {'height': -1, 'diag': -1} for h in out if h.beat < 8)
     assert not any(getattr(h, 'mods', None) for h in out if h.beat >= 8)
-    assert any(d.startswith('置き方:') and 'height 1' in d and 'diag -1' in d for d in rep[0][3])
+    assert any(d.startswith('置き方:') and 'height -1' in d and 'diag -1' in d for d in rep[0][3])
     assert any(d.startswith('そのまま残す') for d in rep[0][3]) and not any('まだ効かない' in d for d in rep[0][3])
+    out, rep = _apply(_it([{'id': 1, 'b0': 0, 'b1': 8, 'set': {'height': 1, 'diag': -1, 'variety': 1}}]))   # 腕の高さ +1・型の変わり方は 2026-11-28 に除いた
+    assert all(h.mods == {'diag': -1} and not hasattr(h, 'variety') for h in out if h.beat < 8)
+    assert '腕の高さを上げるは除いた（効かない）' in rep[0][3] and '型の変わり方は除いた（効かない）' in rep[0][3]
+    from automap import library_setting
+    w = {'ranges': [{'id': 1, 'b0': 0, 'b1': 8, 'set': {'height': 1, 'variety': -1, 'move': 1}}, {'id': 2, 'b0': 8, 'b1': 12, 'set': {'height': -1}}]}
+    w2 = library_setting.migrate_work(w)   # 読む時に外す（下げる側は残す）
+    assert w2['ranges'][0]['set'] == {'move': 1} and w2['ranges'][1] is w['ranges'][1]
+    assert intent.changed_ranges(w, w2, [0, 4, 8, 12], 16)[0] == []   # 外れただけでは「変えた所」にしない
+    import automap.__main__ as cli
+    assert cli._user_avoid({'ranges': [{'b0': 0, 'b1': 8, 'set': {'variety': 1, 'height': 1, 'comment': 'x'}}]}) == []
+    from types import SimpleNamespace
+    line = cli._dropped_line(SimpleNamespace(), w, None, [(4.0, '★')])
+    assert '区間の型の変わり方（拍 0〜8）' in line and '区間の腕の高さ +1（拍 0〜8）' in line and 'マーカーの★・静（拍 4 ★）' in line
 
 
 def test_source_bass():
@@ -167,6 +181,89 @@ def test_motif_breath_cuts_or_adds_before_the_head():
     gen, _ = flow.generate(events, flow.Style(seed=1))
     cut, add = _motif_breath(hits, events, gen, {})
     assert (cut, add) == ([], [11.5]) and [h.beat for h in hits if 11 <= h.beat < 12.5] == [11.0, 11.5]
+
+
+def test_motif_breath_does_not_add_inside_a_rest():
+    """休みの区間（区間の指示の休み・自動の休み＝intent.rest_spans）には入りの前の打点を足さない（compose が block に渡す・2026-11-28・
+    こだまの拍 148〜196 を休みにすると拍 195.5 が残った）"""
+    from automap import flow
+    from automap.__main__ import _motif_breath
+    it = _it([{'id': 1, 'b0': 9.5, 'b1': 12.5, 'set': {'rest': True}}, {'id': 2, 'b0': 0, 'b1': 2, 'set': {'amount': 1}}])
+    it['_rest'] = [(30.0, 34.0)]
+    assert intent.rest_spans(it) == [(9.5, 12.5), (30.0, 34.0)] and intent.rest_spans(None) == []
+    beats = [i * 0.5 for i in range(41) if not 9.5 <= i * 0.5 < 12.5]   # 休みの後ろで写した区間が始まる（間の片手は 7 個＝奇数）
+    hits, events = _motif_stream(beats, 4.0, 12.5)
+    gen, _ = flow.generate(events, flow.Style(seed=1))
+    assert _motif_breath(hits, events, gen, {})[1] == [11.5]          # 前の作り: 休みの終わりに足した
+    hits, events = _motif_stream(beats, 4.0, 12.5)
+    assert _motif_breath(hits, events, gen, {}, block=intent.rest_spans(it)) == ([], []) and len(hits) == len(beats)
+
+
+def test_comment_only_ranges_do_not_block_repeats():
+    """コメントだけ・中身の無い区間は、自動の同じ振り・続けて左右反転が避けない（前は避けて譜面が変わった・2026-11-28）"""
+    import automap.__main__ as cli
+    it = _it([{'id': 1, 'b0': 0, 'b1': 8, 'set': {'comment': 'メモ'}}, {'id': 2, 'b0': 8, 'b1': 16, 'set': {}},
+              {'id': 3, 'b0': 16, 'b1': 24, 'set': {'comment': 'x', 'move': 1}}, {'id': 4, 'b0': 24, 'b1': 32}])
+    assert cli._user_avoid(it) == [(16.0, 24.0)]
+
+
+def test_sources_can_be_combined():
+    """元にする音は '+' でつないで重ねられる（歌＋ドラム＋ベース等・2026-11-23）。前の 'vocal+drums' も同じ形。読めない物はおまかせ"""
+    assert intent._kinds('vocal+drums', True) == ['vocal', 'kick', 'snare']
+    assert intent._kinds('vocal+drums+bass', True) == ['vocal', 'kick', 'snare', 'bass']
+    assert intent._kinds('bass+inst', False) == ['bass', 'other']
+    assert intent._kinds(None, True) == ['vocal'] and intent._kinds('xx', False) == ['kick', 'snare', 'other']
+    O = rhythm.Onset
+    ons = dict(_ons(), bass=[O(b + 0.25, b + 0.25, 'bass', 0.9) for b in range(8, 12)])
+    it = _it([{'id': 1, 'b0': 8, 'b1': 12, 'set': {'source': 'vocal+drums+bass', 'amount': 2}}])
+    out, rep = intent.apply(_hits(), ons, _secs(), it, [0, 4, 8, 12, 16, 20, 24, 28], 32)
+    got = {h.beat for h in out if 8 <= h.beat < 12}
+    assert {8.25, 9.25, 10.25, 11.25} <= got and {8.0, 8.5} <= got   # ベースの 1/4 拍の打点も、歌・ドラムの打点も入る
+    assert 'vocal・kick・snare・bass' in rep[0][3][0]
+
+
+def test_reselect_measures_strength_inside_the_range():
+    """元にする音・量で選び直す時は、強さの下限をその区間の中のその音の一番強い打点に対する割合で測る（静かな所のベースも拾う・偽顔の
+    拍 78〜80）。区間に曲の中で強い音があれば今まで通り（下限は上がらない）"""
+    O = rhythm.Onset
+    bass = [O(b, b, 'bass', s) for b, s in ((8, 0.33), (8.5, 0.17), (9, 0.10), (9.5, 0.26), (16, 1.0), (16.5, 0.10))]
+    ons = dict(_ons(), bass=bass)
+    beats = lambda os_: [o.beat for o in os_]
+    assert beats(intent.pick(ons, 8, 10, ['bass'], 2)) == [8, 8.5, 9.5]               # 曲全体で測ると 9（0.10）は下限 0.15 に届かない
+    assert beats(intent.pick(ons, 8, 10, ['bass'], 2, local=True)) == [8, 8.5, 9, 9.5]
+    assert beats(intent.pick(ons, 16, 18, ['bass'], 2, local=True)) == [16]            # 区間に強い音（1.0）があれば今まで通り
+    it = _it([{'id': 1, 'b0': 8, 'b1': 10, 'set': {'source': 'bass', 'amount': 2}}])
+    out, rep = intent.apply(_hits(), ons, _secs(), it, [0, 4, 8, 12, 16, 20, 24, 28], 32)
+    assert [h.beat for h in out if 8 <= h.beat < 10] == [8, 8.5, 9, 9.5]
+
+
+def test_reselected_hits_are_marked_picked():
+    """元にする音・量で選び直した区間の打点には印（picked＝区間）が付き、区間の外の自動の打点には付かない"""
+    out, _ = _apply(_it([{'id': 1, 'b0': 8, 'b1': 12, 'set': {'source': 'drums', 'amount': 1}}]))
+    inr = [h for h in out if 8 <= h.beat < 12]
+    assert inr and all(getattr(h, 'picked', None) == (8, 12) for h in inr)
+    assert not any(getattr(h, 'picked', None) for h in out if not 8 <= h.beat < 12)
+
+
+def test_motif_breath_keeps_picked_hits_and_cuts_behind():
+    """同じ振りの入りの直前が区間の指示の打点なら、それは抜かず、入りの前 BREATH_BACK 拍の中の一番近い自動の片手の打点を抜く。
+    そこまでが全部指示の打点なら何も抜かない（偽顔の拍 78〜80 のベースを抜いた・2026-11-23）"""
+    from automap import flow
+    from automap.__main__ import BREATH_BACK, _motif_breath
+    beats = [i * 0.5 for i in range(41)]   # 入りは 12.5・間の片手が奇数＝前の作りなら 12.0 を抜く
+    hits, events = _motif_stream(beats, 4.0, 12.5)
+    for h in hits:
+        if h.beat in (11.5, 12.0):
+            h.picked = (11.5, 12.5)
+    gen, _ = flow.generate(events, flow.Style(seed=1))
+    cut, add = _motif_breath(hits, events, gen, {})
+    assert (cut, add) == ([11.0], []) and 11.5 in [h.beat for h in hits] and 12.0 in [h.beat for h in hits]
+    hits, events = _motif_stream(beats, 4.0, 12.5)
+    for h in hits:
+        if 12.5 - BREATH_BACK <= h.beat < 12.5:
+            h.picked = (12.5 - BREATH_BACK, 12.5)
+    gen, _ = flow.generate(events, flow.Style(seed=1))
+    assert _motif_breath(hits, events, gen, {}) == ([], []) and len(hits) == 41
 
 
 def test_auto_rest_empties_one_bar():
@@ -263,21 +360,21 @@ def test_variant_inside_a_motif_is_not_copied_to_the_model():
 
 
 def test_rare_and_kime_are_known_directives():
-    """「珍しい型まで」・「決め」は知っている指示: 打点は変えず、報告に出す（「まだ効かない」に出さない）"""
+    """「決め」は知っている指示: 打点は変えず、報告に出す（「まだ効かない」に出さない）。型の幅（rare）は 2026-11-28 に除いた＝効かないと出す"""
     out, rep = _apply(_it([{'id': 1, 'b0': 8, 'b1': 16, 'set': {'rare': 1, 'kime': -1}}]))
     assert [h.beat for h in out] == list(range(32)) and not any(getattr(h, 'mods', None) for h in out)
-    assert rep[0][3] == ['ごく珍しい型まで（テーマを少ない曲（2 曲以上）にしか出ない型まで広げた束から）', '決めを入れない']
+    assert rep[0][3] == ['型の幅は除いた（効かない）', '決めを入れない']
     _, rep = _apply(_it([{'id': 1, 'b0': 8, 'b1': 16, 'set': {'kime': 1, 'rare': 0}}]))
-    assert rep[0][3] == ['ごく珍しい型まで: 切', '決めを入れる'] and not any('まだ効かない' in d for d in rep[0][3])
+    assert rep[0][3] == ['型の幅は除いた（効かない）', '決めを入れる'] and not any('まだ効かない' in d for d in rep[0][3])
 
 
 def test_theme_and_kime_ranges():
-    """テーマを選び直す区間（案・珍しい型まで）と決めの区間: 表の順・休みは除く。珍しい型までは決めの指示が無ければ入れる側"""
+    """テーマを選び直す区間（案）と決めの区間: 表の順・休みは除く。珍しい型まで（rare）は 2026-11-28 に除いた＝区間にならず決めも既定"""
     it = _it([{'b0': 0, 'b1': 8, 'set': {'rare': 1}}, {'b0': 8, 'b1': 12, 'set': {'variant': 2, 'rare': 1, 'kime': -1}},
               {'b0': 12, 'b1': 16, 'set': {'variant': 3}}, {'b0': 16, 'b1': 20, 'set': {'rare': 1, 'rest': True}},
               {'b0': 20, 'b1': 24, 'set': {'kime': 1}}, {'b0': 24, 'b1': 28, 'set': {'kime': 0, 'rare': False}}])
-    assert intent.theme_ranges(it) == [(0, 8, 0, True), (8, 12, 2, True), (12, 16, 3, False)]
-    assert intent.kime_ranges(it) == ([(0, 8), (20, 24)], [(8, 12)])
+    assert intent.theme_ranges(it) == [(8, 12, 2, False), (12, 16, 3, False)]
+    assert intent.kime_ranges(it) == ([(20, 24)], [(8, 12)])
     assert intent.theme_ranges(None) == [] and intent.kime_ranges(None) == ([], [])
 
 
@@ -351,10 +448,10 @@ def test_line_up_adds_auto_hits_from_strong_onsets():
         assert [b - a for b in bh if b % 1] == [0.5, 1.5]   # 裏拍のスネア（同じ強さなら前から）
     assert all(h.hands == 1 and h.src == 'snare' for h in out if h.beat % 1)
     assert '足し 16・減らし 0' in row[3][0]
-    # 量・元にする音・休みの区間は触らない（人の指示が勝つ）
-    it = _it([{'b0': 8, 'b1': 16, 'set': {'amount': 1}}, {'b0': 20, 'b1': 24, 'set': {'rest': 1}}], line=UP)
+    # 元にする音だけの区間・休みの区間は触らない（人の指示が勝つ）。量の区間にはラインも掛ける（量 ±はラインに掛けた量に対する割合・2026-11-30）
+    it = _it([{'b0': 8, 'b1': 16, 'set': {'amount': 1}}, {'b0': 20, 'b1': 24, 'set': {'rest': 1}}, {'b0': 24, 'b1': 28, 'set': {'source': 'drums'}}], line=UP)
     out, _ = intent.apply_line(_hits(), it, BARS, 32, _ons(), _secs())
-    assert sum(8 <= h.beat < 16 for h in out) == 8 and sum(20 <= h.beat < 24 for h in out) == 4
+    assert sum(8 <= h.beat < 16 for h in out) == 12 and sum(20 <= h.beat < 24 for h in out) == 4 and sum(24 <= h.beat < 28 for h in out) == 4
     assert sum(0 <= h.beat < 4 for h in out) == 6
 
 
@@ -401,3 +498,40 @@ def test_motif_families_and_line_up_on_the_users_motif():
     assert rel(4) == rel(16) and len(rel(4)) > 4
     assert all(h.motif['occ'] == (0 if h.beat < 8 else 1) for h in out if (4 <= h.beat < 8 or 16 <= h.beat < 20) and h.beat % 1)
     assert 'くり返しの回に同じ位置で写した' in row[3][0]
+
+
+def test_rare_levels():
+    """型の幅の段（2026-11-24 利用者「ごく珍しいまでしかないので、いくつか選択できるように」）: 1・True・「ごく珍しい」＝True（前と同じ）・
+    ほかの段は名前・使えない値は切。段の名前の区間は決めの既定を変えない（入れる側になるのはごく珍しい型までだけ）"""
+    ro = lambda v: intent.rare_of({'rare': v})
+    assert ro(1) is True and ro(True) is True and ro('ごく珍しい') is True
+    assert [ro(v) for v in ('定番', 'よくある', 'やや珍しい', '珍しい')] == ['定番', 'よくある', 'やや珍しい', '珍しい']
+    assert ro('ふつう') is False and ro(0) is False and ro(None) is False
+    assert [intent.rare_level(v) for v in (True, '定番', '珍しい', False)] == [4, 0, 3, None]
+    assert [intent.rare_text(v) for v in (True, '定番', 'よくある')] == ['ごく珍しい型まで', '定番の型だけ', 'よくある型まで']
+    it = _it([{'b0': 0, 'b1': 8, 'set': {'rare': '定番'}}, {'b0': 8, 'b1': 12, 'set': {'rare': 1}},
+              {'b0': 12, 'b1': 16, 'set': {'rare': 'やや珍しい', 'kime': 1}}])
+    assert intent.theme_ranges(it) == [] and intent.kime_ranges(it) == ([(12, 16)], [])   # 型の幅は 2026-11-28 に除いた＝来ても効かない
+    from automap import library_setting
+    w = {'ranges': [{'id': 1, 'b0': 0, 'b1': 8, 'set': {'rare': '定番', 'amount': 1}}, {'id': 2, 'b0': 8, 'b1': 12, 'set': {'move': 1}}]}
+    w2 = library_setting.migrate_work(w)   # 読む時に外す（区間は残す・ほかの区間は同じ物）
+    assert w2['ranges'][0]['set'] == {'amount': 1} and w2['ranges'][1] is w['ranges'][1] and 'rare' in w['ranges'][0]['set']
+    assert library_setting.migrate_work(w2) is w2
+
+
+def test_repicked_range_gets_doubles_like_auto():
+    """元にする音・量で選び直した区間にも、指示の無い所と同じ決め方で両手（rhythm.auto_hands・2026-11-28・前は片手だけで 0）。
+    両手の指示（両手・スネア・キック）があればそちらが決める・同じ振りの区間は今まで通り・plan が無ければ前と同じ（片手だけ）"""
+    secs = [rhythm.Section('A', 0, 32, vocal=True, phrases=[(0, 16), (16, 32)])]
+    plan = {0: {'lvl': 2, 'sparse': False, 'big': True, 'dbl': 1}}
+    ons = dict(_ons(), hihat=[])
+    go = lambda st, plan=plan: intent.apply(_hits(), ons, secs, _it([{'id': 1, 'b0': 16, 'b1': 32, 'set': st}]),
+                                            [0, 4, 8, 12, 16, 20, 24, 28], 32, plan=plan)
+    out, rep = go({'source': 'drums', 'amount': -2})
+    dbl = [h.beat for h in out if h.hands == 2 and h.beat >= 16]
+    assert dbl == [16.0, 20.0, 24.0, 28.0] and all(getattr(h, 'picked', None) for h in out if h.beat >= 16)   # 小節の頭（キック）・打点はそのまま
+    assert any(d.startswith('両手 4') for d in rep[0][3])
+    assert not [h for h in go({'source': 'drums', 'amount': -2}, None)[0] if h.hands == 2]   # plan 無し＝前と同じ
+    assert not [h for h in go({'source': 'drums', 'amount': -2, 'hands': -1})[0] if h.hands == 2 and h.beat >= 16]   # 両手の指示が勝つ
+    out, _ = go({'source': 'drums', 'amount': 2})   # 打点を増やしても両手は同じ決め方の所だけ（増やしすぎない）
+    assert [h.beat for h in out if h.hands == 2 and h.beat >= 16] == [16.0, 20.0, 24.0, 28.0]

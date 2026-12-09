@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """テーマ（検討の層の ③④）: 曲の流れの表のまとまり・小節ごとに「動きの型」を割り当て、変え方を付けて狙いの位置にする。
 
 テーマ＝左右の手それぞれの振りの型（BeatLeader のランク譜面でくり返し使われた型＝型のデータベースの書き出し・library_use.export）。
@@ -11,7 +12,7 @@
 区間の名前で決める試作1〜3 の展開（フレーズごとの変え方・盛り上げ）は除いた（docs/除いた物.md）。
 """
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 MIRROR_D = {0: 0, 1: 1, 2: 3, 3: 2, 4: 5, 5: 4, 6: 7, 7: 6, 8: 8}
 DOWNISH, UPISH = {1, 6, 7}, {0, 4, 5}
@@ -43,8 +44,7 @@ class Theme:
     b: list      # もう片方（左手へは反転して使う）
     maps: int    # 何曲で使われたか
     src: str     # 'pair'（両手で一緒に使われた）／'sym'（片手の型を左右対称に）
-    # その帯らしさ（★の帯を変えた型の束の時だけ・library_use.band_lift。それ以外は None）。同じ型かどうかの比べには入れない
-    lift: float = field(default=None, compare=False)
+    # その帯らしさ（lift・★の帯を変えた型の束の時だけ）は 2026-11-26 に区間の★の帯と一緒に除いた（docs/除いた物.md）
 
     def key(self):
         return (tuple(map(tuple, self.a)), tuple(map(tuple, self.b)))
@@ -95,27 +95,17 @@ def load_themes(src, hand_min=None, pair_min=None, freq=None):
     out = []
     for q in d['pairs']:
         if q['maps'] >= pair_min:
-            out.append(Theme([tuple(s) for s in q['a']], [tuple(s) for s in q['b']], q['maps'], 'pair', q.get('lift')))
+            out.append(Theme([tuple(s) for s in q['a']], [tuple(s) for s in q['b']], q['maps'], 'pair'))
     for h in d['hands']:
         if len(h['cycle']) >= 4 and h['maps'] >= hand_min:
             c = [tuple(s) for s in h['cycle']]
-            out.append(Theme(c, c, h['maps'], 'sym', h.get('lift')))
+            out.append(Theme(c, c, h['maps'], 'sym'))
     seen, uniq = set(), []
     for t in out:
         if t.key() not in seen:
             seen.add(t.key())
             uniq.append(t)
     return uniq
-
-
-LIFT_CAP = 1.0   # その帯らしさの点（log）の上限・下限（少ない曲にしか出ない型の比が大きく振れても効きすぎないように）
-
-
-def lift_score(lift):
-    """その帯らしさ（比）→ 点（log・±LIFT_CAP で止める）。比が無い（None・0 以下）は 0"""
-    if not lift or lift <= 0:
-        return 0.0
-    return max(-LIFT_CAP, min(LIFT_CAP, math.log(lift)))
 
 
 W_SPREAD = 1.5   # 型の spread（両手を同時に外へ）が狙い（want['wide']）より多い分の減点の重み（仮の値・2026-11-03）。少ない分はごほうびにしない
@@ -159,7 +149,6 @@ def spread(theme, ease=True):
 def fit(theme, want, pop=0.35):
     """性格への合い方（小さいほど良い）。pop＝多くの曲で使われた型ほど良くする重み（大きいとどの曲も同じ型に寄る・6.18）。
     want に outer（外側の列の割合）・horiz（横向きの割合）があればそれも見る（曲の個性・style.want）。
-    want に lift（重み）があれば、その帯らしさ（theme.lift・★の帯を変えた型の束の時だけ）の点をその重みで足す（大きいほど良くする）。
     want に wide（両手を同時に外への割合の狙い・style.want）があれば、型の spread が狙いより多い分を W_SPREAD の重みで減点に足す（少ない分は
     ごほうびにしない。2026-11-03・左右対称の型は右手が外へ出ると左手も同時に外へ出て、ハロで両手を同時に外へが 35%＝ランク譜面の上から 2%）"""
     sa, sb = shape(theme.a), shape(theme.b)
@@ -175,10 +164,7 @@ def fit(theme, want, pop=0.35):
             c += 1.5 * sum(1 for x, y, _ in (theme.a if s is sa else theme.b) if y == 1 and x in (1, 2)) / s['P']
         if 'horiz' in want:
             c += abs(s['horiz'] - want['horiz']) * 1.0
-    if want.get('lift') and theme.lift:   # ★の帯を変えた時だけ（ほかは前と同じ式）
-        v = c / 2 - pop * math.log(theme.maps) - want['lift'] * lift_score(theme.lift)
-    else:
-        v = c / 2 - pop * math.log(theme.maps)
+    v = c / 2 - pop * math.log(theme.maps)
     if 'wide' in want:   # 狙いに wide がある時だけ（無ければ前と同じ値）
         v += W_SPREAD * max(0.0, spread(theme) - want['wide'])
         if 'outer' in want:   # 渡す形（tf_ease の後）の外側の列が狙いより多い分（上の outer の合い方は元の形で、重みも小さかった）
@@ -249,6 +235,10 @@ def tf_calm(cyc):
     return [f, (b[0], 0 if b[0] in (1, 2) else min(1, b[1]), b[2])]
 
 
+EASE_INNER = (3, 1, 5)   # tf_ease の 2 列目の上の段の振り上げの下げ先（右手の形）: 外の列の中段の ↗（↗31・左手は ↖01）。試し compose --ease-inner
+                         # （up31＝(3, 1, 0)＝外の列の中段の ↑・keep＝None＝下げない）。↗31 は ↓ の次の外の上を人の倍にした（2026-11-28・手本の外の比べ）
+
+
 def tf_ease(cyc):
     """軽くする: 振り上げで上の段へ行く所を1つおきに下げる（上の段へ上げるのは半分に）。2振りの型は4振りに延ばして2回に1回下げる。
     下げ方（右手の形）: 2列目は外の列の中段へ斜め上（↗31）・外の列は中段・内側の列は下の段（真ん中の2列の中段は視界をふさぐので使わない）。
@@ -262,7 +252,8 @@ def tf_ease(cyc):
     for k in ups[1::2]:
         x, y, d = out[k]
         if x == 2:
-            out[k] = (3, 1, 5)
+            if EASE_INNER is not None:   # None＝2 列目は下げない（試し・compose --ease-inner keep）
+                out[k] = EASE_INNER
         elif x in (0, 3):
             out[k] = (x, 1, d)
         else:
@@ -270,10 +261,11 @@ def tf_ease(cyc):
     return out
 
 
-def transform(theme, name):
-    """変え方の名前（base・swap・calm）→ (右手の形の型 a, b)。どれも軽くする（tf_ease）"""
+def transform(theme, name, ease=True):
+    """変え方の名前（base・swap・calm）→ (右手の形の型 a, b)。どれも軽くする（tf_ease）。ease=False＝軽くしない（手本の箱の型・
+    compose --box-follow の試し＝人が置いたままの配置）"""
     a, b = _transform(theme, name)
-    return tf_ease(a), tf_ease(b)
+    return (tf_ease(a), tf_ease(b)) if ease else (a, b)
 
 
 def _transform(theme, name):

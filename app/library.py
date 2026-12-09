@@ -1,20 +1,23 @@
-"""曲ごとのライブラリの設定（docs/ライブラリ仕様.md 4 節）: 作業ファイルの library（型のデータベースの絞り込み）を compose の --library へ渡す・
-絞り込みの中の曲と型の数を返す。server.py の connect() が routes(ctx) を呼んでつなぐ（compose の引数は ctx.COMPOSE_EXTRA）。
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
+"""曲ごとの「量と難しさ」（2026-11-28 利用者・前の「ライブラリ」の窓・docs/アプリ仕様.md 12 節）: 作業ファイルの量の目安（amount）と
+振りにくさ（place.tough）を compose の引数にする。型の範囲（くじが型を取るランク譜面の難易度・型の珍しさ）は振りにくさの段から決まる
+（automap/library_setting.TOUGH_TYPES）＝画面で選ばない。server.py の connect() が routes(ctx) を呼んでつなぐ（compose の引数は ctx.COMPOSE_EXTRA）。
 
-- 作業ファイル（<結果のファイル>.automap.json）の library＝automap/library_use の絞り込み（stars・years・diffs・freq・hard。出どころは
-  BeatLeader のランク譜面に固定）。無い・前の形の設定は server.load_work が読み替える（library_use.migrate_work＝新しい曲の既定
-  library_use.DEFAULT・出どころはランク譜面）。前の「今の型」（cache/themes.json）は除いた（2026-11-09・docs/除いた物.md）。
-- データベースが無い・版が合わない PC: 受け口は available=false と理由を返す（画面に出す）。作り直しは compose が「型のデータベースが
+- 型は BeatLeader（と BL に無い ScoreSaber）のランク譜面の型のデータベースだけから作る（前の「今の型」・手元の譜面は除いた・docs/除いた物.md）。
+  データベースが無い・版が合わない PC: 受け口は available=false と理由を返す（画面に出す）。作り直しは compose が「型のデータベースが
   使えない（理由）」を出して止まる（library_use.export）。
-- 受け口: GET /api/library（使えるか・既定・年の範囲・★の帯・量の目安の★の帯ごとの1秒のノーツの中央値）・POST /api/library/count
-  （絞り込みの中の曲・型の数と★の帯ごとの曲の数）。
-- 時期の自動（years＝'auto'・library_use.AUTO・2026-11-03 から新しい曲の既定）: 曲ごとに手本の時期を決める（library_use.resolve）。
-  /api/library/count は file（結果のファイル）か song（曲の名前＝分けた音のフォルダ名）があれば、その曲の時期に置き換えて数え、
-  auto_years（その曲の時期）と説明（label・short＝「時期は曲ごとに自動（この曲は …）」）を返す。曲が分からなければ年を絞らずに数える。
-  compose へは自動のまま渡す（compose が同じ決まり＝曲の名前と種 1 で置き換える）。区間の点検・展開も auto_view で同じに数える。
+- **年・難易度・型の頻度・外れの割合・★の帯・置き方の難しさは画面で選ばない**（2026-11-26〜28 利用者）: 年は全部の年・難易度と型の頻度は
+  振りにくさの段から（compose_extra・type_extra）・外れの割合はどの人も 10%（WILD・設定の type_wild は読まない）。作業ファイル・履歴の版に
+  残った前の設定（library・展開の行の library と over）は読む時に外す（library_setting.migrate_work）。前の「テーマに使える型」の数（/api/library/count）と
+  型が足りない時の了承（_judge・画面の ensureOk）は、選ぶ絞り込みが無くなったので除いた（docs/除いた物.md）。
+- **振りにくさ**（2026-11-26・docs/ライブラリ仕様.md 6.15）: 段（library_setting.TOUGH_STEPS・−2〜+3）。曲全体は作業ファイルの place.tough
+  （無ければ 0）→ compose --tough（place_extra・0 は足さない）＋くじの型の集まり（compose_extra の --library・pick_extra の --rarity-lift）。
+  展開の派生は行の段（type_extra）。/api/library の tough_steps・tough_text・tough_tip・tough_diff（区間の指示の差）・tough_guide（段ごとに
+  何が変わるかの表）・tough_types（段の表の下の 2 行＝型を取る譜面・型の珍しさ）を画面が読む。
 - 量の目安（作業ファイルの amount・docs/アプリ仕様.md 8 節の 9）: {mode: 'band', stars: [下, 上]}＝その★の帯の人の譜面の1秒のノーツの
   中央値・{mode: 'nps', nps: 数}＝直接。無い・{mode: 'auto'}＝今のまま。compose に --nps-target（数）と --nps-from（説明）を渡す
-  （amount_extra・別の案の作り直しにも効く）。ライブラリの★の帯とは別の設定（型と量は別・帯を変えても量は変えない）。
+  （amount_extra・別の案の作り直しにも効く）。
+- 受け口: GET /api/library（使えるか・振りにくさの段と表・量の目安の★の帯ごとの1秒のノーツの中央値）。
 """
 import json
 import sys
@@ -24,62 +27,103 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from automap import library_setting as LS  # noqa: E402
 from automap import library_use as LU  # noqa: E402
 
-# 画面の★の帯（名前・[下, 上]・None＝全部）
-BANDS = [(LU.stars_text(b)[1:], b) for b in LU.BAND_CHOICES[:5]] + [('全部', None)]
-_CACHE, _LOCK = {}, threading.Lock()   # 絞り込み → 数（データベースのファイルの更新時刻が変われば捨てる）
-C = None   # server モジュール（routes で受け取る。結果のファイルの場所・曲の名前）
-SEED = 1   # 時期の自動の種（compose の --seed の既定。アプリの作り直しは --seed を渡さない）
+_CACHE, _LOCK = {}, threading.Lock()   # 量の目安の★の帯の中央値（データベースのファイルの更新時刻が変われば捨てる）
+C = None   # server モジュール（routes で受け取る）
+# 外れの割合（どの人も同じ・2026-12-06 利用者「今回の版を入れたら一律 10%」）: 前の版（v1.1.0 まで）の窓で設定に入った type_wild は読まない
+# （欄を外した後も、変えていた人だけその値が画面から戻せないまま効いていた）。設定の項目は消さずに残す。比べは compose の --wild を直に
+WILD = 0.1
+# くり返しのセット（--rep-sets）と一緒に入れる「箱の型どおり」（--box-follow）の倍。None＝入れない（2026-11-30 に既定から外した＝前からの
+# 試しの切り替えに戻した・設定に box_follow: 3 と手で書いた時だけ渡す）: 試し 14 は前の作りの譜面に寄せて作ったので ×3 は周りに効いていな
+# かった＝アプリの全部作り直すに ×3 を掛けると利用者が見た物と違い、9 曲×種 8 で左右逆・同じ手 3+・3 振りの種類・★がどれも切った方が
+# 良かった（docs/方針.md 6.50）。速い所の片手と反転を外す 2 つ（0.25 秒）も --rep-sets では効かない＝入れない
+SETS_BOX_FOLLOW = None
 
 
-def compose_extra(p, w):
-    """作業ファイルの library を compose に --library（JSON の文字列）。無ければ新しい曲の既定（library_use.normalize）"""
-    f = LU.normalize((w or {}).get('library'))
+def _filters_arg(f):
     return ['--library', json.dumps(f, ensure_ascii=False, separators=(',', ':'))]
 
 
-WILD_RANGE = (0.0, 0.5)   # 外れの割合の選べる幅
+def compose_extra(p, w):
+    """基準の作り直し（server の COMPOSE_EXTRA）: 曲の振りにくさの段（place.tough）のくじの型の絞り込みを compose に --library
+    （library_setting.tough_filters・段 0＝Expert と Expert+＝今までの新しい曲の既定と同じ・年は全部）。作業ファイルの library は使わない"""
+    return _filters_arg(LS.tough_filters(LS.place_tough(w)))
 
 
 def pick_state():
-    """型の選び方（どの曲にも効く・設定の type_pick・type_wild）→ {mode: 'lottery'|'fit', wild}。
-    2026-11-17 にくじへ一本化（利用者「前の選び方をやめる」・画面の切り替えは消した）＝既定はくじ。設定に type_pick: "fit" と手で書いた時だけ
-    前の選び方（比べ用の抜け道・画面には出さない）"""
+    """型の選び方（どの曲にも効く・設定の type_pick）→ {mode: 'lottery'|'fit', wild}。
+    2026-11-17 にくじへ一本化（利用者「前の選び方をやめる」）＝既定はくじ。設定に type_pick: "fit" と手で書いた時だけ前の選び方（比べ用の抜け道・
+    画面には出さない）。外れの割合はいつも WILD（10%・設定の type_wild は読まない＝2026-12-06）"""
     from automap import config
     cfg = config.load()
-    try:
-        wild = float(cfg.get('type_wild', 0.1))
-    except (TypeError, ValueError):
-        wild = 0.1
-    return {'mode': 'fit' if cfg.get('type_pick') == 'fit' else 'lottery', 'wild': min(WILD_RANGE[1], max(WILD_RANGE[0], wild))}
+    return {'mode': 'fit' if cfg.get('type_pick') == 'fit' else 'lottery', 'wild': WILD}
 
 
-def set_pick(b):
-    """POST /api/library/pick {wild: 0〜0.5[, mode]} → 設定に書く（どの曲にも次の作り直しから効く・作業ファイルではない）。
-    mode が無ければ今のまま（画面は外れの割合だけ送る）"""
-    from automap import config
-    mode = b.get('mode') or pick_state()['mode']
-    if mode not in ('lottery', 'fit'):
-        raise ValueError('型の選び方は lottery か fit')
-    try:
-        wild = round(float(b.get('wild', 0.1)), 3)
-    except (TypeError, ValueError):
-        raise ValueError(f'外れの割合が数でない: {b.get("wild")}')
-    if not WILD_RANGE[0] <= wild <= WILD_RANGE[1]:
-        raise ValueError(f'外れの割合は {WILD_RANGE[0]:g}〜{WILD_RANGE[1]:g}（{wild:g}）')
-    config.update({'type_pick': mode, 'type_wild': wild}, C.CONFIG if C is not None else None)
-    return pick_state()
+def _pick_args(tough):
+    """くじの引数（--pick lottery・--wild・--rarity-lift＝振りにくさの段から）＋新しい作りの引数（melody_extra）"""
+    st = pick_state()
+    mb = melody_extra()
+    if st['mode'] != 'lottery':
+        return mb
+    lf = LS.tough_lift(tough)
+    return ['--pick', 'lottery', '--wild', f'{st["wild"]:g}'] + (['--rarity-lift', str(lf)] if lf else []) + mb
 
 
 def pick_extra(p, w):
-    """型の選び方（2026-11-16 利用者「外れ 10% で今の曲を全部作り直して」・ライブラリの窓で切り替え）: 設定の type_pick が 'lottery' なら compose に
-    --pick lottery・--wild（設定の type_wild・既定 0.1）・--rarity（曲のライブラリの設定の段＝library_use.level_of）。'fit'・無ければ何も足さない＝前の選び方"""
-    st = pick_state()
-    if st['mode'] != 'lottery':
-        return []
-    f = LU.normalize((w or {}).get('library'))
-    return ['--pick', 'lottery', '--wild', f'{st["wild"]:g}', '--rarity', LU.level_of(f)]
+    """型の選び方（基準の作り直し・区間だけ・別の案＝server の COMPOSE_EXTRA）: 設定の type_pick が 'lottery'（既定）なら compose に --pick lottery・
+    --wild（いつも WILD＝10%）・--rarity-lift（曲の振りにくさの段から＝library_setting.tough_lift・0 は足さない）。'fit' は何も足さない＝前の選び方。
+    どちらも新しい作り（melody_extra）を足す"""
+    return _pick_args(LS.place_tough(w))
+
+
+def type_extra(tough, target=None):
+    """取り込みの最初の譜面・展開の派生: 振りにくさの段 tough（target＝展開の派生の難易度＝Hard 以下は易しい譜面の型も足す）の
+    --library（tough_filters）＋くじの引数（pick_extra と同じ・段は tough）＋新しい作り"""
+    return _filters_arg(LS.tough_filters(tough, target)) + _pick_args(tough)
+
+
+def melody_extra():
+    """新しい作り（2026-11-28 利用者「前の作り（くじだけ）は終わらせて新しい作りに完全に切り替える」・docs/方針.md 6.47）: アプリの作り直しは
+    必ず --melody-box <表>（手本の箱・表の場所は automap/melody.box_path＝設定の melody_box → 無ければ同梱の data/melody-box.sqlite）と
+    --drum-map（ドラムで両手）。設定に何も書かなくても入る。比べ用に設定へ手で書いた時だけ切れる（melody_box: false・drum_map: false・
+    画面には出さない＝くじの type_pick: "fit" と同じ扱い）。表が無い・版が合わない時も渡す（黙って前の作りにしない＝compose が
+    melody.box_problem の字で止まる）。pick_extra を通る所（基準の作り直し・区間だけ・別の案・取り込みの最初の譜面・展開の派生）の全部に効く"""
+    from automap import config, melody
+    cfg = config.load()
+    p = melody.box_path(cfg)
+    out = ['--melody-box', str(p)] if p is not None else []
+    if cfg.get('drum_map') is not False:
+        out.append('--drum-map')
+    sets = cfg.get('rep_sets') is not False
+    if sets:   # くり返しのセット（--rep-sets・2026-11-30 から新しい作り・手で false と書いた時だけ切れる＝比べ用）
+        out.append('--rep-sets')
+    if cfg.get('rep_sets_anchor') is True:   # 比べ用（試しの作り方: 作り方の印が違っても前の譜面に寄せてくり返しの所だけ自由に・画面には出さない）
+        out.append('--rep-sets-anchor')
+    # 2026-11-28 手本の外の 20 譜面の比べからの試し（どれも手で書いた時だけ・画面には出さない・無ければ前と同じ）
+    if cfg.get('dbl_scale') is False:   # 量の目安で打点を増やした倍率に両手も合わせるのを切る（--no-dbl-scale・既定は入り＝2026-11-28 利用者が採用）
+        out.append('--no-dbl-scale')
+    for key, arg in (('erun_min_sec', '--erun-min-sec'), ('echo_min_sec', '--echo-min-sec'), ('box_follow', '--box-follow')):   # 数の切り替え（0・無し＝切）
+        v = cfg.get(key)
+        if key == 'box_follow' and v is None and sets and SETS_BOX_FOLLOW:   # くり返しのセットと一緒の既定（SETS_BOX_FOLLOW・今は None＝入れない）
+            v = SETS_BOX_FOLLOW
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            out += [arg, f'{v:g}']
+    if cfg.get('box_follow_echo') is True:   # 箱の型どおりの時、続けて左右反転の重みも同じ倍に（--box-follow-echo）
+        out.append('--box-follow-echo')
+    if cfg.get('ease_inner') in ('up31', 'keep'):   # 軽くする時の 2 列目の下げ先（--ease-inner）
+        out += ['--ease-inner', cfg['ease_inner']]
+    return out
+
+
+def place_extra(p, w, tough=None):
+    """振りにくさ（作業ファイルの place.tough・量と難しさの窓・2026-11-26）: 0 以外 → --tough N。無い・0＝既定＝何も足さない。
+    基準の作り直し・別の案・取り込みの最初の譜面・展開の派生に効く。tough＝振りにくさを上書き（展開の派生は行の段・app/expand.py）。
+    前の「置き方の決まり」の 2 つのチェック（place.side・place.skew → --allow-side・--allow-skew）は同じ日に振りにくさの段 +2・+3 へ
+    まとめた＝渡さない（作業ファイルに残っていても読む時に外す＝library_setting.migrate_work。compose の 2 つの引数は比べ・テスト用に残る）"""
+    t = LS.place_tough(w) if tough is None else LS.tough_of(tough)
+    return ['--tough', str(t)] if t else []
 
 
 def amount_extra(p, w):
@@ -119,124 +163,27 @@ def _memo(key, fn):
     return v
 
 
-def _year_counts(f):
-    """時期の自動の元: 絞り込み（年は除く）の年ごとの曲の数（覚えておく）。数えられなければ {}（＝年を絞らない）"""
-    g = {k: v for k, v in (f or {}).items() if k not in ('years', 'auto_years', 'year_set', 'auto_v')}
-    key = '_yc' + json.dumps(g, sort_keys=True, ensure_ascii=False)
-    try:
-        return _memo(key, lambda: LU.year_counts(g))
-    except LU.ERRORS:
-        return {}
-
-
-def auto_view(f, song):
-    """絞り込み（normalize 済み）と曲の名前 → (数える絞り込み, その曲の時期＝年の一覧 か None, 説明の絞り込み)。
-    時期が自動で曲が分かれば library_use.resolve（compose と同じ決まり・種 SEED）で年を置き換える。曲が分からない・数えられない時は
-    年を絞らない（library_use.concrete）。数える絞り込みには auto_years を入れない（データベースに渡す・覚える鍵）。
-    説明の絞り込みは自動のまま＋auto_years（label が「時期は曲ごとに自動（この曲は …）」と書く）"""
-    if not f or f.get('years') != LU.AUTO:
-        return f, None, f
-    got = None
-    if song:
-        r = LU.resolve(f, song, SEED, counts=_year_counts(f))
-        got = r.get('auto_years')
-        if got:
-            return {k: v for k, v in r.items() if k != 'auto_years'}, list(got), dict(f, auto_years=list(got))
-    return LU.concrete(f), None, f
-
-
-def song_of_req(b):
-    """受け口の本文 → 曲の名前（file＝結果のファイル・song＝曲の名前。無ければ None）"""
-    if b.get('file') and C is not None:
-        return C.song_of(C.out_file(b['file']))
-    s = b.get('song')
-    return str(s).strip() or None if s else None
-
-
 def info(q=None):
-    """GET /api/library: データベースが使えるか（使えない理由）・既定の設定・年の範囲・★の帯・頻度と難しさの区分"""
+    """GET /api/library: データベースが使えるか（使えない理由）・量の目安（nps_range・amount_bands）・振りにくさの段と表（tough_info）"""
     ok, err, inf = LU.available()
-    out = {'available': ok, 'error': err, 'default': LU.DEFAULT, 'legacy_default': LU.LEGACY_DEFAULT, 'auto': LU.AUTO, 'bands': [{'name': n, 'stars': b} for n, b in BANDS],
-           'freq': list(LU.library_db.FREQ), 'rarity': list(LU.library_db.RARITY), 'hard': list(LU.library_db.HARD), 'nps_range': list(LU.NPS_RANGE),
-           'pick': pick_state(), 'wild_range': list(WILD_RANGE)}
+    out = {'available': ok, 'error': err, 'nps_range': list(LU.NPS_RANGE), **tough_info()}
     out['amount_bands'] = _memo('_amount', amount_bands)
     if ok:
         out['built_at'] = inf.get('built_at')
         out['dist'] = bool((inf or {}).get('dist'))   # 配布用のライブラリ＝ランク譜面だけ（手元の譜面は入っていない・make_dist.py）
         out['ss'] = bool((inf or {}).get('ss_diffs'))   # ScoreSaber だけのランク譜面も入っている（2026-11-16・build_db.py の ss_ranked）
-        try:
-            out['years'] = _memo('_years', LU.years_range)
-        except LU.ERRORS:
-            out['years'] = None
+    import setup   # noqa: E402  （app/setup.py・手本の箱の表の様子＝準備の窓と同じ・2026-11-28）
+    out['box'] = setup.box_state()   # 使えない（無い・版が合わない）と作り直しが止まる＝窓の頭に出す
     return out
 
 
-def bands(q=None):
-    """GET /api/library/bands: ★の帯の境目・直接選べる帯・既定の帯（画面の inspector.js が読み込みの時に読む・データベースは見ない）と★の物差し"""
-    return {'steps': list(LU.BAND_STEPS), 'choices': [list(b) for b in LU.BAND_CHOICES], 'default': list(LU.DEFAULT['stars']), 'scale': LU.rating_scale.SCALE}
-
-
-def count(b):
-    """POST /api/library/count {library: 絞り込み（null＝新しい曲の既定）, file?: 結果のファイル, song?: 曲の名前}: 曲・片手の型・両手の組・
-    1回だけの並び・テーマに使える型・選んだ譜面の割合、★の帯ごとの曲の数（★以外はそのまま）、年ごとの曲の数（year_counts＝★と年を
-    外した数＝欄の一番上の年の横に出す・上から順に絞る・2026-11-15）。
-    時期が自動なら file か song の曲の時期で数える（auto_years＝年の一覧・counted＝数えた絞り込み）。曲が分からなければ年を絞らない数"""
-    f = LU.normalize(b.get('library'))
-    ok, err, _ = LU.available()
-    if not ok:
-        return {'source': 'db', 'available': False, 'error': err, 'filters': f, 'label': LU.label(f), 'short': LU.label(f, True),
-                'auto_years': None}
-    cf, got, shown = auto_view(f, song_of_req(b) if f.get('years') == LU.AUTO else None)
-    key = json.dumps([cf, got, f.get('years') == LU.AUTO], sort_keys=True, ensure_ascii=False)
-
-    def calc():
-        r = LU.counts(cf)
-        r['bands'] = LU.band_songs(cf, [s for _, s in BANDS])
-        r['year_counts'] = {str(y): n for y, n in _year_counts(LU.center_filters(f)).items()}
-        r.update(available=True, filters=f, counted=cf, auto_years=got, label=LU.label(shown), short=LU.label(shown, True))
-        if pick_state()['mode'] == 'lottery' and r.get('lot_levels'):   # くじ: テーマに使える型＝選んだ段までのくじの候補（2 曲以上・2026-11-17）
-            r['fit_themes'] = r['themes']
-            r['themes'] = r['lot_levels'][LU.library_db.RARITY.index(r['level'])]
-            r['pick'] = 'lottery'
-        _judge(r)
-        return r
-    try:
-        return _memo(key, calc)
-    except LU.ERRORS as e:
-        return {'source': 'db', 'available': False, 'error': str(e), 'filters': f, 'label': LU.label(shown), 'short': LU.label(shown, True),
-                'auto_years': got}
-
-
-FEW_THEMES = 60   # テーマに使える型がこれより少なければ「少ない」と知らせる（作り直しの前に了承を取る・2026-11-17）
-
-
-def _judge(r):
-    """型が足りないかの知らせ（2026-11-17 利用者「作り直す時に警告を出して了承を取った上で動かす＝意図しているかを本人に判断してもらう」）:
-    r['block']＝テーマに使える型が MIN_THEMES より少ない（作れない）・r['warns']＝了承を取る知らせの字の並び・r['ack']＝了承の鍵（数えた絞り込みと
-    選び方の指紋＝設定を変えたらまた聞く）・r['warn']＝窓の数の下に出す 1 行（前からの口）。くじの時は段ごとの候補（lot_levels）でも見る:
-    選んだ段（やや珍しい・珍しい）に入る型が無い（狭い範囲では 3 曲以上がもう「よくある」）・静かな所で使える型（定番・よくあるまで＝lottery.DEPTH）が
-    くじの箱（lottery.BOX）より少ない"""
-    import hashlib
-    from automap import lottery
-    R = LU.library_db.RARITY
-    warns = []
-    r['block'] = r['themes'] < LU.MIN_THEMES
-    r['min_themes'] = LU.MIN_THEMES
-    if r.get('pick') == 'lottery' and r.get('lot_levels'):
-        lv, ll = R.index(r['level']), r['lot_levels']
-        if lv in (2, 3) and ll[lv] == ll[1]:
-            warns.append(f'選んだ「{r["level"]}まで」に入る型が無い（今の絞り込みでは 3 曲以上の型がもう「よくある」）＝「よくあるまで」と同じ')
-        q = ll[min(lv, lottery.DEPTH[0])]
-        if not r['block'] and q < lottery.BOX:
-            warns.append(f'静かな所で使える型（{R[min(lv, lottery.DEPTH[0])]}まで）が {q}＝くじの箱（{lottery.BOX}）より少なく、同じ型がくり返されやすい')
-    if not r['block'] and r['themes'] < FEW_THEMES:
-        warns.append(f'テーマに使える型が {r["themes"]} と少ない＝曲どうし・曲の中が似やすい')
-    r['warns'] = warns
-    r['ack'] = hashlib.sha1(json.dumps([r.get('counted'), r.get('pick')], sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:12]
-    if r['block']:
-        r['warn'] = f'テーマに使える型が {r["themes"]} しか無い＝作り直しは止まる（{LU.MIN_THEMES} より少ないとテーマを選べない）。絞り込みをゆるめる'
-    elif warns:
-        r['warn'] = '・'.join(warns)
+def tough_info():
+    """振りにくさの段（画面の欄・説明）: tough_steps（−2〜+3）・tough_text（段の名前）・tough_tip（段の短い説明）・tough_diff（区間の指示＝曲の段からの差）・
+    tough_guide（段ごとに何が変わるかの表＝library_setting.TOUGH_GUIDE）・tough_types（表の下の 2 行＝くじの型の集まり・段ごとの難易度と
+    珍しさのずらし＝library_setting.tough_types）"""
+    return {'tough_steps': list(LS.TOUGH_STEPS), 'tough_text': {str(k): v for k, v in LS.TOUGH_TEXT.items() if k in LS.TOUGH_STEPS},
+            'tough_tip': {str(k): v for k, v in LS.TOUGH_TIP.items() if k in LS.TOUGH_STEPS}, 'tough_diff': list(LS.TOUGH_DIFF),
+            'tough_guide': LS.tough_guide(), 'tough_types': LS.tough_types()}
 
 
 def _guard(fn):
@@ -255,8 +202,7 @@ def routes(ctx):
     """({GET のパス: fn(問い合わせ)}, {POST のパス: fn(本文)})。compose の引数の口（ctx.COMPOSE_EXTRA）にも登録する"""
     global C
     C = ctx
-    for fn in (compose_extra, amount_extra, pick_extra):   # amount_extra＝量の目安・pick_extra＝型の選び方（くじ）
+    for fn in (compose_extra, amount_extra, pick_extra, place_extra):   # compose_extra＝くじの型の絞り込み・amount_extra＝量の目安・pick_extra＝くじと新しい作り・place_extra＝振りにくさ
         if fn not in ctx.COMPOSE_EXTRA:
             ctx.COMPOSE_EXTRA.append(fn)
-    return ({'/api/library': _guard(info), '/api/library/bands': _guard(bands)},
-            {'/api/library/count': _guard(count), '/api/library/pick': _guard(set_pick)})
+    return ({'/api/library': _guard(info)}, {})

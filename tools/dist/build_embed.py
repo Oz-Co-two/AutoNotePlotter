@@ -1,7 +1,8 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """配布物（Windows・Python の入っていない PC でそのまま動く zip）の試作を作る（docs/アプリ仕様.md 21 節・2026-11-03）。
 
 作り方: python.org の「埋め込み用の Python」（embeddable zip・10MB ほど）＋部品（tools/dist/requirements-dist.txt を pip --target で）＋
-  このリポジトリの app/・automap/・tools/ をそのまま＋起動用の小さな exe（tools/dist/launcher.cs を Windows の .NET Framework 4 の
+  このリポジトリの app/・automap/・tools/・lang/ をそのまま＋起動用の小さな exe（tools/dist/launcher.cs を Windows の .NET Framework 4 の
   csc.exe で翻訳・アイコンは app/desktop.py がコードで描く物）。
   PyInstaller で固めない理由は tools/dist/README.md（作り直し・曲の解析を `sys.executable -m automap …` の別のプロセスで動かしている＝
   本物の python.exe が要る・音を分けるパックも同じ Python を使い回せる）。
@@ -22,11 +23,12 @@
   AutoNotePlotter/
     AutoNotePlotter.exe        起動用（runtime\\pythonw.exe app\\desktop.py・ほかの Python の環境変数を消す）
     runtime/               埋め込み用の Python（._pth に本体の場所を足す）＋ Lib/site-packages/
-    app/ automap/ tools/   このリポジトリの写し（__pycache__・config.local.json は入れない）。automap/__pycache__ には流れの計算（Numba）の
+    app/ automap/ tools/ lang/   このリポジトリの写し（__pycache__・config.local.json・app/lang.local は入れない・lang/＝同梱の訳）。automap/__pycache__ には流れの計算（Numba）の
                            コンパイル済みの控え（flow_nb.*.nbi・.nbc・NUMBA_CPU_NAME=generic で作る・warm_flow）
     data/library-dist.sqlite  配布用の型のライブラリ（tools/library_build/make_dist.py・automap/library_db.BUNDLED）
+    data/melody-box.sqlite    配る手本の箱の表（tools/library_build/make_box_dist.py・automap/melody.BOX_FILE・make_box_dist.problems で確かめて入れる）
     parts/nlm-rating/      ★を測る部品（nlm-rating・MIT・automap/rating.BUNDLED・LICENSE と THIRD_PARTY_NOTICES も一緒）
-    LICENSE  THIRD_PARTY_NOTICES.md  build-info.json（version＝automap/version.py の VERSION・git＝git describe）
+    LICENSE  ADDITIONAL_TERMS.md  THIRD_PARTY_NOTICES.md  build-info.json（version＝automap/version.py の VERSION・git＝git describe）
 """
 import argparse
 import hashlib
@@ -52,10 +54,11 @@ PY_VERSION = '3.14.10'   # 配布物に入れる Python（2026-10-25・3.14.8〜
 # 版を上げる時: python.org の最新の 3.14.x を確かめ、そのページの Windows embeddable package (64-bit) の SHA-256 を下に足す（ダウンロードして同じか確かめてから）
 PY_SHA256 = {'3.14.10': '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'}   # python.org の公開の値（2026-11-03 に確かめた）
 CSC = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Microsoft.NET' / 'Framework64' / 'v4.0.30319' / 'csc.exe'
-SRC_DIRS = ('app', 'automap', 'tools')
-SKIP = {'__pycache__', '.pytest_cache', 'config.local.json'}
+SRC_DIRS = ('app', 'automap', 'tools', 'lang')   # lang/＝同梱の訳（docs/開発メモ/多言語.md・app/update.py の REPLACE_ITEMS にも）
+SKIP = {'__pycache__', '.pytest_cache', 'config.local.json', 'lang.local'}   # lang.local＝開発の PC の利用者の言語パック（git の管理外）
 SKIP_REL = {'tools/dist'}     # ビルドの台本は配布物に要らない
-TOP_FILES = ('LICENSE', 'THIRD_PARTY_NOTICES.md')   # 部品ごとのライセンスは runtime\Lib\site-packages\*.dist-info に残る
+TOP_FILES = ('LICENSE', 'ADDITIONAL_TERMS.md', 'THIRD_PARTY_NOTICES.md')   # ADDITIONAL_TERMS.md＝GPLv3 7 条の追加の条項（LICENSE と同じ扱い・app/update.py の REPLACE_ITEMS にも）。
+# 部品ごとのライセンスは runtime\Lib\site-packages\*.dist-info に残る
 
 
 def log(msg):
@@ -100,7 +103,7 @@ def mb(n):
 
 
 def copy_src(dst):
-    """app/・automap/・tools/ を写す（__pycache__・環境ごとの設定・ビルドの台本は除く）"""
+    """app/・automap/・tools/・lang/ を写す（__pycache__・環境ごとの設定・ビルドの台本・開発の PC の言語パックは除く）"""
     n = 0
     for top in SRC_DIRS:
         for f in sorted((REPO / top).rglob('*')):
@@ -124,12 +127,35 @@ VC_RT = ('msvcp', 'vcruntime', 'vcomp', 'concrt')
 ALWAYS_VC = ('msvcp140.dll', 'vcomp140.dll')
 
 
-def bundle_parts(out, library=None, rating=None):
-    """配布用の型のライブラリ（data/）と★を測る部品（parts/nlm-rating/）を入れる。場所は引数か、開発の PC の設定
-    （library_db の隣の library-dist.sqlite・nlm_rating_exe のフォルダ）→ 入れた物の説明"""
+BOX_NAME = 'melody-box.sqlite'   # automap/melody.BOX_FILE（同梱の data/ の中の名前）
+
+
+def box_source(cfg):
+    """配る手本の箱の表の既定の場所（開発の PC の設定 melody_box が配る名前の表ならそれ・そうでなければその隣の melody-box.sqlite＝
+    make_box_dist.py の --out の既定）か None"""
+    v = cfg.get('melody_box')
+    if not isinstance(v, str) or not v.strip():
+        return None
+    p = Path(v.strip())
+    return p if p.name == BOX_NAME else p.parent / BOX_NAME
+
+
+def box_problems(p):
+    """配る手本の箱の表を入れられない訳（tools/library_build/make_box_dist.problems＝版・配布の形・切った長さ・辿れる物が無い）"""
+    d = str(REPO / 'tools' / 'library_build')
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    import make_box_dist   # noqa: E402
+    return make_box_dist.problems(p)
+
+
+def bundle_parts(out, library=None, rating=None, box=None):
+    """配布用の型のライブラリ・配る手本の箱の表（data/）と★を測る部品（parts/nlm-rating/）を入れる。場所は引数か、開発の PC の設定
+    （library_db の隣の library-dist.sqlite・melody_box＝box_source・nlm_rating_exe のフォルダ）→ 入れた物の説明"""
     sys.path.insert(0, str(REPO))
-    from automap import config, rating_scale   # noqa: E402
+    from automap import config, melody, rating_scale   # noqa: E402
     cfg = config.load()
+    assert melody.BOX_FILE == BOX_NAME
     lib = Path(library) if library else (Path(cfg['library_db']).parent / 'library-dist.sqlite' if cfg.get('library_db') else None)
     if not lib or not lib.is_file():
         raise SystemExit(f'配布用の型のライブラリが無い（{lib}）: tools/library_build/make_dist.py で作るか --library で渡す')
@@ -139,10 +165,18 @@ def bundle_parts(out, library=None, rating=None):
     bad = rating_scale.problems(exe=rd / 'nlm-rating.exe', db=lib)   # ★の物差しがそろっていない組は配らない（automap/rating_scale.py）
     if bad:
         raise SystemExit('★の物差しがそろっていない（tools/library_build/update_rating.py でそろえる）:\n  ' + '\n  '.join(bad))
+    bx = Path(box) if box else box_source(cfg)
+    if not bx or not bx.is_file():
+        raise SystemExit(f'配る手本の箱の表が無い（{bx}）: tools/library_build/make_box_dist.py で作るか --box で渡す')
+    bad = box_problems(bx)   # 版（今のコード）・配布の形・切った長さ・辿れる物が無い＝そろっていない表は配らない
+    if bad:
+        raise SystemExit('配る手本の箱の表を入れられない（tools/library_build/make_box_dist.py で作り直す）:\n  ' + '\n  '.join(bad))
     (out / 'data').mkdir(exist_ok=True)
     shutil.copy2(lib, out / 'data' / 'library-dist.sqlite')
+    shutil.copy2(bx, out / 'data' / BOX_NAME)
     shutil.copytree(rd, out / 'parts' / 'nlm-rating', dirs_exist_ok=True)
-    return [f'型のライブラリ {mb(lib.stat().st_size)}（{lib.name}）', f'nlm-rating {mb(du(rd))}（{rd.name}）']
+    return [f'型のライブラリ {mb(lib.stat().st_size)}（{lib.name}）', f'手本の箱の表 {mb(bx.stat().st_size)}（{bx.name}）',
+            f'nlm-rating {mb(du(rd))}（{rd.name}）']
 
 
 def copy_vc_runtime(out, rt):
@@ -231,24 +265,55 @@ def set_version(out, ver):
 
 
 def release_notes(ver):
-    """update.json の notes（新しい順・automap/version.py の CHANGES）。確かめ用の版が CHANGES に無ければ一言を足す"""
-    notes = [{'version': v, 'ja': list(items)} for v, items in app_version().CHANGES]
+    """update.json の notes（新しい順・automap/version.py の CHANGES）。確かめ用の版が CHANGES に無ければ一言を足す。
+    行が (日本語, 英語) の組の版は en（英語の並び・ja と同じ数）も入れる（古い版のアプリは ja だけ読む・2026-12-05）"""
+    V = app_version()
+    notes = []
+    for v, items in V.CHANGES:
+        n = {'version': v, 'ja': V.note_texts(items, 'ja')}
+        if V.has_en(items):
+            n['en'] = V.note_texts(items, 'en')
+        notes.append(n)
     if not any(n['version'] == ver for n in notes):
         notes.insert(0, {'version': ver, 'ja': ['（確かめ用の版）']})
     return notes
 
 
+def _ja_en(x):
+    """URGENT・NG の理由（日本語の文か ('日本語', '英語') の組）→ (日本語, 英語か '')"""
+    if isinstance(x, (tuple, list)) and x and all(isinstance(s, str) for s in x):
+        return x[0], (x[1] if len(x) > 1 else '')
+    return x, ''
+
+
+def urgent_en(ver=None):
+    """automap/version.py の URGENT の英語（理由を ('日本語', '英語') の組で書いた版だけ）→ update.json の urgent_en {版: 英語}
+    （前の版のアプリは読まない・app/update.py が日本語でない画面で urgent の代わりに出す）"""
+    sys.path.insert(0, str(REPO / 'app'))
+    import update   # noqa: E402
+    V = app_version()
+    raw = getattr(V, 'URGENT', None) or {}
+    return update.clean_urgent({v: _ja_en(w)[1] for v, w in raw.items() if _ja_en(w)[1]} if isinstance(raw, dict) else {}, ver or V.VERSION)
+
+
 def flags(ver=None):
     """automap/version.py の URGENT・NG → update.json の urgent・ng（app/update.py が読む形）。書き方の誤りで読み飛ばされる所があれば止める。
-    ver（新しく出す版）を渡すと、その版が NG のアプリの版に入っていないか・その版の音を分ける部品の一覧に NG の版が無いかも確かめる"""
+    ver（新しく出す版）を渡すと、その版が NG のアプリの版に入っていないか・その版の音を分ける部品の一覧に NG の版が無いかも確かめる。
+    理由を ('日本語', '英語') の組で書いた時は urgent・ng の why は日本語・ng の why_en に英語（urgent の英語は urgent_en）"""
     sys.path.insert(0, str(REPO / 'app'))
     sys.path.insert(0, str(REPO / 'tools'))
     import update   # noqa: E402
     V = app_version()
     raw_ng = getattr(V, 'NG', None) or {}
     raw_urgent = getattr(V, 'URGENT', None) or {}
-    ng = update.clean_ng(raw_ng)
-    urgent = update.clean_urgent(raw_urgent, ver or V.VERSION)
+    ng_ja = dict(raw_ng) if isinstance(raw_ng, dict) else raw_ng
+    if isinstance(ng_ja, dict) and 'why' in ng_ja:
+        ng_ja['why'], en = _ja_en(ng_ja['why'])
+        if en:
+            ng_ja['why_en'] = en
+    ng = update.clean_ng(ng_ja)
+    urgent = update.clean_urgent({v: _ja_en(w)[0] for v, w in raw_urgent.items()} if isinstance(raw_urgent, dict) else raw_urgent,
+                                 ver or V.VERSION)
     lost = []
     if not isinstance(raw_ng, dict) or set(raw_ng) - {'app', 'parts', 'why'}:
         lost.append('NG の項目は app・parts・why だけ')
@@ -286,6 +351,8 @@ def make_release(out, ver, rel, level=9):
     manifest = {'name': update.NAME, 'format': update.FORMAT, 'version': ver, 'tag': ver,
                 'zip': {'name': zp.name, 'sha256': sha256(zp), 'size': zp.stat().st_size}, 'notes': release_notes(ver),
                 'urgent': urgent, 'ng': ng}
+    if urgent_en(ver):
+        manifest['urgent_en'] = urgent_en(ver)
     up = rel / 'update.json'
     up.write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     m = update.check_manifest(up.read_bytes())
@@ -309,6 +376,11 @@ def refresh_manifest(src, dst=None):
     data = json.loads(raw)
     data['urgent'] = {v: why for v, why in urgent.items() if update.vtuple(v) <= update.vtuple(m['version'])}
     data['ng'] = ng
+    en = {v: why for v, why in urgent_en(m['version']).items() if update.vtuple(v) <= update.vtuple(m['version'])}
+    if en:
+        data['urgent_en'] = en
+    else:
+        data.pop('urgent_en', None)
     dst = Path(dst) if dst else src
     text = json.dumps(data, ensure_ascii=False, indent=1) + '\n'
     m2 = update.check_manifest(text.encode('utf-8'))
@@ -338,6 +410,7 @@ def main(argv=None):
     ap.add_argument('--zip', action='store_true', help='配る zip も作る')
     ap.add_argument('--library', help='配布用の型のライブラリ（既定＝設定の library_db の隣の library-dist.sqlite）')
     ap.add_argument('--rating', help='nlm-rating のフォルダ（既定＝設定の nlm_rating_exe のフォルダ）')
+    ap.add_argument('--box', help='配る手本の箱の表（既定＝設定の melody_box の隣の melody-box.sqlite・make_box_dist.py で作った物）')
     ap.add_argument('--version', help='確かめ用: 配布物の版を v〇.〇.〇 に（既定＝automap/version.py の VERSION）')
     a = ap.parse_args(argv)
     if a.refresh_manifest:
@@ -409,8 +482,8 @@ def main(argv=None):
     if a.version and a.version != V.VERSION:
         set_version(out, app_ver)
     log(f'本体のファイル: {n}（版 {app_ver}）')
-    # 3b. 同梱する部品（配布用の型のライブラリ・★を測る部品）
-    log('同梱: ' + '・'.join(bundle_parts(out, a.library, a.rating)))
+    # 3b. 同梱する部品（配布用の型のライブラリ・配る手本の箱の表・★を測る部品）
+    log('同梱: ' + '・'.join(bundle_parts(out, a.library, a.rating, a.box)))
 
     # 4. 起動用の exe
     build_launcher(out, work)
@@ -437,7 +510,7 @@ def main(argv=None):
 
     # 大きさ
     sizes = {'全体': du(out), 'runtime（Python 本体）': du(rt) - du(site), 'site-packages': du(site),
-             'app・automap・tools': sum(du(out / d) for d in SRC_DIRS), 'data（型のライブラリ）': du(out / 'data'),
+             'app・automap・tools': sum(du(out / d) for d in SRC_DIRS), 'data（型のライブラリ・手本の箱の表）': du(out / 'data'),
              'parts（nlm-rating）': du(out / 'parts')}
     big = sorted(((du(p), p.name) for p in site.iterdir()), reverse=True)[:12]
     log('大きさ: ' + '・'.join(f'{k} {mb(v)}' for k, v in sizes.items()))

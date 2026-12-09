@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲を選ぶ窓（app/static/js/songpick.js）のサーバーの側（app/server.py・2026-11-09）: 曲の一覧の曲名・アーティスト・カバーの有無の
 読み方と控え（<OUT>/.songlist.json）・アーカイブの印（作業ファイルの archived・画面の保存で消えない）・曲のデータの控えを 3 曲まで"""
 import json

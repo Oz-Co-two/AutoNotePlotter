@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """リズムの型（automap/groove.py）と同じ音楽の区間のくり返し（automap/repeat.py）・docs/方針.md 6.31"""
 from automap import flow, groove, repeat, rhythm
 from automap import __main__ as cli

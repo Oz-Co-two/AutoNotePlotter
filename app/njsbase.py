@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """3D で決めた NJS を曲の基準の NJS にする（2026-11-09 利用者・docs/アプリ仕様.md 20 節）。server.py の connect() が routes(ctx) を呼んでつなぐ
 （ctx＝server モジュール）。画面は static/js/preview.js（3D の窓の NJS の横の「譜面に使う」）。
 
@@ -36,6 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from automap import diffs, nlmf, njs  # noqa: E402
+from automap.i18n import T  # noqa: E402  （画面に出る文・docs/開発メモ/多言語.md）
 
 C = None   # server モジュール（OUT・out_file・load_work・save_work・base_diff・busy・cli は呼ばれた時に読む）
 WAIT_OFF = 30   # OFF に戻す時に式の値の★を待つ秒（たいていは測ってある＝すぐ）
@@ -81,7 +83,7 @@ def formula(p, proj, d, wait=0.0):
     ずれない・OFF に戻すと前の式の値に戻る）。nlm-rating が無い PC は 1 秒のノーツの式（compose と同じ）"""
     k = diffs.key(d)
     if not nlmf.clip_notes(proj, k, include_muted=True):
-        return {'state': 'none', 'value': None, 'how': 'ノーツが無い'}
+        return {'state': 'none', 'value': None, 'how': T('srv.njs.noNotes', 'ノーツが無い')}
     off = njs.setting()[1]
     from automap import rating as AR
     cur = AR.njs_of(proj, k, d)[0]
@@ -89,7 +91,7 @@ def formula(p, proj, d, wait=0.0):
     if R is not None:
         r = R.rate(p, wait, d)
         if r.get('state') == 'running':
-            return {'state': 'running', 'value': None, 'how': '★を測っている'}
+            return {'state': 'running', 'value': None, 'how': T('srv.njs.measuring', '★を測っている')}
         now = r['stars'] if r.get('ok') and r.get('stars') is not None and not r.get('skipped') else None
     else:   # 口がつながっていない（テスト・別の使い方）＝作り直しと同じく測る
         r = AR.measure_proj(proj, d)
@@ -99,7 +101,7 @@ def formula(p, proj, d, wait=0.0):
     def at(v):
         got['stars'] = now if v == cur else _stars_at(proj, d, v)
         return got['stars']
-    v, how = njs.settle(d, proj['bpm'], at, cur, nps=_nps(proj, k), offset=off)
+    v, how = njs.settle(d, proj['bpm'], at, cur, nps=_nps(proj, k), offset=off, ui=True)   # 説明は画面の字（3D の欄・知らせ）
     return {'state': 'done' if v is not None else 'none', 'value': v, 'how': how, 'stars': got.get('stars')}
 
 
@@ -136,14 +138,14 @@ def _value(v):
     if v is None:
         return None
     if isinstance(v, bool) or not isinstance(v, (int, float, str)):
-        raise ValueError('NJS は数か null（OFF）')
+        raise ValueError(T('srv.njs.badValue', 'NJS は数か null（OFF）'))
     try:
         v = float(v)
     except ValueError:
-        raise ValueError('NJS は数か null（OFF）') from None
+        raise ValueError(T('srv.njs.badValue', 'NJS は数か null（OFF）')) from None
     lo, hi = njs.BASE_LIMITS
     if not lo <= v <= hi:
-        raise ValueError(f'NJS は {lo:g}〜{hi:g}')
+        raise ValueError(T('srv.njs.range', 'NJS は {lo}〜{hi}', lo=f'{lo:g}', hi=f'{hi:g}'))
     return round(v, 2)
 
 
@@ -152,39 +154,40 @@ def apply(p, mode='set'):
     w = C.load_work(p)
     v = njs.decided(w)
     if not p.exists():
-        return False, '結果のファイルがまだ無い（最初の作り直しで書く）'
+        return False, T('srv.njs.noFile', '結果のファイルがまだ無い（最初の作り直しで書く）')
     base = C.base_diff(p, w)
     proj = nlmf.load(p)
     k = diffs.key(base)
     if k not in proj['difficulties']:
-        return False, f'結果のファイルに基準の {diffs.TEXT[base]} が無い'
+        return False, T('srv.njs.noBase', '結果のファイルに基準の {diff} が無い', diff=diffs.TEXT[base])
     e = (proj.get('njsCfg') or {}).get(k) if isinstance(proj.get('njsCfg'), dict) else None
     user = njs.user_value(e)
     if v is not None:   # ON: 決めた値そのまま（'set' は NLM で直された値も上書き）
         if mode == 'sync' and user is not None:
-            return False, f'NLM で {user:g} に直した値を基準に使っている（派生もこの値から）'
+            return False, T('srv.njs.userOn', 'NLM で {v} に直した値を基準に使っている（派生もこの値から）', v=f'{user:g}')
         if isinstance(e, dict) and e.get('njs') == v and e.get('auto') == v:
-            return False, f'基準（{diffs.TEXT[base]}）の NJS はもう {v:g}'
+            return False, T('srv.njs.same', '基準（{diff}）の NJS はもう {v}', diff=diffs.TEXT[base], v=f'{v:g}')
         njs.put(proj, k, v)
         _save(p, proj)
-        return True, f'基準（{diffs.TEXT[base]}）の NJS を 3D で決めた {v:g} に' + (f'（NLM で決めた {user:g} を上書き）' if user is not None else '') + _jd(proj, k)
+        return True, (T('srv.njs.setOver', '基準（{diff}）の NJS を 3D で決めた {v} に（NLM で決めた {u} を上書き）', diff=diffs.TEXT[base], v=f'{v:g}', u=f'{user:g}')
+                      if user is not None else T('srv.njs.set', '基準（{diff}）の NJS を 3D で決めた {v} に', diff=diffs.TEXT[base], v=f'{v:g}')) + _jd(proj, k)
     if mode == 'sync':
-        return False, '決めた値は無い（式のまま）'
+        return False, T('srv.njs.noDecided', '決めた値は無い（式のまま）')
     if user is not None:   # OFF: NLM で決めた値は触らない
-        return False, f'NLM で {user:g} に直した値を基準に使っている（式には戻さない・派生もこの値から）'
+        return False, T('srv.njs.userOff', 'NLM で {v} に直した値を基準に使っている（式には戻さない・派生もこの値から）', v=f'{user:g}')
     f = formula(p, proj, base, WAIT_OFF)
     if f.get('value') is None:
-        return False, f'式の値を決められなかった（{f.get("how")}）＝今の値のまま'
+        return False, T('srv.njs.noFormula', '式の値を決められなかった（{how}）＝今の値のまま', how=f.get('how'))
     if isinstance(e, dict) and e.get('njs') == f['value'] and e.get('auto') == f['value']:
-        return False, f'基準（{diffs.TEXT[base]}）の NJS はもう式の {f["value"]:g}'
+        return False, T('srv.njs.sameFormula', '基準（{diff}）の NJS はもう式の {v}', diff=diffs.TEXT[base], v=f'{f["value"]:g}')
     njs.put(proj, k, f['value'])
     _save(p, proj)
-    return True, f'基準（{diffs.TEXT[base]}）の NJS を式の {f["value"]:g} に戻した（{f["how"]}）' + _jd(proj, k)
+    return True, T('srv.njs.back', '基準（{diff}）の NJS を式の {v} に戻した（{how}）', diff=diffs.TEXT[base], v=f'{f["value"]:g}', how=f['how']) + _jd(proj, k)
 
 
 def _jd(proj, k):
-    t = njs.jd_text(njs.fix_jd(proj, k))   # put が書いた後＝same（言葉だけ）
-    return f'・{t}' if t else ''
+    t = njs.jd_text(njs.fix_jd(proj, k), ui=True)   # put が書いた後＝same（言葉だけ・画面の字）
+    return T('srv.njs.jdTail', '・{text}', text=t) if t else ''
 
 
 def fix_jd(b):
@@ -197,18 +200,18 @@ def fix_jd(b):
     got = njs.fix_all(proj)
     if got:
         _save(p, proj)
-        out.update(wrote=True, line='見え始める距離（JD）を整えた: ' + '・'.join(
-            f'{diffs.TEXT[diffs.name_of(k)]} {before:.1f}→{r["jd"]:.1f}m' for k, before, r in got))
+        out.update(wrote=True, line=T('srv.njs.jdFixed', '見え始める距離（JD）を整えた: {list}', list=T('ui.sep', '・').join(
+            f'{diffs.TEXT[diffs.name_of(k)]} {before:.1f}→{r["jd"]:.1f}m' for k, before, r in got)))
     return out
 
 
 def post(b):
     p = C.out_file(b['file'])
     if C.busy(p.name):
-        raise ValueError('この曲は今作り直している・展開している（終わってから変える）')
+        raise ValueError(T('srv.njs.busy', 'この曲は今作り直している・展開している（終わってから変える）'))
     mode = b.get('mode') or 'set'
     if mode not in ('set', 'sync'):
-        raise ValueError('mode は set か sync')
+        raise ValueError(T('srv.njs.mode', 'mode は set か sync'))
     if 'base' in b:   # 作業ファイルにも書く（画面は自分で保存してから base を付けずに呼ぶ＝自動の保存と取り合わない）
         v = _value(b['base'])
         w = C.load_work(p)

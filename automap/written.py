@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """結果のファイルを「こちらで書いた」印（out/.state/<ファイル名>.json＝書いた時のファイルの指紋）の読み書き。
 
 前は automap/__main__.py の中にあった（名前もそのまま＝`cli._save` 等で呼ぶ所はそのまま使える・__main__ がここから読む）。

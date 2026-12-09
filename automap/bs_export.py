@@ -48,6 +48,7 @@ from pathlib import Path
 from . import diffs as D
 from . import nlmf
 from . import sfread
+from automap.i18n import T   # 書き出しの窓に出る文（呼ぶ時に訳す・キーの頭は srv.bx.）
 
 NLM_COMMIT = '8b378d096036a4d77f4f31773f83389ce180f159'
 OUT_DIFFS = ['Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus']   # editor-app.js の OUT_DIFFS
@@ -67,12 +68,11 @@ LCT = {'notes': ('beat',), 'bombs': ('beat',), 'walls': ('beat',), 'arcs': ('b',
 SOUNDFILE_EXTS = ('.flac', '.wav', '.mp3', '.ogg', '.aiff', '.aif')
 EGG_QUALITY = 0.5   # ffmpeg の libvorbis -q:a 5（品質 0.5）＝libsndfile の圧縮の強さ 0.5（品質＝1−強さ）
 BLOCK = 1 << 16
-NLM_HINT = 'この譜面は NLM で書き出してください'
 ANP_EDITOR = 'Auto Note Plotter'   # Info.dat の印のエディタ名（_customData._editors のキー・_lastEditedBy）＝変えない（前の書き出しを見分けられなくなる）
 
 
 class BsExportError(Exception):
-    """書き出せない（写していない機能・判断できない物・足りない物）。文は使う人に見せる日本語"""
+    """書き出せない（写していない機能・判断できない物・足りない物）。文は使う人に見せる文（今の画面の言語・T）"""
 
 
 class BsExportCancelled(BsExportError):
@@ -80,7 +80,7 @@ class BsExportCancelled(BsExportError):
 
 
 def _nlm(msg):
-    return BsExportError(f'{NLM_HINT}: {msg}')
+    return BsExportError(T('srv.bx.e.nlm', 'この譜面は NLM で書き出してください: {why}', why=msg))
 
 
 # ---- JS と同じ値の扱い・JSON の書き方 ----
@@ -282,7 +282,7 @@ def _dec(key, o, bad):
         it.setdefault('raw', None)
         return it
     if not isinstance(o, list):
-        bad.append('中身の形が違う物')
+        bad.append(T('srv.bx.e.badItem', '中身の形が違う物'))
         return None
     kind, fields = ENC[key]
     it = {'kind': kind} if kind else {}
@@ -294,7 +294,7 @@ def _dec(key, o, bad):
         it['_tr'] = o[n]
     raw = o[n + 1] if n + 1 < len(o) else None
     if js_truthy(raw) and not isinstance(raw, dict):
-        bad.append('標準外の項目の形が違う物')
+        bad.append(T('srv.bx.e.badRaw', '標準外の項目の形が違う物'))
         raw = None
     it['raw'] = raw if js_truthy(raw) else None
     return it
@@ -425,13 +425,13 @@ def open_diffs(proj):
     out = {}
     for k, d in (proj.get('difficulties') or {}).items():
         if not isinstance(d, dict):
-            bad.append((k, f'難易度「{k}」の形が違う'))
+            bad.append((k, T('srv.bx.e.badDiff', '難易度「{diff}」の形が違う', diff=k)))
             continue
         b0 = []
         secs = []
         for s in d.get('sections') or []:
             if not isinstance(s, dict):
-                b0.append('クリップの形が違う物')
+                b0.append(T('srv.bx.e.badClip', 'クリップの形が違う物'))
                 continue
             c = s.get('content') or {}
             content = {key: [x for x in (_dec(key, a, b0) for a in (c.get(key) or [])) if x is not None] for key in ENC}
@@ -439,10 +439,10 @@ def open_diffs(proj):
         flat = {fk: [x for x in (_dec(key, a, b0) for a in (d.get(fk) or [])) if x is not None] for key, fk in FLAT_OF.items()}
         name = d.get('name') or k
         if b0:
-            bad.append((k, f'{name}: ' + '・'.join(sorted(set(b0)))))
+            bad.append((k, T('srv.bx.e.diffProb', '{diff}: {why}', diff=name, why=T('ui.sep', '・').join(sorted(set(b0))))))
         if _has_active(secs):
             if _loose(secs, flat):
-                bad.append((k, f'{name}: クリップの外にノーツ等がある（NLM で開いて保存し直すと直る）'))
+                bad.append((k, T('srv.bx.e.loose', '{diff}: クリップの外にノーツ等がある（NLM で開いて保存し直すと直る）', diff=name)))
         if k == cur:
             st_secs = secs
             seen, uniq = set(), []
@@ -453,25 +453,25 @@ def open_diffs(proj):
                 seen.add(kk)
                 uniq.append(s)
             if len(uniq) != len(secs):
-                warn.append(f'{name}: 重なった同じクリップを 1 つにした（NLM が開く時と同じ）')
+                warn.append(T('srv.bx.e.dup', '{diff}: 重なった同じクリップを 1 つにした（NLM が開く時と同じ）', diff=name))
                 st_secs = uniq
             if _has_active(st_secs):
                 f = flat_from_sections(st_secs)
                 okc = lambda o: ','.join('%.4f' % js_tonum(o.get(x, 0) or 0) if x in ('b', 'tb') else str(o.get(x)) for x in ('b', 'x', 'y', 'c', 'tb', 'tx', 'ty'))
                 hc, ha = {okc(o) for o in f['chains']}, {okc(o) for o in f['arcs']}
                 if any(okc(o) not in hc for o in flat['chains']) or any(okc(o) not in ha for o in flat['arcs']):
-                    bad.append((k, f'{name}: クリップに入っていないチェーン・アークがある（古い形）'))
+                    bad.append((k, T('srv.bx.e.oldArcs', '{diff}: クリップに入っていないチェーン・アークがある（古い形）', diff=name)))
             else:
                 f = flat
             if _absorb(f['notes'], f['chains']):
-                warn.append(f'{name}: チェーンと重なる隠しノーツ（古い形）を除いた（NLM が開く時と同じ）')
+                warn.append(T('srv.bx.e.absorbed', '{diff}: チェーンと重なる隠しノーツ（古い形）を除いた（NLM が開く時と同じ）', diff=name))
         else:
             f = flat
             if _has_active(secs) and _flat_counter(flat) != _flat_counter(flat_from_sections(secs)):
-                bad.append((k, f'{name}: 保存されたノーツの一覧とクリップの中身が合わない（NLM でこの難易度を開いて保存し直すと直る）'))
+                bad.append((k, T('srv.bx.e.flatDiff', '{diff}: 保存されたノーツの一覧とクリップの中身が合わない（NLM でこの難易度を開いて保存し直すと直る）', diff=name)))
             nb = list(f['notes'])
             if _absorb(nb, f['chains']):
-                bad.append((k, f'{name}: チェーンと重なる隠しノーツ（古い形）がある（NLM でこの難易度を開いて保存し直すと直る）'))
+                bad.append((k, T('srv.bx.e.hidden', '{diff}: チェーンと重なる隠しノーツ（古い形）がある（NLM でこの難易度を開いて保存し直すと直る）', diff=name)))
         out[k] = {'name': name, 'v3': bool(d.get('v3')), 'base': d.get('base'), 'flat': f, 'sections': secs}
     return out, cur, bad, warn
 
@@ -540,7 +540,7 @@ def msegs(proj, dur):
     ms = proj.get('musicSegs')
     if ms:
         if not isinstance(ms, list) or not all(isinstance(s, dict) and all(_num(s.get(k)) for k in ('beat', 'off', 'dur')) for s in ms):
-            raise _nlm('Music の配置（分けた区間）の形が違う')
+            raise _nlm(T('srv.bx.e.segs', 'Music の配置（分けた区間）の形が違う'))
         return ms
     if dur is None:
         return []
@@ -666,7 +666,7 @@ def info_graph(proj):
     if isinstance(pg, dict):
         ig.update(json.loads(json.dumps(pg)))
     if not isinstance(ig.get('outs'), dict) or not ig['outs'] or not isinstance(ig.get('nodes'), dict):
-        raise _nlm('曲の情報（INFO の図）が古い形')
+        raise _nlm(T('srv.bx.e.oldInfo', '曲の情報（INFO の図）が古い形'))
     for nid in list(ig['nodes']):
         n = ig['nodes'][nid]
         if not isinstance(n, dict) or n.get('t') not in INFO_NODE_TYPES:
@@ -828,7 +828,7 @@ def with_light_translation(d):
 def diff_json(st, tempo):
     """難易度の中身（open_diffs の 1 つ・切った後のフラット）→ 難易度の .dat の中身"""
     if not isinstance(st.get('base'), dict):
-        raise _nlm(f'{st["name"]}: 難易度の土台（base）が無い')
+        raise _nlm(T('srv.bx.e.noBase', '{diff}: 難易度の土台（base）が無い', diff=st['name']))
     d = json.loads(json.dumps(st['base']))
     f = st['flat']
     mN, mB, mW, mA, mC, mL = f['notes'], f['bombs'], f['walls'], f['arcs'], f['chains'], f['lightEvents']
@@ -931,7 +931,7 @@ class _Ctx:
         self.dur, self.sf_ok = (audio_len(self.audio) if self.audio_ok else (None, False))
         self.need_ffmpeg = bool(self.audio_ok and not self.sf_ok and not shutil.which('ffmpeg'))   # soundfile で読めず ffmpeg も無い
         if self.audio_ok and self.dur is None and not self.need_ffmpeg:
-            self.bad.append((None, f'音源の長さが分からない（{os.path.basename(self.audio)}）'))
+            self.bad.append((None, T('srv.bx.e.noLen', '音源の長さが分からない（{name}）', name=os.path.basename(self.audio))))
         self.egg = egg_plan(proj, self.tempo, self.dur)
         segs = msegs(proj, self.dur)
         cut = 0
@@ -1001,11 +1001,11 @@ class _Ctx:
         wh = image_size(c['data'])
         if js_truthy(c.get('fit')):
             if wh is None or cover_needs_fix(wh[0], wh[1], c['name']):
-                bad.append('カバー画像の補正（NLM の「カバー画像の補正」）は写していない')
+                bad.append(T('srv.bx.e.coverFit', 'カバー画像の補正（NLM の「カバー画像の補正」）は写していない'))
         elif wh is not None and cover_needs_fix(wh[0], wh[1], c['name']):
-            warn.append(f'カバー画像が BeatLeader の基準（正方形・256×256 以上・png か jpg）に合わない（{wh[0]}×{wh[1]}）')
+            warn.append(T('srv.bx.e.coverSize', 'カバー画像が BeatLeader の基準（正方形・256×256 以上・png か jpg）に合わない（{w}×{h}）', w=wh[0], h=wh[1]))
         elif wh is None:
-            warn.append('カバー画像の寸法が分からない（png・jpg ではない？）')
+            warn.append(T('srv.bx.e.coverWh', 'カバー画像の寸法が分からない（png・jpg ではない？）'))
         return bad, warn
 
 
@@ -1023,7 +1023,7 @@ def _ctx(proj, audio=True):
     except BsExportError:
         raise
     except (KeyError, TypeError, ValueError, AttributeError) as e:
-        raise _nlm(f'プロジェクトの形が想定と違う（{e}）')
+        raise _nlm(T('srv.bx.e.shape', 'プロジェクトの形が想定と違う（{err}）', err=e))
 
 
 def _lost(ctx, chosen):
@@ -1033,10 +1033,10 @@ def _lost(ctx, chosen):
         st = ctx.std(dn)
         lb = max([s.get('srcLbx') for s in st['sections'] if isinstance(s.get('srcLbx'), int) and s.get('kind') != 'null'] or [0])
         nj = max([len(s['srcNjs']) for s in st['sections'] if isinstance(s.get('srcNjs'), list) and s.get('kind') != 'null'] or [0])
-        p = ([f'ライトボックス {lb} グループ'] if lb else []) + ([f'NJS の変化 {nj} 回'] if nj else [])
+        p = ([T('srv.bx.e.lbx', 'ライトボックス {n} グループ', n=lb)] if lb else []) + ([T('srv.bx.e.vnjs', 'NJS の変化 {n} 回', n=nj)] if nj else [])
         if p:
-            out.append(f'{D.TEXT[dn]}: ' + '、'.join(p))
-    return ['元の譜面にあった物のうち NLM で扱えない物は書き出さない（' + ' / '.join(out) + '）'] if out else []
+            out.append(T('srv.bx.e.lostOne', '{diff}: {what}', diff=D.TEXT[dn], what=T('srv.bx.e.comma', '、').join(p)))
+    return [T('srv.bx.e.lost', '元の譜面にあった物のうち NLM で扱えない物は書き出さない（{list}）', list=' / '.join(out))] if out else []
 
 
 def plan(path):
@@ -1084,28 +1084,29 @@ def plan_proj(proj):
         missing.append('diffs')
     marked_empty = [D.TEXT[dn] for dn in OUT_DIFFS if js_truthy(ctx.marks.get(dn)) and dn not in ne]
     if marked_empty:
-        warnings.append('書き出す印が付いているが中身の無い難易度は書き出さない: ' + '・'.join(marked_empty))
+        warnings.append(T('srv.bx.e.markedEmpty', '書き出す印が付いているが中身の無い難易度は書き出さない: {list}', list=T('ui.sep', '・').join(marked_empty)))
     extra = [D.TEXT[dn] for dn in ne if dn not in chosen]
     if extra:
-        warnings.append('書き出す印の無い難易度にもノーツがある（初めはチェックを外してある・下の「書き出す難易度」でチェックすると書き出す）: ' + '・'.join(extra))
+        warnings.append(T('srv.bx.e.extra', '書き出す印の無い難易度にもノーツがある（初めはチェックを外してある・下の「書き出す難易度」でチェックすると書き出す）: {list}',
+                          list=T('ui.sep', '・').join(extra)))
     g_marks = {k: v for k, v in ((((proj.get('graph') or {}).get('out')) or {}).get('diffs') or {}).items() if js_truthy(v)}
     if set(g_marks) != {k for k, v in ctx.marks.items() if js_truthy(v)}:
-        warnings.append('書き出す印が 2 か所で違う（NLM は設定のノードの印を使う・こちらも同じ）')
+        warnings.append(T('srv.bx.e.marks2', '書き出す印が 2 か所で違う（NLM は設定のノードの印を使う・こちらも同じ）'))
     others = [v.get('name') or k for k, v in (proj.get('difficulties') or {}).items()
               if not any(k == f'{dn}Standard.dat'.lower() for dn in OUT_DIFFS)]
     if others:
-        warnings.append('Standard 以外の難易度は書き出さない（NLM と同じ）: ' + '・'.join(map(str, others)))
+        warnings.append(T('srv.bx.e.others', 'Standard 以外の難易度は書き出さない（NLM と同じ）: {list}', list=T('ui.sep', '・').join(map(str, others))))
     for dn in chosen:
         st = ctx.std(dn)
         if not st['v3'] and (st['flat']['arcs'] or st['flat']['chains']):
-            warnings.append(f'{D.TEXT[dn]} は v2 の難易度なのでアーク・チェーンは書き出さない（NLM と同じ）')
+            warnings.append(T('srv.bx.e.v2', '{diff} は v2 の難易度なのでアーク・チェーンは書き出さない（NLM と同じ）', diff=D.TEXT[dn]))
     bad, warn = ctx.cover_problems()
     unsupported += bad
     warnings += warn
     warnings += _lost(ctx, chosen)
     if ctx.need_ffmpeg:
         missing.append('ffmpeg')
-        warnings.append(FFMPEG_MSG.format(ext=Path(ctx.audio).suffix))
+        warnings.append(ffmpeg_msg(Path(ctx.audio).suffix))
     blocking = [k for k in ('folder', 'audio', 'diffs', 'ffmpeg') if k in missing]
     return {'info': info, 'folder': ctx.folder, 'dest': ctx.dest, 'diffs': rows, 'missing': missing, 'unsupported': unsupported,
             'warnings': warnings, 'blocking': blocking, 'audio': ctx.audio}
@@ -1145,7 +1146,7 @@ def apply_info(proj, changes):
     proj.setdefault('info', {})
     ig = proj.get('infoGraph')
     if not isinstance(ig, dict) or not isinstance(ig.get('nodes'), dict) or not isinstance(ig.get('outs'), dict) or not ig['outs']:
-        raise _nlm('曲の情報（INFO の図）が古い形')
+        raise _nlm(T('srv.bx.e.oldInfo', '曲の情報（INFO の図）が古い形'))
     if ig.get('activeOut') not in ig['outs']:
         ig['activeOut'] = next(iter(ig['outs']))
     done = []
@@ -1160,13 +1161,13 @@ def apply_info(proj, changes):
                     x['data'][ik] = '' if v is None else str(v)
         elif k == 'bpm':
             if v is not None and float(v) != float(Tempo(proj).bpm):
-                raise ValueError('BPM はここでは変えられない（譜面の拍がずれる）')
+                raise ValueError(T('srv.bx.e.bpm', 'BPM はここでは変えられない（譜面の拍がずれる）'))
             continue
         elif k in ('previewStart', 'previewDuration'):
             nid = _node_of(ig, 'prev', 336, 300)
             x = float(v)
             if not math.isfinite(x):
-                raise ValueError(f'試聴の秒が数でない: {v}')
+                raise ValueError(T('srv.bx.e.prev', '試聴の秒が数でない: {v}', v=v))
             if k == 'previewStart':
                 x = max(0, js_round(x * 100) / 100)
                 ig['nodes'][nid]['data']['start'] = x
@@ -1195,7 +1196,7 @@ def apply_info(proj, changes):
             sid = _node_of(ig, 'set', 336, 16)
             ig['nodes'][sid]['data'].setdefault('diffs', {}).update({D.name_of(dn): 1 if on else 0 for dn, on in (v or {}).items()})
         else:
-            raise ValueError(f'知らない項目: {k}')
+            raise ValueError(T('srv.bx.e.key', '知らない項目: {name}', name=k))
         done.append(k)
     return done
 
@@ -1209,7 +1210,7 @@ def _set_cover(proj, ig, path):
         return
     p = Path(path)
     if p.suffix.lower() not in ('.png', '.jpg', '.jpeg') or not p.is_file():
-        raise ValueError(f'カバー画像は jpg・png のファイル: {path}')
+        raise ValueError(T('srv.bx.e.coverFile', 'カバー画像は jpg・png のファイル: {path}', path=path))
     data = p.read_bytes()
     d = {k: v for k, v in ig['nodes'][cid]['data'].items() if k != 'fit'}
     d.update(name=p.name, nativePath=str(p.resolve()))
@@ -1299,14 +1300,14 @@ def write_egg_sf(src, dst, egg, cancel=None, log=None, info=None):
             lead = delay_samples(egg['lead_in_ms'], sr) if egg['lead_in_ms'] > 0 else 0
             parts = [(0, n, lead)]
             total = lead + n
-        say(f'song.egg を作る（{total / sr:.1f} 秒・{sr} Hz・{ch} ch）…')
+        say(T('srv.bx.e.egg', 'song.egg を作る（{sec} 秒・{sr} Hz・{ch} ch）…', sec=f'{total / sr:.1f}', sr=sr, ch=ch))
         lim = egg.get('limit')
         whole = [] if lim else None
         with sf.SoundFile(str(dst), 'w', samplerate=sr, channels=ch, format='OGG', subtype='VORBIS', compression_level=1 - EGG_QUALITY) as fo:
             pos = 0
             while pos < total:
                 if cancel and cancel():
-                    raise BsExportCancelled('書き出しをやめた')
+                    raise BsExportCancelled(T('srv.bx.e.cancel', '書き出しをやめた'))
                 m = min(BLOCK, total - pos)
                 buf = np.zeros((m, ch), dtype=np.float32)
                 for s0, s1, o in parts:
@@ -1327,13 +1328,13 @@ def write_egg_sf(src, dst, egg, cancel=None, log=None, info=None):
                 pos += m
             if whole is not None:
                 from . import loudness
-                say('リミッターで音量をそろえる（10〜20 秒）…')
+                say(T('srv.bx.e.lim', 'リミッターで音量をそろえる（10〜20 秒）…'))
                 y, r = loudness.limit(np.concatenate(whole) if whole else np.zeros((0, ch), np.float32), sr, target=lim[0], ceil=lim[1])
                 if info is not None:
                     info.update(r)
                 for a in range(0, len(y), BLOCK):
                     if cancel and cancel():
-                        raise BsExportCancelled('書き出しをやめた')
+                        raise BsExportCancelled(T('srv.bx.e.cancel', '書き出しをやめた'))
                     fo.write(np.ascontiguousarray(y[a:a + BLOCK], dtype=np.float32))
     return total, sr
 
@@ -1363,14 +1364,16 @@ def ffmpeg_cmd(ffmpeg, src, dst, egg):
     return cmd + ['-c:a', 'libvorbis', '-q:a', '5', str(dst)]
 
 
-FFMPEG_MSG = ('この音源（{ext}）を song.egg に変えるには ffmpeg が要る（見つからない。"winget install Gyan.FFmpeg" でインストールして、'
-              'アプリを起動し直してからもう一度書き出す）')
+def ffmpeg_msg(ext):
+    """ffmpeg が要るのに無い時の知らせ（呼ぶ時に訳す）"""
+    return T('srv.bx.e.ffmpeg', 'この音源（{ext}）を song.egg に変えるには ffmpeg が要る（見つからない。"winget install Gyan.FFmpeg" でインストールして、'
+             'アプリを起動し直してからもう一度書き出す）', ext=ext)
 
 
 def write_egg_ffmpeg(src, dst, egg, cancel=None):
     ff = shutil.which('ffmpeg')
     if not ff:
-        raise BsExportError(FFMPEG_MSG.format(ext=Path(src).suffix))
+        raise BsExportError(ffmpeg_msg(Path(src).suffix))
     with tempfile.TemporaryDirectory() as td:
         ext = re.sub(r'[^a-z0-9]', '', Path(src).suffix.lower().lstrip('.')) or 'bin'
         tmp_in = Path(td) / f'in.{ext}'
@@ -1387,12 +1390,12 @@ def write_egg_ffmpeg(src, dst, egg, cancel=None):
                     if cancel and cancel():
                         p.kill()
                         p.communicate()
-                        raise BsExportCancelled('書き出しをやめた')
+                        raise BsExportCancelled(T('srv.bx.e.cancel', '書き出しをやめた'))
         finally:
             if p.poll() is None:
                 p.kill()
         if p.returncode != 0 or not out.is_file():
-            raise BsExportError('song.egg への変換に失敗した（ffmpeg）: ' + (err or b'').decode('utf-8', 'ignore')[-300:])
+            raise BsExportError(T('srv.bx.e.ffFail', 'song.egg への変換に失敗した（ffmpeg）: {err}', err=(err or b'').decode('utf-8', 'ignore')[-300:]))
         shutil.move(str(out), str(dst))
 
 
@@ -1453,9 +1456,9 @@ def build(proj, diffs=None, audio=True, mark=True):
     chosen = ctx.chosen(diffs)
     bad = ctx.problems(chosen) + ctx.cover_problems()[0]
     if bad:
-        raise _nlm('・'.join(bad))
+        raise _nlm(T('ui.sep', '・').join(bad))
     if not chosen:
-        raise BsExportError('書き出す難易度が無い（書き出す印の付いた、ノーツのある難易度が要る）')
+        raise BsExportError(T('srv.bx.e.noDiffs', '書き出す難易度が無い（書き出す印の付いた、ノーツのある難易度が要る）'))
     cov = ctx.cover
     cover_name = cover_out_name(cov['name']) if cov else ''
     info = ctx.info(chosen, cover_name)
@@ -1492,34 +1495,34 @@ def write(path, dest_root, folder=None, changes=None, diffs=None, log=None, canc
     pl = plan_proj(proj)
     name = sanitize_folder(folder if folder is not None else ((proj.get('graph') or {}).get('out') or {}).get('folderName'))
     if not name or name in ('.', '..'):
-        raise BsExportError('書き出すフォルダ名が無い（英数字と一部の記号だけ・日本語は Beat Saber が読めないので使えない）')
+        raise BsExportError(T('srv.bx.e.noFolder', '書き出すフォルダ名が無い（英数字と一部の記号だけ・日本語は Beat Saber が読めないので使えない）'))
     root = Path(dest_root)
     if not root.is_dir():
-        raise BsExportError(f'書き出し先のフォルダが無い: {root}')
+        raise BsExportError(T('srv.bx.e.noRoot', '書き出し先のフォルダが無い: {dir}', dir=root))
     if not ((proj.get('graph') or {}).get('song') or {}).get('nativePath') or proj.get('songDeleted'):
-        raise BsExportError('プロジェクトに音源が無い（song.egg を作れない）')
+        raise BsExportError(T('srv.bx.e.noAudio', 'プロジェクトに音源が無い（song.egg を作れない）'))
     p0 = audio_path(proj)
     if not os.path.isfile(p0):
-        raise BsExportError(f'音源のファイルが見つからない: {p0}')
+        raise BsExportError(T('srv.bx.e.noAudioFile', '音源のファイルが見つからない: {path}', path=p0))
     if not _sf_readable(p0) and not shutil.which('ffmpeg'):
-        raise BsExportError(FFMPEG_MSG.format(ext=Path(p0).suffix))
+        raise BsExportError(ffmpeg_msg(Path(p0).suffix))
     b = build(proj, diffs)
     ctx = b['ctx']
     if stop():
-        raise BsExportCancelled('書き出しをやめた')
+        raise BsExportCancelled(T('srv.bx.e.cancel', '書き出しをやめた'))
     dest = root / name
     dest.mkdir(exist_ok=True)
     written = []
     if b['cover']:   # カバー画像 → cover.<拡張子>（補正の無い時はそのままのバイト）
         _atomic(dest / b['cover'][0], b['cover'][1])
         written.append(b['cover'][0])
-        say(f'カバー画像: {b["cover"][0]}')
+        say(T('srv.bx.e.cover', 'カバー画像: {name}', name=b['cover'][0]))
     egg = ctx.egg
     if limiter:
         if ctx.sf_ok:
             egg = dict(egg, limit=[float(limiter[0]), float(limiter[1])])
         else:
-            say('この音源の形式ではリミッターを使えない（ffmpeg で変える形式・自動の補正だけ）')
+            say(T('srv.bx.e.noLim', 'この音源の形式ではリミッターを使えない（ffmpeg で変える形式・自動の補正だけ）'))
     mark = egg_mark(ctx.audio, egg)
     lim_info = {}
     egg_p = dest / 'song.egg'
@@ -1531,7 +1534,7 @@ def write(path, dest_root, folder=None, changes=None, diffs=None, log=None, canc
             prev = None
     if egg_same(prev, mark):
         egg_state = 'kept'
-        say('song.egg は前と同じ（作り直さない）')
+        say(T('srv.bx.e.eggKept', 'song.egg は前と同じ（作り直さない）'))
     else:
         egg_state = 'written'
         part = dest / 'song.egg.part'
@@ -1542,7 +1545,7 @@ def write(path, dest_root, folder=None, changes=None, diffs=None, log=None, canc
             elif ctx.sf_ok:
                 write_egg_sf(ctx.audio, part, egg, stop, say, lim_info)
             else:
-                say('song.egg を作る（ffmpeg）…')
+                say(T('srv.bx.e.eggFf', 'song.egg を作る（ffmpeg）…'))
                 write_egg_ffmpeg(ctx.audio, part, ctx.egg, stop)
             os.replace(part, egg_p)
         except BaseException:
@@ -1554,11 +1557,11 @@ def write(path, dest_root, folder=None, changes=None, diffs=None, log=None, canc
         (dest / '.nlm-egg.json').write_text(js_dumps(mark), encoding='utf-8')
     written.append('song.egg')
     if stop():
-        raise BsExportCancelled('書き出しをやめた（譜面のファイルは書いていない）')
+        raise BsExportCancelled(T('srv.bx.e.cancelLate', '書き出しをやめた（譜面のファイルは書いていない）'))
     for fn, data in b['files'].items():
         _atomic(dest / fn, data)
         written.append(fn)
-    say(f'書き出した: {dest}（{" / ".join(written)}）')
+    say(T('srv.bx.e.done', '書き出した: {dir}（{files}）', dir=dest, files=' / '.join(written)))
     info = b['info']
     return {'dir': str(dest), 'files': written, 'hash': map_hash(b['files'], info),
             'difficulties': [{'characteristic': 'Standard', 'name': dn} for dn in b['chosen']],

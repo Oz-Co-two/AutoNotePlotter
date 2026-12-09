@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """アプリの更新（配布物だけ・docs/アプリ仕様.md 21 節・2026-11-03 利用者「バージョンアップの仕組みも NLM 同等に用意したい」）。
 
 NLM の app_update.py と同じ流れ・同じ約束で作った（違う所は下の「NLM と違う所」）:
@@ -12,7 +13,8 @@ NLM の app_update.py と同じ流れ・同じ約束で作った（違う所は�
 
 ★版をまたぐ約束（変えると、もう配った版から更新できなくなる）:
   - update.json の場所: https://github.com/<REPO>/releases/latest/download/update.json（RELEASES＋UPDATE_PATH）と形（format=1 の項目:
-    name・format・version・tag・zip{name, sha256, size}・notes[{version, ja[]}]）。zip の場所は releases/download/<tag>/<zip の名前>。
+    name・format・version・tag・zip{name, sha256, size}・notes[{version, ja[], en[]?}]）。zip の場所は releases/download/<tag>/<zip の名前>。
+    notes の en（英語の変更点・2026-12-05 に足した・無い版もある）は ja と同じ数の並び。古い版のアプリは ja だけ読む＝en は足すだけ。
   - 版の形 v〇.〇.〇（automap/version.py）・zip の名前 AutoNotePlotter-<版>-win-x64.zip・zip の中の形（最上位 AutoNotePlotter/ の下に
     AutoNotePlotter.exe・build-info.json（"version"）・automap/version.py（VERSION）・runtime/・app/・automap/ …）。
   - 展開する場所 <アプリ>/_update/new/AutoNotePlotter/ と、差し替え役の引数
@@ -26,6 +28,8 @@ NLM の app_update.py と同じ流れ・同じ約束で作った（違う所は�
     tools/sep_install.check に渡す＝入っていれば止める）。部品の版の決まりは '2.11.0'（その版の全部の種類）・'2.11.0+cu126'（その種類だけ）・
     '<2.11.0' 等（==・!=・<・<=・>・>=）。出どころは automap/version.py の URGENT・NG（tools/dist/build_embed.py が書く）。NG を足すのは
     新しいリリースか、最新のリリースの update.json の差し替え（build_embed.py --refresh-manifest・tools/dist/README.md）。
+  - 理由の英語（2026-12-06・多言語）: ng の why_en・頭の urgent_en（{版: 英語}）。urgent・why は日本語の文のまま（前の版のアプリが読む）・
+    無い・形が違う時は日本語。日本語でない画面は英語（why_lang）。
 安全のための約束（NLM と同じ）:
   - 取る URL はここに固定（確かめ用に AUTOMAP_UPDATE_URL で手元の http://127.0.0.1 だけに替えられる＝画面からは替えられない）。
     画面（JS）からは URL・パス・版を受け取らない（受け取るのは「起動時に確かめるか」と飛ばす版の印だけ）。
@@ -36,7 +40,7 @@ NLM と違う所:
   - 差し替え役は PyInstaller の exe ではなく起動用の小さな exe（launcher.cs）。差し替えの間は小さな窓（「更新しています」）を出す。
   - ダウンロード・展開は server.start_job の作業（kind='update'・進み具合は /api/job・やめるは /api/job/cancel）。
   - 「起動時に確認する」と飛ばす版は設定（automap/config.py の update_check・update_skip）に置く（窓のアプリは番号ごとに localStorage が
-    分かれるため）。言葉は日本語だけ（失敗の文はここで作る）。
+    分かれるため）。失敗の文はここで作る（今の画面の言語・automap/i18n.T・キーの頭 srv.up.）。
   - 作り直し・取り込み等の作業の途中は差し替えない（busy）。展開したフォルダの中身は、置き換える時に「移す」（同じドライブ＝すぐ終わる）。
   - 前の版は <アプリ>/_previous_<版>/ に 1 世代残す（NLM と同じ）。
 
@@ -71,6 +75,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 from automap import config  # noqa: E402
 from automap import version as app_version  # noqa: E402
+from automap.i18n import T  # noqa: E402  （画面に出す文は呼ぶ時に訳す・キーの頭は srv.up.）
 
 # GitHub のリポジトリ（2026-11-03 に利用者と決めた・変えると配った版が見つけられなくなる。まだリリースが無い間は 404＝起動時は黙る・「更新を確認」は
 # 「配布元にまだ更新の情報がありません」）
@@ -87,7 +92,8 @@ EXE_NAME = NAME + '.exe'
 ZIP_TOP = NAME                       # 配布 zip の最上位フォルダ
 ZIP_NAME = NAME + '-{version}-win-x64.zip'
 # 差し替える物（これ以外には触らない・launcher.cs の ReplaceItems と同じ）。どちらかの側に無い物は飛ばす
-REPLACE_ITEMS = (EXE_NAME, 'runtime', 'app', 'automap', 'tools', 'data', 'parts', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'build-info.json')
+REPLACE_ITEMS = (EXE_NAME, 'runtime', 'app', 'automap', 'tools', 'lang', 'data', 'parts', 'LICENSE', 'ADDITIONAL_TERMS.md', 'THIRD_PARTY_NOTICES.md',
+                 'build-info.json')   # lang＝同梱の訳（2026-12-05）・ADDITIONAL_TERMS.md＝GPLv3 7 条の追加の条項（2026-12-06）
 NEED_ITEMS = (EXE_NAME, 'runtime', 'app', 'automap', 'build-info.json')   # 展開した中身に無ければ壊れている
 UPDATE_DIR = '_update'               # アプリの隣の作業フォルダ（ダウンロード・展開先。更新の後に消す）
 PREV_PREFIX = '_previous_'           # 差し替える前の版の退避（_previous_v1.0.0/。1 世代だけ残す）
@@ -104,25 +110,27 @@ _SPEC_RE = re.compile(r'(==|!=|<=|>=|<|>)?\s*[0-9A-Za-z.+!_-]{1,64}')   # tools/
 NG_KEY = 'update_ng'   # 設定に控える「最後に確かめた使ってはいけない版・急ぎの印・最新の版」（ネットにつながらない起動でも効かせる）
 _lock = threading.Lock()
 
-MESSAGES = {
-    'network': 'インターネットにつながらないか、配布元（GitHub）に届きませんでした。ネットの接続を確かめてください。',
-    'notFound': '配布元にまだ更新の情報がありません（リリースがまだ無いか、更新の情報が付いていません）。',
-    'badManifest': '配布元の更新の情報（update.json）を読めませんでした。',
-    'badUrl': '更新の確かめ先の設定（AUTOMAP_UPDATE_URL）が正しくありません（手元の http://127.0.0.1 だけ使えます）。',
-    'tooLarge': 'ファイルが大きすぎます。',
-    'noSpace': 'アプリのあるドライブの空き容量が足りません。',
-    'hash': 'ダウンロードしたファイルが配布元の情報と一致しません（壊れているか、書き換えられた可能性）。更新をやめました。',
-    'badZip': 'ダウンロードしたファイルの中身が正しくありません。更新をやめました。',
-    'extract': 'ダウンロードしたファイルを展開できませんでした。',
-    'notAuto': 'この環境では自動で更新できません。',
-    'dev': '開発用の環境（配布物でない）では更新しません。',
-    'readonly': 'アプリのフォルダに書き込めないため、自動では更新できません。',
-    'noUpdate': '新しい版はありません。',
-    'notReady': '更新の準備ができていません（もう一度「更新する」からやり直してください）。',
-    'busy': '作り直し・曲の取り込みなどの作業の途中です。終わってから更新してください。',
-    'running': 'もう更新をダウンロードしています。',
-    'cancelled': 'ダウンロードをやめました。',
-}
+def messages():
+    """失敗の code → 見せる文（呼ぶ時に今の言語で訳す＝モジュールの頭の定数にしない）"""
+    return {
+        'network': T('srv.up.network', 'インターネットにつながらないか、配布元（GitHub）に届きませんでした。ネットの接続を確かめてください。'),
+        'notFound': T('srv.up.notFound', '配布元にまだ更新の情報がありません（リリースがまだ無いか、更新の情報が付いていません）。'),
+        'badManifest': T('srv.up.badManifest', '配布元の更新の情報（update.json）を読めませんでした。'),
+        'badUrl': T('srv.up.badUrl', '更新の確かめ先の設定（AUTOMAP_UPDATE_URL）が正しくありません（手元の http://127.0.0.1 だけ使えます）。'),
+        'tooLarge': T('srv.up.tooLarge', 'ファイルが大きすぎます。'),
+        'noSpace': T('srv.up.noSpace', 'アプリのあるドライブの空き容量が足りません。'),
+        'hash': T('srv.up.hash', 'ダウンロードしたファイルが配布元の情報と一致しません（壊れているか、書き換えられた可能性）。更新をやめました。'),
+        'badZip': T('srv.up.badZip', 'ダウンロードしたファイルの中身が正しくありません。更新をやめました。'),
+        'extract': T('srv.up.extract', 'ダウンロードしたファイルを展開できませんでした。'),
+        'notAuto': T('srv.up.notAuto', 'この環境では自動で更新できません。'),
+        'dev': T('srv.up.dev', '開発用の環境（配布物でない）では更新しません。'),
+        'readonly': T('srv.up.readonly', 'アプリのフォルダに書き込めないため、自動では更新できません。'),
+        'noUpdate': T('srv.up.noUpdate', '新しい版はありません。'),
+        'notReady': T('srv.up.notReady', '更新の準備ができていません（もう一度「更新する」からやり直してください）。'),
+        'busy': T('srv.up.busy', '作り直し・曲の取り込みなどの作業の途中です。終わってから更新してください。'),
+        'running': T('srv.up.running', 'もう更新をダウンロードしています。'),
+        'cancelled': T('srv.up.cancelled', 'ダウンロードをやめました。'),
+    }
 
 
 class UpdateError(Exception):
@@ -132,8 +140,8 @@ class UpdateError(Exception):
         super().__init__(self.message())
 
     def message(self):
-        m = MESSAGES.get(self.code, self.code)
-        return m + (f'（{self.detail}）' if self.detail and self.code not in ('hash',) else '')
+        m = messages().get(self.code, self.code)
+        return m + (T('srv.up.detail', '（{detail}）', detail=self.detail) if self.detail and self.code not in ('hash',) else '')
 
     def view(self):
         return {'ok': False, 'error': self.code, 'message': self.message(), 'detail': self.detail}
@@ -170,14 +178,18 @@ def _get(url, limit):
 
 
 def _clean_notes(notes):
-    """変更点（版ごとの短い文の並び）。画面に出す文字なので形と長さだけ整える（画面は textContent で入れる）"""
+    """変更点（版ごとの短い文の並び）。画面に出す文字なので形と長さだけ整える（画面は textContent で入れる）。
+    en（英語・2026-12-05 から）は ja と同じ数の並びの時だけ残す（画面は日本語以外の言語の時に en を出す・無い版は ja）"""
     out = []
     for n in (notes if isinstance(notes, list) else [])[:200]:
         if not isinstance(n, dict) or not vtuple(n.get('version')):
             continue
-        xs = n.get('ja')
-        out.append({'version': n['version'],
-                    'ja': [str(x)[:300] for x in xs[:60] if isinstance(x, str)] if isinstance(xs, list) else []})
+        clean = lambda xs: [str(x)[:300] for x in xs[:60] if isinstance(x, str)] if isinstance(xs, list) else []
+        v = {'version': n['version'], 'ja': clean(n.get('ja'))}
+        en = clean(n.get('en'))
+        if en and len(en) == len(v['ja']):
+            v['en'] = en
+        out.append(v)
     return out
 
 
@@ -199,7 +211,20 @@ def clean_ng(x):
                     out['parts'][name] = vs
     if isinstance(x.get('why'), str):
         out['why'] = x['why'].strip()[:300]
+    if isinstance(x.get('why_en'), str) and x['why_en'].strip():   # 理由の英語（2026-12-06・あれば・前の版のアプリは読まない）
+        out['why_en'] = x['why_en'].strip()[:300]
     return out
+
+
+def why_lang(ja, en):
+    """配布元の理由（日本語・英語）→ 今の画面の言語の字（日本語の画面・英語が無い時は日本語。日本語でない画面は英語＝言語パックの言語も英語）"""
+    from automap import i18n
+    return en if en and i18n.lang() != 'ja' else (ja or '')
+
+
+def urgent_lang(urgent, urgent_en):
+    """急ぎの印 {版: 理由} と英語 {版: 英語} → {版: 今の画面の言語の理由}"""
+    return {v: why_lang(w, (urgent_en or {}).get(v)) for v, w in urgent.items()}
 
 
 def clean_urgent(x, latest):
@@ -236,7 +261,8 @@ def check_manifest(raw):
     if not ok:
         raise UpdateError('badManifest')
     res = {'version': ver, 'notes': _clean_notes(m.get('notes')), 'manual': m['format'] != FORMAT, 'zip': None, 'tag': ver,
-           'urgent': clean_urgent(m.get('urgent'), ver), 'ng': clean_ng(m.get('ng'))}
+           'urgent': clean_urgent(m.get('urgent'), ver), 'ng': clean_ng(m.get('ng')),
+           'urgent_en': clean_urgent(m.get('urgent_en'), ver)}   # urgent_en＝急ぎの理由の英語（2026-12-06・無い update.json は {}）
     if not res['manual']:
         z = m.get('zip') or {}
         tag = m.get('tag', ver)
@@ -296,10 +322,10 @@ def extract_release(zip_path, dst, ver):
         top = tmp / ZIP_TOP
         missing = [n for n in NEED_ITEMS if not (top / n).exists()]
         if missing:
-            raise UpdateError('badZip', '足りない物: ' + '・'.join(missing))
+            raise UpdateError('badZip', T('srv.up.missingItems', '足りない物: {items}', items=T('ui.sep', '・').join(missing)))
         got = package_version(top)
         if got != ver:
-            raise UpdateError('badZip', f'中身の版が {got or "読めない"}（{ver} のはず）')
+            raise UpdateError('badZip', T('srv.up.wrongVer', '中身の版が {got}（{ver} のはず）', got=got or T('srv.up.unreadable', '読めない'), ver=ver))
         shutil.rmtree(dst, ignore_errors=True)
         os.replace(tmp, dst)
     finally:
@@ -368,13 +394,13 @@ class Updater:
         ng = clean_ng(saved)
         latest = saved.get('latest') if vtuple(saved.get('latest')) else None
         newer = bool(latest and vtuple(cur) and vtuple(latest) > vtuple(cur))
-        urgent = urgent_for(clean_urgent(saved.get('urgent'), latest), cur, latest) if newer else None
+        urgent = urgent_for(urgent_lang(clean_urgent(saved.get('urgent'), latest), clean_urgent(saved.get('urgent_en'), latest)), cur, latest) if newer else None
         return {'ok': True, 'current': cur, 'distributed': self.distributed, 'auto_check': cfg.get('update_check', True) is not False,
                 'skip': cfg.get('update_skip') if vtuple(cfg.get('update_skip')) else None, 'justUpdated': self.just_updated,
                 'ready': self.ready['version'] if self.ready else None, 'job': self.job['id'] if self.downloading() else None,
                 'releases': RELEASES + 'latest',
                 # 前に確かめた時に控えた物（ネットにつながらない起動でも、今の版が NG・急ぎの新しい版を知っていれば強い知らせ）
-                'self_ng': cur in ng['app'], 'ng_why': ng['why'], 'ng_at': str(saved.get('at') or '')[:19] or None,
+                'self_ng': cur in ng['app'], 'ng_why': why_lang(ng['why'], ng.get('why_en')), 'ng_at': str(saved.get('at') or '')[:19] or None,
                 'known_latest': latest if newer else None, 'urgent': urgent is not None, 'urgent_why': urgent or ''}
 
     def check(self, cfg_path=None):
@@ -384,23 +410,25 @@ class Updater:
         cv, lv = vtuple(cur), vtuple(m['version'])
         newer = bool(cv and lv > cv)
         notes = sorted([n for n in m['notes'] if cv and cv < vtuple(n['version']) <= lv], key=lambda n: vtuple(n['version']), reverse=True)
-        urgent = urgent_for(m['urgent'], cur, m['version']) if newer else None
+        urgent = urgent_for(urgent_lang(m['urgent'], m['urgent_en']), cur, m['version']) if newer else None
         changed = self.remember(m, cfg_path) if cfg_path is not None else False
         return {'ok': True, 'current': cur, 'latest': m['version'], 'newer': newer, 'notes': notes,
                 'size': m['zip']['size'] if m['zip'] else 0, 'need': m['zip']['size'] * SPACE_FACTOR if m['zip'] else 0, 'auto': 'manual' if m['manual'] else self.auto_mode(),
                 'ready': bool(self.ready and self.ready['version'] == m['version']),
-                'urgent': urgent is not None, 'urgent_why': urgent or '', 'self_ng': cur in m['ng']['app'], 'ng_why': m['ng']['why'],
+                'urgent': urgent is not None, 'urgent_why': urgent or '', 'self_ng': cur in m['ng']['app'],
+                'ng_why': why_lang(m['ng']['why'], m['ng'].get('why_en')),
                 'ng_changed': changed}
 
     def remember(self, m, cfg_path):
         """確かめた update.json の NG・急ぎの印・最新の版を設定（NG_KEY）に控える（変わった時と日が変わった時だけ書く）
         → 音を分ける部品の NG が前の控えと変わったか（画面が準備の確かめをし直す）"""
-        new = {'app': m['ng']['app'], 'parts': m['ng']['parts'], 'why': m['ng']['why'], 'urgent': m['urgent'], 'latest': m['version'],
-               'at': time.strftime('%Y-%m-%dT%H:%M:%S')}
+        new = {'app': m['ng']['app'], 'parts': m['ng']['parts'], 'why': m['ng']['why'], 'why_en': m['ng'].get('why_en', ''),
+               'urgent': m['urgent'], 'urgent_en': m['urgent_en'], 'latest': m['version'], 'at': time.strftime('%Y-%m-%dT%H:%M:%S')}
         try:
             old = config.load(cfg_path).get(NG_KEY)
             old = old if isinstance(old, dict) else {}
-            if any(old.get(k) != new[k] for k in ('app', 'parts', 'why', 'urgent', 'latest')) or str(old.get('at', ''))[:10] != new['at'][:10]:
+            if any(old.get(k, '' if k == 'why_en' else {} if k == 'urgent_en' else None) != new[k]
+                   for k in ('app', 'parts', 'why', 'why_en', 'urgent', 'urgent_en', 'latest')) or str(old.get('at', ''))[:10] != new['at'][:10]:
                 config.update({NG_KEY: new}, cfg_path)
         except (OSError, ValueError):   # 設定が読めない・書けない＝控えない（確かめの答えはそのまま返す）
             return False
@@ -423,9 +451,9 @@ class Updater:
                 free = None
             need = m['zip']['size'] * SPACE_FACTOR   # zip＋展開した物（画面の「空きが約 N MB 要ります」も同じ値＝check の need）
             if free is not None and free < need:
-                raise UpdateError('noSpace', f'{need / 1e6:.0f}MB ほど要る・空き {free / 1e6:.0f}MB')
+                raise UpdateError('noSpace', T('srv.up.space', '{need}MB ほど要る・空き {free}MB', need=f'{need / 1e6:.0f}', free=f'{free / 1e6:.0f}'))
             self.ready = None
-            self.job = ctx.start_job(None, [(f'{m["version"]} をダウンロードして展開する', lambda job: self._download(job, m))], kind='update',
+            self.job = ctx.start_job(None, [(T('srv.up.step', '{ver} をダウンロードして展開する', ver=m['version']), lambda job: self._download(job, m))], kind='update',
                                      after=self._after, version=m['version'], progress={'stage': 'download', 'done': 0, 'total': m['zip']['size']})
         return {'ok': True, 'id': self.job['id'], 'version': m['version']}
 
@@ -461,7 +489,7 @@ class Updater:
             if done != z['size'] or h.hexdigest() != z['sha256']:
                 raise UpdateError('hash')
             job['progress'] = {'stage': 'extract', 'done': done, 'total': z['size']}
-            job['log'] += f'照合できた（{done / 1e6:.1f}MB・SHA-256 一致）。展開する\n'
+            job['log'] += T('srv.up.verified', '照合できた（{mb}MB・SHA-256 一致）。展開する', mb=f'{done / 1e6:.1f}') + '\n'
             try:
                 extract_release(part, self.work / 'new', ver)
             except UpdateError:
@@ -484,7 +512,7 @@ class Updater:
             self.ready = None
             shutil.rmtree(self.work / 'new', ignore_errors=True)
             if job.get('cancelled') and not job.get('error'):
-                job['error'], job['message'] = 'cancelled', MESSAGES['cancelled']
+                job['error'], job['message'] = 'cancelled', messages()['cancelled']
 
     # ---- ② 新しい版の exe に差し替えを任せる（この後、画面が作業ファイルを保存して /api/shutdown を呼ぶ）----
     def apply(self, ctx, pid=None):
@@ -493,9 +521,9 @@ class Updater:
             raise UpdateError(mode if mode in ('dev', 'readonly') else 'notAuto')
         if not self.ready:
             raise UpdateError('notReady')
-        others = sorted({j.get('kind') or '作業' for j in list(ctx.JOBS.values()) if j.get('state') == 'running' and j.get('kind') != 'update'})
+        others = sorted({j.get('kind') or T('srv.up.job', '作業') for j in list(ctx.JOBS.values()) if j.get('state') == 'running' and j.get('kind') != 'update'})
         if others:
-            raise UpdateError('busy', '・'.join(others))
+            raise UpdateError('busy', T('ui.sep', '・').join(others))
         new_dir = Path(self.ready['dir'])
         # 展開した場所と中身の版をもう一度確かめる（ダウンロードから時間が経っている）
         if new_dir != self.work / 'new' / ZIP_TOP or package_version(new_dir) != self.ready['version'] or not (new_dir / EXE_NAME).is_file():
@@ -574,14 +602,14 @@ def routes(ctx):
     def settings(b):
         on = b.get('auto_check')
         if not isinstance(on, bool):
-            raise ValueError('auto_check は true か false')
+            raise ValueError(T('srv.up.badAuto', 'auto_check は true か false'))
         config.update({'update_check': on}, ctx.CONFIG)
         return u.status(config.load(ctx.CONFIG))
 
     def skip(b):
         v = b.get('version')
         if v is not None and not vtuple(v):
-            raise ValueError('版の形が違います')
+            raise ValueError(T('srv.up.badVer', '版の形が違います'))
         config.update({'update_skip': v}, ctx.CONFIG)
         return u.status(config.load(ctx.CONFIG))
 

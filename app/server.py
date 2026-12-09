@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """譜面づくりのアプリ（docs/アプリ仕様.md）の手元のサーバー。ブラウザの画面（app/static/）と、曲のデータ・分けた音・作業ファイル・作り直しを受け持つ。
 
 使い方: .venv/Scripts/python.exe app/server.py [--port 8765] [--no-browser]（app/start.bat）
@@ -57,6 +58,9 @@ STEMS = ('vocals', 'drums', 'bass', 'other')
 APP_KIND = 'intent-s1'            # アプリが作り直す結果のファイル
 BASE_KINDS = ('style-s1', 'compose-s1')   # まだ無い時の土台（この順に探す）
 CONFIG = config.path()   # 設定（開発の PC は app/config.local.json・配布物は <LOCALAPPDATA>/AutoNotePlotter/config.json）
+from automap import i18n  # noqa: E402  （言語・訳の辞書・サーバーの文の T・docs/開発メモ/多言語.md）
+from automap.i18n import T  # noqa: E402
+i18n.config_source(lambda: CONFIG)   # 言語の設定と利用者のパックの置き場はこのサーバーの設定から（テストが差し替えた CONFIG も読む）
 
 mimetypes.add_type('text/javascript', '.js')
 mimetypes.add_type('audio/flac', '.flac')
@@ -250,10 +254,10 @@ def _archived(app):
 def out_file(name):
     """out/ の中のファイルだけ（外へ出る名前は断る・名前はファイルに触る前に確かめる＝plain）"""
     if not plain(name) or not str(name).endswith('.nlmf'):
-        raise ValueError('out/ の .nlmf だけを扱える')
+        raise ValueError(T('srv.server.outOnly', 'out/ の .nlmf だけを扱える'))
     p = (OUT / name).resolve()
     if p.parent != OUT.resolve() or p.suffix != '.nlmf':
-        raise ValueError('out/ の .nlmf だけを扱える')
+        raise ValueError(T('srv.server.outOnly', 'out/ の .nlmf だけを扱える'))
     return p
 
 
@@ -269,7 +273,7 @@ def base_of(p):
         q = OUT / f'{song_of(p)}.{k}.nlmf'
         if q.exists():
             return q
-    raise FileNotFoundError(f'{song_of(p)} の土台になる結果のファイルが無い')
+    raise FileNotFoundError(T('srv.server.noBase', '{song} の土台になる結果のファイルが無い', song=song_of(p)))
 
 
 _DATA, _DATA_LOCK = {}, threading.Lock()
@@ -304,7 +308,7 @@ def song_data(p):
     with _DATA_LOCK:
         if key in _DATA:
             _DATA[key] = _DATA.pop(key)   # 使った順（dict は入れた順＝一番後ろが新しい）
-            return _DATA[key]
+            return with_reasons(_DATA[key])
     d = songcache.load(CACHE / name, key[1]) if SONGDATA_DISK else None
     if d is None:
         d = songdata.song_data(name, src, CACHE / name)
@@ -315,17 +319,40 @@ def song_data(p):
         if after['files'][0] == inp['files'][0] and after['diff'] == inp['diff']:   # 作っている間に土台・基準が変わっていない
             key = (str(src), songcache.key_of(after))
             if SONGDATA_DISK and not songcache.changed():   # サーバーを起動した後にコードを直していない
-                songcache.save(CACHE / name, key[1], d)
+                # 控えには訳した字を入れない（クリップの状態の言葉は日本語の STATE_TEXT・画面へ返す時に with_reasons で今の言語に）
+                songcache.save(CACHE / name, key[1], for_cache(d))
     with _DATA_LOCK:
         for k in [k for k in _DATA if song_of(Path(k[0])) == name]:   # 同じ曲の前の物（土台が試作5 から結果のファイルに変わった時も）
             del _DATA[k]
         _DATA[key] = d
         while len(_DATA) > DATA_KEEP:
             del _DATA[next(iter(_DATA))]
-    return d
+    return with_reasons(d)
 
 
 STATE_TEXT = {'app': '', 'fixed': '固定', 'edited': '手で直した', 'user': '利用者のクリップ', 'legacy': '前の形式（直したか分からない）'}
+
+
+def state_text(st):
+    """クリップの状態の画面の言葉（今の言語・呼ぶ時に訳す）。曲のデータの控え（songcache）には日本語の STATE_TEXT のまま入れ、
+    画面へ返す時に入れ直す（with_reasons）＝言語を切り替えても前の言語の字が残らない"""
+    return {'app': '', 'fixed': T('srv.server.clip.fixed', '固定'), 'edited': T('srv.server.clip.edited', '手で直した'),
+            'user': T('srv.server.clip.user', '利用者のクリップ'),
+            'legacy': T('srv.server.clip.legacy', '前の形式（直したか分からない）')}.get(st, st)
+
+
+def with_reasons(d):
+    """曲のデータ・作った譜面の答えのクリップの reason（状態の言葉）を今の言語に入れ直す（同じ辞書を返す）"""
+    for c in d.get('clips') or []:
+        c['reason'] = state_text(c.get('state'))
+    return d
+
+
+def for_cache(d):
+    """曲のデータの控えに書く形: クリップの reason は日本語の STATE_TEXT（訳した字を控えに入れない）。クリップの無い物はそのまま"""
+    if 'clips' not in d:
+        return d
+    return dict(d, clips=[dict(c, reason=STATE_TEXT.get(c.get('state'), c.get('state'))) for c in d['clips']])
 
 
 def file_diff(path):
@@ -351,14 +378,16 @@ def file_diff(path):
     return base_diff(OUT / f'{song_of(path)}.{APP_KIND}.nlmf')
 
 
-def diff_key_in(proj, d, what='このファイル'):
+def diff_key_in(proj, d, what=None):
     """難易度の名前 → .nlmf の difficulties のキー（無ければ分かる言葉で ValueError）。nlmf.diff_key は頭の一致で探すので
-    'Expert' で 'expertplusstandard.dat' を拾い得る＝ここでは使わない"""
+    'Expert' で 'expertplusstandard.dat' を拾い得る＝ここでは使わない。what＝どのファイルか（画面の言葉・無ければ「このファイル」）"""
     d = diffs.name_of(d)
     k = diffs.key(d)
     if k not in (proj.get('difficulties') or {}):
         have = [diffs.TEXT.get(x['diff'], x['diff']) for x in diffs.listing(proj)]
-        raise ValueError(f'{what}に {diffs.TEXT[d]} の譜面が無い（ある難易度: {"・".join(have) or "無し"}）')
+        raise ValueError(T('srv.server.noDiff', '{what}に {diff} の譜面が無い（ある難易度: {have}）',
+                           what=what or T('srv.server.thisFile', 'このファイル'), diff=diffs.TEXT[d],
+                           have=T('ui.sep', '・').join(have) or T('srv.server.noneDiff', '無し')))
     return k
 
 
@@ -383,7 +412,7 @@ def chart(src, diff=None):
     lead = -off if off < 0 else 0.0
     base = file_diff(src)
     d = diffs.name_of(diff) if diff else base
-    dk = diff_key_in(proj, d, '譜面のファイル' if diff else '譜面のファイル（基準の難易度）')
+    dk = diff_key_in(proj, d, T('srv.server.mapFile', '譜面のファイル') if diff else T('srv.server.mapFileBase', '譜面のファイル（基準の難易度）'))
     sec = lambda b: round(b * 60 / bpm - lead, 4)
     notes = [[sec(n['beat']), n['x'], n['y'], n['c'], n['d'], round(n['beat'], 4)] for n in nlmf.clip_notes(proj, dk)]
     as_written = src.exists() and not cli._edited_since_written(src)
@@ -404,8 +433,8 @@ def chart(src, diff=None):
         except (OSError, ValueError, KeyError):
             end = max((c['b1'] for c in clips if c['main']), default=0)
         holes = [[a, b, sec(a), sec(b)] for a, b in nlmf.coverage_holes(proj, dk, lane, end)]
-    return {'notes': notes, 'clips': clips, 'holes': holes, 'lane': lane, 'notesLanes': proj.get('notesLanes') or 1,
-            'diff': d, 'key': dk, 'base': base, 'diffs': diff_listing(proj, base, as_written)}
+    return with_reasons({'notes': notes, 'clips': clips, 'holes': holes, 'lane': lane, 'notesLanes': proj.get('notesLanes') or 1,
+                         'diff': d, 'key': dk, 'base': base, 'diffs': diff_listing(proj, base, as_written)})
 
 
 # ---- 作業ファイル ----
@@ -477,7 +506,7 @@ def set_archived(b):
     name = str(b.get('song') or '')
     s = next((x for x in songs() if x['song'] == name), None)
     if s is None:
-        raise ValueError(f'その曲は一覧に無い: {name}')
+        raise ValueError(T('srv.server.noSuchSong', 'その曲は一覧に無い: {name}', name=name))
     p = out_file(s['app_file'])
     on_ = bool(b.get('on', True))
     with _WORK_LOCK:
@@ -535,7 +564,7 @@ def cancel_job(jid):
     作り直しの前に戻す（start_generate）。展開・取り込みはそれぞれの受け口（/api/expand/cancel・/api/import/cancel）"""
     j = JOBS.get(jid)
     if not j or j['state'] != 'running':
-        raise ValueError('やめる作業が無い（もう終わった）')
+        raise ValueError(T('srv.server.noJob', 'やめる作業が無い（もう終わった）'))
     j['cancel'] = True
     pr = j.get('proc')
     if pr is not None:
@@ -547,7 +576,7 @@ def cancel_job(jid):
         try:
             fn()
         except Exception as e:   # noqa: BLE001
-            j['log'] += f'\n（やめる時の後始末に失敗した: {e}）'
+            j['log'] += '\n' + T('srv.server.cancelCleanFail', '（やめる時の後始末に失敗した: {err}）', err=e)
     return {'ok': True, 'id': jid}
 
 
@@ -563,7 +592,7 @@ def start_job(file, steps, kind='generate', after=None, **meta):
         job['finishing'] = True   # 後始末（after＝履歴の控え等）が終わるまで画面には動いていると見せる（job_view）
 
     def run():
-        env = dict(os.environ, PYTHONIOENCODING='utf-8')
+        env = dict(i18n.child_env(), PYTHONIOENCODING='utf-8')   # 今の画面の言語を子へ（作った名前の字・docs/開発メモ/多言語.md）
         try:
             for i, (label, what) in enumerate(steps):
                 if job.get('cancel'):
@@ -587,11 +616,11 @@ def start_job(file, steps, kind='generate', after=None, **meta):
                 if job.get('cancel'):
                     raise Cancelled()
                 if pr.returncode:
-                    raise RuntimeError(f'{label} に失敗した（終了コード {pr.returncode}）')
+                    raise RuntimeError(T('srv.server.stepFail', '{step} に失敗した（終了コード {n}）', step=label, n=pr.returncode))
             job['state'] = 'done'
         except Exception as e:   # noqa: BLE001
             if job.get('cancel'):
-                job['state'], job['cancelled'], job['log'] = 'error', True, job['log'] + '\nやめた'
+                job['state'], job['cancelled'], job['log'] = 'error', True, job['log'] + '\n' + T('ui.cancelled', 'やめた')
             else:
                 job['state'], job['log'] = 'error', job['log'] + f'\n{e}'
         finally:
@@ -600,7 +629,7 @@ def start_job(file, steps, kind='generate', after=None, **meta):
                 try:
                     after(job)
                 except Exception as e:   # noqa: BLE001
-                    job['log'] += f'\n（後始末に失敗した: {e}）'
+                    job['log'] += '\n' + T('srv.server.afterFail', '（後始末に失敗した: {err}）', err=e)
                 finally:
                     job.pop('finishing', None)
 
@@ -617,20 +646,15 @@ def job_view(j):
     return v
 
 
-PREFS_LOCK = threading.Lock()
-
-
 def save_prefs(b):
     """画面の覚え（3D の窓の設定・切る音・表示の大きさ・欄の幅…・store.js の lsSet）を設定の ui_prefs に足す。名前は automap- で始まる物・
-    値は小さな物だけ。ブラウザの覚えはアドレスの番号ごとで、窓のアプリが別の番号で開くと消えたように見えたので、アプリの設定に持つ"""
+    値は小さな物だけ。ブラウザの覚えはアドレスの番号ごとで、窓のアプリが別の番号で開くと消えたように見えたので、アプリの設定に持つ。
+    足すのは config.update が読んだ設定の ui_prefs に（読んでから書くまでに割り込まれない・前は load が一瞬空を返すとほかの覚えが消えた）"""
     if not isinstance(b, dict):
-        raise ValueError('画面の覚えは {名前: 値}')
-    with PREFS_LOCK:
-        cur = dict(config.load(CONFIG).get('ui_prefs') or {})
-        for k, v in b.items():
-            if isinstance(k, str) and k.startswith('automap-') and len(k) <= 80 and len(json.dumps(v, ensure_ascii=False)) <= 20000:
-                cur[k] = v
-        config.update({'ui_prefs': cur}, CONFIG)
+        raise ValueError(T('srv.server.prefsForm', '画面の覚えは {名前: 値}'))
+    add = {k: v for k, v in b.items()
+           if isinstance(k, str) and k.startswith('automap-') and len(k) <= 80 and len(json.dumps(v, ensure_ascii=False)) <= 20000}
+    config.update(lambda cfg: {'ui_prefs': {**(cfg.get('ui_prefs') if isinstance(cfg.get('ui_prefs'), dict) else {}), **add}}, CONFIG)
     return {'ok': True}
 
 
@@ -670,8 +694,8 @@ def start_generate(p, only=None, out=None, extra=(), kind='generate', after=None
     out＝結果のファイルではなく別のファイルへ書く（別の案。その時は BEFORE/AFTER_GENERATE を呼ばない）。
     opts＝画面の作り直しの選び方（{anchor: False}＝前の譜面に寄せない）。COMPOSE_EXTRA には作業ファイルの opts として渡す"""
     if only and not p.exists():
-        raise ValueError('選んだ区間だけ作り直すのは、結果のファイルがある時だけ（先に全部を作り直す）')
-    diff_key_in(nlmf.load(base_of(p)), base_diff(p), '作り直しの土台（' + base_of(p).name + '）')   # 基準の難易度が無ければ始める前に断る
+        raise ValueError(T('srv.server.onlyNeedsFile', '選んだ区間だけ作り直すのは、結果のファイルがある時だけ（先に全部を作り直す）'))
+    diff_key_in(nlmf.load(base_of(p)), base_diff(p), T('srv.server.genBase', '作り直しの土台（{file}）', file=base_of(p).name))   # 基準の難易度が無ければ始める前に断る
     tf = write_intent(p)
     w = dict(load_work(p), opts=opts or {})
     extra = [*extra, *(x for fn in COMPOSE_EXTRA for x in fn(p, w))]
@@ -699,7 +723,8 @@ def start_generate(p, only=None, out=None, extra=(), kind='generate', after=None
             elif not f.exists() or f.read_bytes() != data:
                 f.write_bytes(data)
                 back += 1
-        job['log'] += '・結果のファイルは作り直しの前のまま' + (f'（戻した {back}）' if back else '') + '\n'
+        job['log'] += (T('srv.server.restoredN', '・結果のファイルは作り直しの前のまま（戻した {n}）', n=back) if back
+                       else T('srv.server.restored', '・結果のファイルは作り直しの前のまま')) + '\n'
 
     def done(job):
         tf.unlink(missing_ok=True)
@@ -712,11 +737,11 @@ def start_generate(p, only=None, out=None, extra=(), kind='generate', after=None
                 try:
                     fn(job, p)
                 except Exception as e:   # noqa: BLE001
-                    job['log'] += f'\n（作り直しの後の処理に失敗した: {e}）'
+                    job['log'] += '\n' + T('srv.server.afterGenFail', '（作り直しの後の処理に失敗した: {err}）', err=e)
         if after:
             after(job)
 
-    return start_job(p.name, [('控え', before), ('作り直す', cmd)], kind=kind, after=done, cmd=cmd, only=only,
+    return start_job(p.name, [(T('srv.server.step.keep', '控え'), before), (T('srv.server.step.gen', '作り直す'), cmd)], kind=kind, after=done, cmd=cmd, only=only,
                      out=dst.name, **meta)
 
 
@@ -724,7 +749,7 @@ def open_in_nlm(p):
     cfg = json.loads(CONFIG.read_text(encoding='utf-8')) if CONFIG.exists() else {}
     exe = os.environ.get('NLM_EXE') or cfg.get('nlm_exe')
     if not exe or not Path(exe).exists():
-        raise FileNotFoundError('NLM の場所が分からない（「準備と設定」で NLM の場所を選ぶ・設定の nlm_exe か 環境変数 NLM_EXE）')
+        raise FileNotFoundError(T('srv.server.noNlm', 'NLM の場所が分からない（「準備と設定」で NLM の場所を選ぶ・設定の nlm_exe か 環境変数 NLM_EXE）'))
     subprocess.Popen([exe, str(p)], cwd=str(Path(exe).parent))
 
 
@@ -770,6 +795,21 @@ class H(BaseHTTPRequestHandler):
     def _body(self):
         n = int(self.headers.get('Content-Length') or 0)
         return json.loads(self.rfile.read(n).decode('utf-8') or '{}') if n else {}
+
+    DRAIN_MAX = 1 << 20
+
+    def _drain(self):
+        """読まずに答える要求（断る・形が違う）の本文を読み捨てる（1MB まで）。読み残したまま閉じると Windows は RST で切り、相手は答えを
+        読む前に ConnectionAbortedError になった（tests/test_server_http.py が CPU の混んだ時にたまに落ちた・2026-12-05）"""
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            return
+        if 0 < n <= self.DRAIN_MAX:
+            try:
+                self.rfile.read(n)
+            except OSError:
+                pass
 
     def _file(self, path):
         """静的なファイル・分けた音（Range に答える＝音の途中へ飛べる）"""
@@ -820,7 +860,7 @@ class H(BaseHTTPRequestHandler):
     def _deny_reason(self, path, q, write):
         """出入りの守り（TOKEN の説明）→ 断る訳か None"""
         if _hostname(self.headers.get('Host')) not in HOSTS:
-            return 'この PC の名前（127.0.0.1・localhost）で開いたページからだけ'
+            return T('srv.server.denyHost', 'この PC の名前（127.0.0.1・localhost）で開いたページからだけ')
         org = self.headers.get('Origin')
         if org and org != 'null':
             try:
@@ -829,21 +869,22 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 same = False
             if not same:
-                return 'ほかのページからは使えない'
+                return T('srv.server.denyOrigin', 'ほかのページからは使えない')
         if write and self.headers.get('X-Automap') != '1':
-            return 'このアプリの画面からだけ'
+            return T('srv.server.denyApp', 'このアプリの画面からだけ')
         if not write and (path == '/' or path.startswith('/static/')):   # 画面の部品（<script>・<link> は頭を付けられない）
             return None
         if not write and path.startswith(TOKEN_PREFIXES):   # 使い捨ての鍵で受ける口（鍵は受け持ちが確かめる・下の PREFIX_GET）
             return None
         given = self.headers.get(KEY_HEADER) or (q.get('k') if not write and path.startswith(KEY_QUERY) else None) or ''
         if not hmac.compare_digest(given.encode('utf-8', 'replace'), TOKEN.encode('ascii')):
-            return ('合言葉が違う（サーバーを起動し直した後の古い画面か、ほかから開いた画面）。app/start.bat か窓のアプリから開き直してください')
+            return T('srv.server.denyKey', '合言葉が違う（サーバーを起動し直した後の古い画面か、ほかから開いた画面）。app/start.bat か窓のアプリから開き直してください')
         return None
 
     def _guard(self, path, q, write=False):
         why = self._deny_reason(path, q, write)
         if why:
+            self._drain()   # 本文を読み捨ててから断る（読み残すと相手は 403 を読めずに切られることがある）
             self._err(403, why)
             return False
         return True
@@ -859,16 +900,16 @@ class H(BaseHTTPRequestHandler):
                 parts = rel_parts(unquote(path[len('/static/'):]))   # 確かめてから場所にする（app/names.py）
                 f = STATIC.joinpath(*parts).resolve() if parts else None
                 if f is None or STATIC.resolve() not in f.parents or not f.is_file():
-                    return self._err(404, 'ない')
+                    return self._err(404, T('srv.server.notFound', 'ない'))
                 return self._file(f)
             if path.startswith('/audio/'):
                 song, stem = unquote(path[len('/audio/'):]).split('/', 1)
                 # 曲の名前も音の名前も 1 つの名前だけ（..・\・ドライブ名・UNC・絶対の場所で分けた音の場所の外を指さない）。確かめてから場所にする
                 if not (plain(song) and plain(stem)):
-                    return self._err(404, 'ない')
+                    return self._err(404, T('srv.server.notFound', 'ない'))
                 f = (CACHE / song / stem).resolve()
                 if f.parent != (CACHE / song).resolve() or f.suffix != '.flac' or not f.is_file():
-                    return self._err(404, 'ない')
+                    return self._err(404, T('srv.server.notFound', 'ない'))
                 return self._file(f)
             if path == '/api/ping':   # 合言葉が合っているか（static/js/key.js が URL の #k= を確かめる）
                 return self._send(200, {'ok': True})
@@ -890,7 +931,7 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, load_work(out_file(q['file'])))
             if path == '/api/job':
                 j = JOBS.get(q.get('id'))
-                return self._send(200, job_view(j)) if j else self._err(404, 'その作業は無い')
+                return self._send(200, job_view(j)) if j else self._err(404, T('srv.server.noSuchJob', 'その作業は無い'))
             if path == '/api/jobs':   # 動いている作業（画面を開き直した時に続きを見る）
                 return self._send(200, [job_view(j) for j in JOBS.values() if j['state'] == 'running'])
             if path in GET_ROUTES:
@@ -898,8 +939,8 @@ class H(BaseHTTPRequestHandler):
             for pre, fn in PREFIX_GET.items():
                 if path.startswith(pre):
                     r = fn(path)
-                    return self._send(200, r[0], r[1]) if r else self._err(404, 'ない')
-            return self._err(404, 'ない')
+                    return self._send(200, r[0], r[1]) if r else self._err(404, T('srv.server.notFound', 'ない'))
+            return self._err(404, T('srv.server.notFound', 'ない'))
         except (ValueError, FileNotFoundError, KeyError) as e:
             return self._err(400, e)
         except SystemExit as e:
@@ -910,9 +951,10 @@ class H(BaseHTTPRequestHandler):
         if not self._guard(path, q, write=True):
             return
         try:
+            b = self._body()   # 先に本文を読む（場所の確かめで断る時も読み残さない）
             if path == '/api/work':
-                return self._send(200, save_work(out_file(q['file']), self._body()))
-            return self._err(404, 'ない')
+                return self._send(200, save_work(out_file(q['file']), b))
+            return self._err(404, T('srv.server.notFound', 'ない'))
         except (ValueError, KeyError) as e:
             return self._err(400, e)
 
@@ -929,7 +971,7 @@ class H(BaseHTTPRequestHandler):
             if path == '/api/generate':
                 p = out_file(b['file'])
                 if busy(p.name):
-                    return self._err(409, 'この曲は今作り直している')
+                    return self._err(409, T('ui.songBusy', 'この曲は今作り直している'))
                 j = start_generate(p, b.get('only'), opts=b.get('opts'))
                 return self._send(200, {'id': j['id']})
             if path == '/api/job/cancel':
@@ -943,7 +985,7 @@ class H(BaseHTTPRequestHandler):
                 return
             if path in POST_ROUTES:
                 return self._reply(POST_ROUTES[path](b))
-            return self._err(404, 'ない')
+            return self._err(404, T('srv.server.notFound', 'ない'))
         except (ValueError, FileNotFoundError, KeyError) as e:
             return self._err(400, e)
 
@@ -1000,9 +1042,9 @@ class ViewerH(H):
         """アプリの番号の守り（H._deny_reason）と同じ考え: Host がこの PC の名前（[::1] も）・Origin が付いていればこの番号のページ。
         出すのは VIEWER_PATHS の GET だけ（どれも合言葉なし＝BL のリプレイアプリは合言葉を付けられない・鍵の場所は replays.serve が確かめる）"""
         if write or not path.startswith(VIEWER_PATHS):
-            return 'リプレイの窓の番号では BL のリプレイアプリだけ'
+            return T('srv.server.viewerOnly', 'リプレイの窓の番号では BL のリプレイアプリだけ')
         if _hostname(self.headers.get('Host')) not in VIEWER_HOSTS:
-            return 'この PC の名前（127.0.0.1・localhost・[::1]）で開いたページからだけ'
+            return T('srv.server.denyHost6', 'この PC の名前（127.0.0.1・localhost・[::1]）で開いたページからだけ')
         org = self.headers.get('Origin')
         if org and org != 'null':
             try:
@@ -1011,7 +1053,7 @@ class ViewerH(H):
             except ValueError:
                 same = False
             if not same:
-                return 'ほかのページからは使えない'
+                return T('srv.server.denyOrigin', 'ほかのページからは使えない')
         return None
 
     def end_headers(self):
@@ -1026,7 +1068,7 @@ class ViewerH(H):
             return
         f = STATIC / 'blreplay' / 'index.html'
         if not f.is_file():
-            return self._err(404, 'ない')
+            return self._err(404, T('srv.server.notFound', 'ない'))
         html = f.read_text(encoding='utf-8')
         tag = f'<script src="../blrembed/bridge.js" data-parent="{self._parents()}"></script>\n'
         html = html.replace('</body>', tag + '</body>', 1) if '</body>' in html else html + tag
@@ -1058,7 +1100,7 @@ def viewer_origin(main_port):
                     # ::1 で待てない（IPv6 を切った等）→ 127.0.0.1 だけ（アプリの画面と同じ流れで描く）
                 break
             if not srvs:
-                raise OSError('リプレイの窓の番号を開けなかった')
+                raise OSError(T('srv.server.viewerFail', 'リプレイの窓の番号を開けなかった'))
             for srv in srvs:
                 threading.Thread(target=srv.serve_forever, kwargs={'poll_interval': 0.2}, daemon=True, name='blr-viewer').start()
             _VIEWERS[main_port] = srvs
@@ -1102,8 +1144,10 @@ def connect():
     import njsbase    # noqa: E402  （3D で決めた基準の NJS・docs/アプリ仕様.md 20 節）
     import repeats    # noqa: E402  （同じ音楽の区間＝自動の同じ振りの組を帯「作った譜面」に）
     import replays    # noqa: E402  （遊んだリプレイを BL のリプレイアプリで開く・docs/アプリ仕様.md 26 節）
+    import shortfall  # noqa: E402  （量 + を付けたのに増やせなかった区間の案内・docs/意思入れ.md 10 節）
+    import langpack   # noqa: E402  （言語・言語パック・docs/アプリ仕様.md 27 節）
     me = sys.modules[__name__]
-    for mod in (importer, versions, library, rating, check, workio, expand, setup, bsexport, update, njsbase, repeats, replays):
+    for mod in (importer, versions, library, rating, check, workio, expand, setup, bsexport, update, njsbase, repeats, replays, shortfall, langpack):
         g, p = mod.routes(me)
         GET_ROUTES.update(g)
         POST_ROUTES.update(p)
@@ -1123,6 +1167,47 @@ def make_server(port=8765, out=None, cache=None, cls=None):
     return cls(('127.0.0.1', port), H)
 
 
+ALREADY_EXIT = 3   # 同じ設定のアプリがもう動いていて、動いている方を開けなかった（知らせだけ・app/start.bat は pause で止まって読める）
+
+
+def _already(info, no_browser):
+    """同じ設定のアプリがもう動いている（app/instance_lock.py・2 つ目は動かさない）→ 終了コード。
+    動いている方を開けた（ブラウザ版＝合言葉付きのタブを開いた・窓のアプリ＝その窓を前に出した）なら 0（start.bat の黒い窓はすぐ閉じる）、
+    知らせだけなら ALREADY_EXIT。--no-browser（確かめの道具）は何も開かない"""
+    import instance_lock
+    info = info or {}
+    kind, pid, port = info.get('kind'), info.get('pid'), info.get('port')
+    if type(port) is not int or not 0 < port < 65536:   # 鍵のファイルの中身は数だけ信じる（合言葉のファイルの名前と開く URL に使う）
+        port = None
+    base = f'http://127.0.0.1:{port}/' if port else ''
+    if kind == 'desktop':
+        hwnd = None if no_browser else instance_lock.find_window(pid)
+        if hwnd and instance_lock.bring_front(hwnd):
+            print(T('srv.server.alreadyWindowFront', 'Auto Note Plotter はもう窓のアプリで動いています。その窓を前に出しました'), flush=True)
+            return 0
+        print(T('srv.server.alreadyWindow', 'Auto Note Plotter はもう窓のアプリで動いています。同じ設定のアプリは 1 つしか動かせません。'
+                'その窓を使うか、窓を閉じてから、もう一度起動してください'), flush=True)
+        return ALREADY_EXIT
+    if kind == 'browser' and port:
+        key = None
+        try:
+            key = key_file(port).read_text(encoding='ascii').strip()
+        except OSError:
+            pass
+        if key and not no_browser:
+            if os.environ.get('AUTOMAP_NO_OPEN') != '1':   # 確かめ用（app/update.py の NO_OPEN_ENV と同じ）: 開かない
+                webbrowser.open(f'{base}#k={key}')
+            print(T('srv.server.alreadyOpened', 'Auto Note Plotter はもう動いています。動いている方の画面をブラウザで開きました（{url}）',
+                    url=base), flush=True)
+            return 0
+        print(T('srv.server.alreadyBrowser', 'Auto Note Plotter はもう動いています（{url}）。同じ設定のアプリは 1 つしか動かせません。'
+                'そのタブを使うか、画面の「終わる」で止めてから、もう一度起動してください', url=base), flush=True)
+        return ALREADY_EXIT
+    print(T('srv.server.alreadyStarting', 'Auto Note Plotter はもう起動しています（起動の途中）。少し待っても画面が出ない時は、'
+            '動いている方を終わってから、もう一度起動してください'), flush=True)
+    return ALREADY_EXIT
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='譜面づくりのアプリ（手元のサーバー）')
     ap.add_argument('--port', type=int, default=8765)
@@ -1130,24 +1215,40 @@ def main(argv=None):
     ap.add_argument('--out', help='結果のファイルの場所（既定は設定の作業の場所の out/・無ければ out/。確かめは写しの場所で）')
     ap.add_argument('--cache', help='分けた音の場所（既定は設定の作業の場所の cache/・無ければ cache/）')
     a = ap.parse_args(argv)
+    # 同じ設定のアプリは 1 つだけ（app/instance_lock.py・2026-12-06）: 2 つ目は動かさず、動いている方を開く。
+    # 動いている方が起動の途中なら、番号（ブラウザ）か窓（窓のアプリ）が分かるまで少し待つ
+    import instance_lock
+    c = instance_lock.claim('browser', CONFIG, wait=30.0,
+                            ready=lambda i: bool(i.get('port')) or (i.get('kind') == 'desktop' and bool(instance_lock.find_window(i.get('pid')))))
+    if c.state == 'other':
+        sys.exit(_already(c.info, a.no_browser))
+    if c.state == 'off':
+        print(T('srv.server.guardOff', '（二重起動の守りは効きません: {why}）', why=c.why), flush=True)
+    guard = c.held
     try:
-        srv = make_server(a.port, a.out, a.cache)
-    except OSError as e:   # 番号が使われている（もう動いているアプリか、ほかのプログラム）＝分け合わずに止める
-        sys.exit(f'番号 {a.port} はほかのプログラムが使っています（{e}）。アプリがもう動いていれば、そのタブを使うか app/stop.bat で止めてから'
-                 'もう一度起動してください（別の番号は --port で）')
-    port = srv.server_address[1]
-    url = access_url(port)   # 合言葉付き（出入りの守り）
-    write_key(port)          # app/stop.bat・窓のアプリの二重起動の確かめが読む
-    print(f'Auto Note Plotter: {url}（止めるのは Ctrl+C）', flush=True)
-    if not a.no_browser:
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        try:
+            srv = make_server(a.port, a.out, a.cache)
+        except OSError as e:   # 番号が使われている（ほかのプログラムか、違う設定のアプリ）＝分け合わずに止める
+            sys.exit(T('srv.server.portBusy', '番号 {port} はほかのプログラムが使っています（{err}）。アプリがもう動いていれば、そのタブを使うか app/stop.bat で止めてから'
+                       'もう一度起動してください（別の番号は --port で）', port=a.port, err=e))
+        port = srv.server_address[1]
+        url = access_url(port)   # 合言葉付き（出入りの守り）
+        write_key(port)          # app/stop.bat・2 つ目の起動が読む
+        if guard:
+            guard.set(port=port)   # 2 つ目の起動が読む（合言葉を書いた後に）
+        print('Auto Note Plotter: ' + T('srv.server.started', '{url}（止めるのは Ctrl+C）', url=url), flush=True)
+        if not a.no_browser:
+            threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            drop_key(port)
     finally:
-        drop_key(port)
-    print('止めた', flush=True)
+        if guard:
+            guard.release()
+    print(T('srv.server.stopped', '止めた'), flush=True)
 
 
 if __name__ == '__main__':

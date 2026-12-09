@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の解析（テンポ・無音追加の推定と構成の解析）を、NLM を動かさずにこちらだけで行う（docs/アプリ仕様.md 5 節）。
 中身は NLM の `song_analysis/` の写し（`automap/song_analysis/`・手を加えない・写した元は SOURCE.md・差は tools/sync_nlm_analysis.py）。
 ここは NLM の画面と同じ手順・同じ値で写した物を呼ぶ包み:

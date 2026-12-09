@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """遊んだリプレイ（BeatLeader の .bsor）を、BL のリプレイアプリ（app/static/blreplay/・tools/blreplay_fetch.py で写した物）で開く
 （2026-11-12 利用者「自分のプレイのリプレイを見れるようにしたい。サーバに譜面がないから BL の WEB リプレイで見れなくてつらい」
 「出来れば、BL のリプレイアプリを使いたい」「ローカルに持って来てうまいこと動かせないかな」）。docs/アプリ仕様.md 26 節。
@@ -41,6 +42,7 @@ from pathlib import Path
 import bsexport   # noqa: E402  （app/ の中・Beat Saber のフォルダの候補・書き出しの記録）
 from names import plain   # noqa: E402
 from automap import bsor, config
+from automap.i18n import T   # 画面に出す文は呼ぶ時に訳す（キーの頭は srv.rl.）
 
 DIFF_RANK = {'Easy': 1, 'Normal': 3, 'Hard': 5, 'Expert': 7, 'ExpertPlus': 9}
 KEEP_TOKENS = 8                     # 覚えておく鍵（zip を 1 つずつ持つ・1 つ 5MB ほど）
@@ -80,7 +82,7 @@ def replay_dirs(cfg):
 def set_dir(ctx, b):
     v = str(b.get('dir') or '').strip().strip('"')
     if v and not Path(v).is_dir():
-        raise ValueError(f'そのフォルダは見つかりません: {v}')
+        raise ValueError(T('srv.rl.noDir', 'そのフォルダは見つかりません: {dir}', dir=v))
     config.update({'bl_replays': v or None}, ctx.CONFIG)
     return {'ok': True, 'dirs': [str(d) for d in replay_dirs(config.load(ctx.CONFIG))]}
 
@@ -569,7 +571,7 @@ def cover(ctx, q):
     info = _head(_replay_path(ctx, q.get('id')))
     h = (info.get('hash') or '').lower()
     if not HASH_RE.fullmatch(h):
-        raise FileNotFoundError('カバーが無い')
+        raise FileNotFoundError(T('srv.rl.noCover', 'カバーが無い'))
     root = Path(ctx.CACHE) / COVERS_DIR
 
     def have():
@@ -584,11 +586,11 @@ def cover(ctx, q):
         if hit:
             return hit
         if time.time() - _COVER_MISS.get(h, 0) < COVER_RETRY:
-            raise FileNotFoundError('カバーが無い')
+            raise FileNotFoundError(T('srv.rl.noCover', 'カバーが無い'))
         b = _find_cover(ctx, h, info, q.get('file') or None)
         if not b:
             _COVER_MISS[h] = time.time()
-            raise FileNotFoundError('カバーが無い')
+            raise FileNotFoundError(T('srv.rl.noCover', 'カバーが無い'))
         root.mkdir(parents=True, exist_ok=True)
         out = root / (h + _img_ext(b))
         tmp = out.with_name(f'{out.name}.{secrets.token_hex(4)}.tmp')
@@ -701,7 +703,7 @@ def stars(ctx, b):
     from automap import rating as R
     exe = R.rating_exe()
     if not exe:
-        return {'stars': {}, 'pending': [], 'error': R.NO_EXE}
+        return {'stars': {}, 'pending': [], 'error': R.no_exe()}   # 画面の字（今の言語・NO_EXE は日本語のまま残す）
     ver = R.exe_version(exe) or '?'
     out, pending = {}, []
     if not _STAR_POOL:
@@ -774,7 +776,7 @@ def _folder_files(ctx, folder):
     info = _info_of(folder)
     bms = _beatmaps(info or {})
     if bms is None:
-        raise FileNotFoundError(f'譜面の難易度のファイル名が使えない（1 つのファイルの名前・.dat でない）: {folder}')
+        raise FileNotFoundError(T('srv.rl.badDat', '譜面の難易度のファイル名が使えない（1 つのファイルの名前・.dat でない）: {folder}', folder=folder))
     files = {'Info.dat': (folder / 'Info.dat').read_bytes()}
     for n in bms:
         files[n] = (folder / n).read_bytes()
@@ -783,7 +785,7 @@ def _folder_files(ctx, folder):
         files[cover] = (folder / cover).read_bytes()
     song = _song_file(ctx, folder, info)
     if song is None:
-        raise FileNotFoundError(f'譜面の音（{info.get("_songFilename")}）が見つかりません: {folder}')
+        raise FileNotFoundError(T('srv.rl.noSong', '譜面の音（{name}）が見つかりません: {folder}', name=info.get('_songFilename'), folder=folder))
     files[info['_songFilename']] = song
     return files, info
 
@@ -837,10 +839,10 @@ def _replay_path(ctx, rid):
     i, _, name = str(rid or '').partition('/')
     dirs = replay_dirs(config.load(ctx.CONFIG))
     if not (i.isdigit() and int(i) < len(dirs) and plain(name) and name.lower().endswith('.bsor')):
-        raise ValueError('リプレイが違います')
+        raise ValueError(T('srv.rl.badId', 'リプレイが違います'))
     f = dirs[int(i)] / name
     if not f.is_file():
-        raise FileNotFoundError(f'リプレイが見つかりません: {name}')
+        raise FileNotFoundError(T('srv.rl.noReplay', 'リプレイが見つかりません: {name}', name=name))
     return f
 
 
@@ -867,26 +869,26 @@ def open_replay(ctx, b):
     if hit:
         src = _map_source(ctx, h, hit[1])
         if not src:
-            raise FileNotFoundError('遊んだ時の譜面が見つかりません（この曲をまだ Beat Saber に書き出していない）')
+            raise FileNotFoundError(T('srv.rl.noMap', '遊んだ時の譜面が見つかりません（この曲をまだ Beat Saber に書き出していない）'))
         kind, where = src
         if kind == 'rebuild':
             files, n = rebuild(ctx, rep, where)
-            note = (f'遊んだ時の譜面の控えが無い（控えを始める前に遊んで、その後に書き出し直した）ので、リプレイの記録のノーツ {n} 個から'
-                    '組み立てました。壁・アーク・チェーンは出ません。音・ライト・NJS は今の書き出しの物です')
+            note = T('srv.rl.rebuilt', '遊んだ時の譜面の控えが無い（控えを始める前に遊んで、その後に書き出し直した）ので、リプレイの記録のノーツ {n} 個から'
+                     '組み立てました。壁・アーク・チェーンは出ません。音・ライト・NJS は今の書き出しの物です', n=n)
         else:
             files, _ = _folder_files(ctx, where)
-            note = '遊んだ時の譜面（書き出しの控え）' if kind == 'saved' else '遊んだ時の譜面（Beat Saber の曲のフォルダ）'
+            note = T('srv.rl.saved', '遊んだ時の譜面（書き出しの控え）') if kind == 'saved' else T('srv.rl.folder', '遊んだ時の譜面（Beat Saber の曲のフォルダ）')
     raw = None
     if not hit:
         d = local_level(config.load(ctx.CONFIG), info, getattr(ctx, 'CACHE', None))
         if d is not None:
             files, _ = _folder_files(ctx, d)
-            kind, note = 'local', f'手元の譜面（Beat Saber の曲のフォルダ {d.name}・遊んだ時と同じ譜面）'
+            kind, note = 'local', T('srv.rl.local', '手元の譜面（Beat Saber の曲のフォルダ {name}・遊んだ時と同じ譜面）', name=d.name)
         else:
             raw = beatsaver_zip(h)
             if raw is None:
-                raise FileNotFoundError('遊んだ時の譜面が手元にも BeatSaver にもありません（BeatSaver で消された・古い版・ネットに繋がっていない）')
-            kind, note = 'beatsaver', '手元に遊んだ時の譜面が無いので、BeatSaver からダウンロードしました'
+                raise FileNotFoundError(T('srv.rl.nowhere', '遊んだ時の譜面が手元にも BeatSaver にもありません（BeatSaver で消された・古い版・ネットに繋がっていない）'))
+            kind, note = 'beatsaver', T('srv.rl.bsaver', '手元に遊んだ時の譜面が無いので、BeatSaver からダウンロードしました')
     tok = secrets.token_urlsafe(24)
     with _LOCK:
         _TOK[tok] = {'name': f.name, 'bsor': f, 'zip': raw if raw is not None else _zip(files), 'at': time.time()}

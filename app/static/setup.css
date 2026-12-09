@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 準備と設定（js/setup.js）の窓。窓の枠は app.css の .modal・.dlg を使う */
 .su{z-index:80}
 .su .dlg{width:min(60rem,95vw);max-height:92vh}
@@ -54,3 +55,11 @@
 .suMove{background:var(--panel2);border-radius:.6rem;padding:.4rem .8rem .5rem;margin:.4rem 0}
 .suMove .suNotice{background:var(--panel)}
 .su .ok{color:var(--green)}
+/* 6. 言語（2026-12-05・docs/アプリ仕様.md 27 節）: 一覧の今の言語は緑の字・インストールした後に聞く欄の問いは左に */
+.suLangTab{margin:.3rem 0}
+.suLangTab td,.suLangTab th{padding:.1rem .7rem .1rem 0;text-align:left}
+.suLangTab tr.on td{color:var(--accent-text);font-weight:600}
+.suLangTab .bad{font-size:.88rem}
+.suLangAsk .suActs{margin-top:.4rem}
+.suLangAsk .suLangQ{margin-right:auto}
+#suLangSel{min-width:16rem}

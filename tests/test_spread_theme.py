@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """両手を同時に外へ（wide）・手ごとの列（hcol）の目標（style.targets・style.want）と、型の広がりの見込み（theme.spread・theme.fit）"""
 import pytest
 

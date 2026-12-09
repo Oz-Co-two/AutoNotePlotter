@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """作り直しが書き出すフォルダ名・サブタイトルに印を付けない（2026-11-09）。
 
 前はアプリの作り直しが書き出すフォルダ名に -i を足し（書き出した後に作り直すと、次の書き出しが別のフォルダになり Beat Saber に

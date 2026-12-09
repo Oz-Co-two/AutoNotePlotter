@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """公開版（GitHub に出す物）のコミットを、手元の public ブランチに作る（blnext・NLM と同じ分け方・2026-11-15）。NAS の master は全部の
 開発の履歴、public ブランチは公開した版ごとに 1 コミットの積み重ね（GitHub の master には public を push する＝開発の履歴・コミットの文は出ない）。
 
@@ -11,6 +12,13 @@
   push した後に同じ版を作り直すと、GitHub と食い違う）。
 - push はしない（GitHub への公開は利用者の指示を得てから）。最後に送るコマンドを出す。
 - 作者・コミッタは GitHub の noreply のアドレス（NLM・blnext の公開版と同じ）。
+- GitHub の上で訳の Pull Request をマージすると、GitHub の master（手元では git fetch github の後の github/master）が手元の public より先に進む
+  （CONTRIBUTING.md・2026-12-06）。その時は（tools/dist/README.md「訳の PR を取り込む手順」）:
+  ① 進んだ分で変わったファイルが、これから作る公開版の中身にも入っているか（＝開発の master に取り込み済みか）を見て、入っていなければ止まる
+    （取り込み忘れで訳を消さない・取り込んだ後に直した所は 3 方向で見る・わざと違えるファイルは --keep-dev <場所>）
+  ② 新しい版のコミットの親を github/master にする（push が先へ進むだけになる）。
+  github/master が手元の public と食い違っている（どちらの先祖でもない）時は止まる。GitHub が進んでいない時の動きは前と同じ。
+  ネットワークには触らない（git fetch github は人がする）。
 """
 import argparse
 import json
@@ -29,9 +37,10 @@ if sys.platform == 'win32':
             pass
 
 ROOT = Path(__file__).resolve().parents[2]
-EXCLUDE = ('CLAUDE.local.md',)   # git の管理外のはずだが、間違えて足しても公開版には入れない
+EXCLUDE = ('CLAUDE.local.md', 'CLAUDE.local.記録.md')   # git の管理外のはずだが、間違えて足しても公開版には入れない
 BRANCH = 'public'
 SOURCE = 'master'
+UPSTREAM = 'refs/remotes/github/master'   # GitHub の master（git fetch github で手元に来る）
 AUTHOR = ('Oz-Co-two', '332386196+Oz-Co-two@users.noreply.github.com')
 
 
@@ -117,21 +126,79 @@ def check_tree(repo, tree, exclude=EXCLUDE, extra=()):
     return bad
 
 
-def make(repo, version, check_only=False, extra=()):
-    """public に「<版> 公開」のコミットとタグを作る → (コミット, 作ったか)"""
+def is_ancestor(repo, a, b):
+    """a が b の先祖か（同じも含む）"""
+    return subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', a, b], capture_output=True).returncode == 0
+
+
+def _blob(repo, rev, path):
+    """rev（コミットか tree）の中のファイルの blob（無ければ None）"""
+    p = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--verify', '--quiet', f'{rev}:{path}'], capture_output=True, text=True,
+                       encoding='utf-8')
+    return p.stdout.strip() or None
+
+
+def _contains(repo, base_b, ours_b, theirs_b):
+    """ours（これから作る公開版）が theirs（GitHub）の変更を含んでいるか。同じなら含む・違えば 3 方向に合わせて ours のままなら含む
+    （取り込んだ後に開発の側で直した所はよい）"""
+    if ours_b == theirs_b:
+        return True
+    if ours_b is None or theirs_b is None:
+        return False
+    with tempfile.TemporaryDirectory() as td:
+        files = [Path(td) / n for n in ('ours', 'base', 'theirs')]
+        for f, b in zip(files, (ours_b, base_b, theirs_b)):
+            f.write_bytes(subprocess.run(['git', '-C', str(repo), 'cat-file', 'blob', b], capture_output=True, check=True).stdout
+                          if b else b'')
+        p = subprocess.run(['git', 'merge-file', '-p', *map(str, files)], capture_output=True)
+        return p.returncode == 0 and p.stdout == files[0].read_bytes()
+
+
+def github_missing(repo, base, up, tree):
+    """base から up（GitHub の master）までに変わったファイルのうち、tree（これから作る公開版）が含んでいない物 → [場所]"""
+    p = subprocess.run(['git', '-C', str(repo), '-c', 'core.quotepath=false', 'diff', '--name-only', '--no-renames', '-z', base, up],
+                       capture_output=True, check=True)
+    paths = [s.decode('utf-8') for s in p.stdout.split(b'\0') if s]
+    return [n for n in paths if not _contains(repo, _blob(repo, base, n), _blob(repo, tree, n), _blob(repo, up, n))]
+
+
+def _onto_github(repo, version, tree, old, parent, up, keep_dev=(), check_only=False):
+    """GitHub の master（up）が手元の public（old）より先に進んでいる時（訳の PR をマージした後）の新しい版の親＝up。
+    食い違っている・この版をもう出している・GitHub の変更が公開版に入っていない（取り込み忘れ）時は止まる"""
+    if not check_only and parent != old and is_ancestor(repo, old, up):
+        raise PublicError(f'{version} はもう GitHub に出しています（{UPSTREAM} に入っている）。automap/version.py の版を上げてから作ってください')
+    if parent is None or not is_ancestor(repo, parent, up):
+        raise PublicError(f'GitHub の master（{UPSTREAM} {up[:7]}）が手元の {BRANCH}（{old[:7]}）と食い違っています（どちらの先祖でもない）。'
+                          f'GitHub の履歴と手元の {BRANCH} を確かめてください')
+    miss = [n for n in github_missing(repo, parent, up, tree) if n not in keep_dev]
+    if miss:
+        short = UPSTREAM.split('/', 2)[-1]
+        raise PublicError('GitHub でマージされた変更が、開発の master に入っていません（このまま作ると GitHub の中身が消えます）:\n  '
+                          + '\n  '.join(miss)
+                          + f'\n開発の {SOURCE} に取り込んでから作ってください（例 git checkout {short} -- <場所> → コミット・'
+                            'tools/dist/README.md「訳の PR を取り込む手順」）。取り込んだ上でわざと違えている物は --keep-dev <場所>')
+    return up
+
+
+def make(repo, version, check_only=False, extra=(), keep_dev=(), upstream=UPSTREAM):
+    """public に「<版> 公開」のコミットとタグを作る → (コミット, 作ったか)。
+    GitHub の master（upstream・手元にあれば）が public より先に進んでいれば、取り込み忘れを確かめてから、その上に作る"""
     if not ref(repo, SOURCE):
         raise PublicError(f'{SOURCE} がありません')
     tree = build_tree(repo)
     bad = check_tree(repo, tree, extra=extra)
     if bad:
         raise PublicError('公開版に入れてはいけない物があります:\n  ' + '\n  '.join(bad))
-    if check_only:
-        return None, False
     msg = f'{version} 公開'
     old = ref(repo, BRANCH)
     parent = old
     if old and git(repo, 'log', '-1', '--format=%s', old) == msg:   # まだ push していない同じ版を作り直す
         parent = ref(repo, old + '^')
+    up = ref(repo, upstream) if old else None
+    if up and up != old and not is_ancestor(repo, up, old):          # GitHub が先に進んでいる（か食い違っている）時だけ
+        parent = _onto_github(repo, version, tree, old, parent, up, keep_dev, check_only)
+    if check_only:
+        return None, False
     if parent and git(repo, 'rev-parse', parent + '^{tree}') == tree:
         raise PublicError(f'公開版の中身が前の公開（{BRANCH}）と同じです。版を上げてから作ってください')
     env = {'GIT_AUTHOR_NAME': AUTHOR[0], 'GIT_AUTHOR_EMAIL': AUTHOR[1], 'GIT_COMMITTER_NAME': AUTHOR[0], 'GIT_COMMITTER_EMAIL': AUTHOR[1]}
@@ -146,6 +213,8 @@ def make(repo, version, check_only=False, extra=()):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument('--check', action='store_true', help='作らずに検査だけ')
+    ap.add_argument('--keep-dev', action='append', default=[], metavar='PATH',
+                    help='GitHub でマージされた変更と違っていても、開発の master の物で公開するファイル（取り込んだ上でわざと違えた物）')
     a = ap.parse_args(argv)
     sys.path.insert(0, str(ROOT))
     from automap import version
@@ -163,7 +232,7 @@ def main(argv=None):
             print(f'止めました: docs/リリースノート.md に「## {ver}」の節がありません', file=sys.stderr)
             return 1
     try:
-        new, made = make(ROOT, ver, check_only=a.check)
+        new, made = make(ROOT, ver, check_only=a.check, keep_dev=tuple(a.keep_dev))
     except PublicError as e:
         print('止めました: ' + str(e), file=sys.stderr)
         return 1
@@ -171,6 +240,8 @@ def main(argv=None):
         print(f'検査は通りました（{SOURCE} から {", ".join(EXCLUDE)} を外した中身に、この PC・作者に固有の物はありません・調べた値 {len(secrets(ROOT))} 個）')
         return 0
     print(f'{BRANCH} に「{ver} 公開」（{new[:7]}）とタグ {ver} を作りました（{", ".join(EXCLUDE)} は外した）。')
+    print(f'（GitHub で訳の Pull Request をマージした後は、先に git fetch github をしてから作ると、{UPSTREAM.split("/", 2)[-1]} の上に作り、'
+          '取り込み忘れも確かめます＝tools/dist/README.md「訳の PR を取り込む手順」）')
     print('GitHub に出す時（利用者の指示を得てから）:')
     print(f'  git push github {BRANCH}:master && git push github {ver}')
     print(f'  git push origin {BRANCH} {ver}   （NAS にも残す）')

@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* アプリの更新（js/update.js）の窓と右上の知らせ。窓の枠は app.css の .modal・.dlg を使う */
 .up{z-index:85}
 .up .dlg{width:min(42rem,94vw);max-height:86vh}

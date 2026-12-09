@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """受け取った名前・場所の確かめ（2026-11-11・セキュリティのスキャン CLAUDE-SECURITY-20261111-045144 の F3〜F6・F11）。
 
 受け取った名前（?file=・/static/・/audio/・指示の元・★の path）は、ファイルに触る（resolve を含む）前にこれで確かめる。

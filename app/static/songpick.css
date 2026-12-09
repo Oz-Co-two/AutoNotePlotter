@@ -1,3 +1,4 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 曲を選ぶ窓（js/songpick.js）と上の列の曲名のボタン。窓の枠は app.css の .modal・.dlg・色は :root の --accent 等 */
 
 /* 上の列の曲名（前の選びと同じ決まった幅・長い名前は省略・全部は title） */

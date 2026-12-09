@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """配布物のふり（環境変数 AUTOMAP_AS_DIST・tools/dist/checkset.py dev・docs/アプリ仕様.md 23 節）: ソースのまま動かしても、
 開発の PC にしか無い物（app/config.local.json・.venv-sep・開発用の型のデータベース・リポジトリの out/）を見ず、
 同梱物（data/・parts/・runtime/）はその場所から読む。アプリの更新はしない（差し替えるとリポジトリを書き換える）。"""

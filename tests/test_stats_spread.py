@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """両手の広がりの物差し（automap/stats.py の spread・docs/方針.md 6.21）。データベースは使わない（作り物のノーツ）。"""
 import sys
 from pathlib import Path
@@ -121,3 +122,18 @@ def test_tool_measure_and_rank():
     R = [{'wide': v} for v in (0.1, 0.2, 0.3, 0.4)]
     assert LS.rank_from_top(R, 'wide', 0.3) == pytest.approx(0.5)
     assert LS.rank_from_top(R, 'wide', 0.2, higher=False) == pytest.approx(0.5)
+
+
+def test_warn_and_reset_places_match_summarize():
+    """警告の場所（展開の窓の一覧・2026-11-24）: NLM の振りの警告と同じ決まり・振りの交互の崩れの場所の数が summarize の数と同じ"""
+    t = _Tempo(120)
+    # 右手: ↓ ↓（警告・崩れ）↑ ↖（警告・崩れ）↓ ●（点は飛ばす）↓（点の後の ↓ は前の ↓ と警告）。左手: ← ←（警告・崩れには入らない）
+    notes = [_n(0, 1, 2, d=1), _n(1, 1, 2, d=1), _n(2, 1, 2, d=0), _n(3, 1, 2, d=4), _n(4, 1, 2, d=1), _n(5, 1, 2, d=8), _n(6, 1, 2, d=1),
+             _n(0.5, 0, 1, d=2), _n(1.5, 0, 1, d=2)]
+    notes.sort(key=lambda n: (n['beat'], n['c']))
+    r = stats.summarize(notes, t)
+    w, rs = stats.swing_warn_places(notes), stats.reset_places(notes, t.sec)
+    assert len(w) == r['nlm_swing'] == 4
+    assert [(a['beat'], b['beat'], b['c']) for a, b in w] == [(0, 1, 1), (0.5, 1.5, 0), (2, 3, 1), (4, 6, 1)]
+    assert len(rs) == round(r['reset'] * 5) == 2   # 振りの組: 右手 6 のうち点を含む 2 を除く 4・左手 1（横は崩れに入らない）＝ 5
+    assert [(a['beat'], b['beat']) for a, b in rs] == [(0, 1), (2, 3)]   # 点を挟んだ ↓ ↓ は崩れに数えない（警告には入る）

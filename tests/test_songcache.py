@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲のデータのディスクの控え（app/songcache.py・app/server.py の song_data・2026-11-09）と、重い部品を使う時まで読まない作り
 （automap/lazy.py・automap/written.py）: 控えから返した物が作った物と 1 バイトも違わない・入力（結果のファイル・こちらで書いた印・
 基準の難易度・分けた音のフォルダの使うファイル）や作り方の版が変わったら作り直す・壊れた控えは作り直す・曲ごとに 1 つ・曲のデータを

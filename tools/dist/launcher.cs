@@ -1,9 +1,12 @@
+// License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 配布物の起動用の小さな exe（tools/dist/build_embed.py が Windows に入っている .NET Framework 4 の csc.exe で作る・C# 5 の書き方だけ）。
 // ふだん: 自分の隣の runtime\pythonw.exe で app\desktop.py（窓のアプリ）を起動して、その窓が出たら終わる（黒い窓は出ない）。
 //   窓が 0.5 秒で出なければ、出るまで小さな「起動しています」の窓を出す（WaitShown）。窓を出さずに失敗で終わったら記録の場所を知らせる。
 // - 利用者の PC にほかの Python があっても混ざらないように、PYTHONHOME・PYTHONPATH 等を消し、ユーザーごとの site-packages を切る
 //   （PYTHONNOUSERSITE=1）。子のプロセス（作り直しの compose・曲の解析）も同じ環境を受け継ぐ。
 // - 引数はそのまま desktop.py へ渡す（--debug・--selftest 等）。
+// - 起こした pythonw に、窓を前に出してよい許し（AllowSetForegroundWindow）を渡す（2026-12-06・同じ設定のアプリがもう動いている時、
+//   2 つ目の desktop.py が動いている方の窓を前に出す＝app/instance_lock.bring_front。この exe はエクスプローラーから起動されて許しを持つ）。
 // 更新の差し替え役（--apply-update・app/update.py の③）: 古い版のアプリが、<アプリ>\_update\new\AutoNotePlotter\ に展開した
 // 「新しい版の」この exe を `--apply-update --target <アプリのフォルダ> --pid <古いアプリのプロセス>` で起動して終わる。この exe は
 // 古いアプリが終わるのを待ってから、ReplaceItems を <アプリ>\_previous_<古い版>\ へ退避し、新しい版の物を置き、アプリを起動し直す。
@@ -12,11 +15,14 @@
 //   <target>\_update\new\AutoNotePlotter\ にいる時だけ動く・差し替えるのは ReplaceItems だけ（利用者のデータはアプリのフォルダの外）。
 //   確かめ用の引数: --no-launch（起動し直さない）・--quiet（窓・知らせを出さない＝終了コードだけ。0＝できた・1＝失敗して戻した・
 //   2＝場所か中身が違う・3＝古いアプリが終わらない）。
+// 窓・知らせの字（2026-12-06・多言語）: Windows の表示言語が日本語なら日本語・ほかは英語（Launcher.L・アプリの言語の設定は読まない）。
+//   記録（apply.log）の字は日本語のまま。
 using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -30,6 +36,12 @@ static class Launcher
 {
     public const string Title = "Auto Note Plotter";
     public const string ExeName = "AutoNotePlotter.exe";
+    // 窓・知らせの字の言語: Windows の表示言語（UI の言語）が日本語なら日本語・ほかは英語
+    public static readonly bool Ja = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ja";
+    public static string L(string ja, string en) { return Ja ? ja : en; }
+
+    [DllImport("user32.dll")]
+    static extern bool AllowSetForegroundWindow(int dwProcessId);
 
     // Windows のコマンドラインの決まり（CommandLineToArgvW）で 1 つの引数を囲む
     static string Quote(string a)
@@ -58,7 +70,8 @@ static class Launcher
         string main = Path.Combine(root, Path.Combine("app", "desktop.py"));
         if (!File.Exists(pyw) || !File.Exists(main))
         {
-            MessageBox.Show("中身が足りません（runtime\\pythonw.exe か app\\desktop.py が無い）。\n配布の zip をもう一度展開してください。\n\n" + root,
+            MessageBox.Show(L("中身が足りません（runtime\\pythonw.exe か app\\desktop.py が無い）。\n配布の zip をもう一度展開してください。\n\n",
+                              "Files are missing (runtime\\pythonw.exe or app\\desktop.py is not there).\nExtract the distributed zip again.\n\n") + root,
                             Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
@@ -77,10 +90,14 @@ static class Launcher
         }
         catch (Exception e)
         {
-            MessageBox.Show("起動できませんでした: " + e.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(L("起動できませんでした: ", "Could not start: ") + e.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
-        if (child != null) WaitShown(child);
+        if (child != null)
+        {
+            try { AllowSetForegroundWindow(child.Id); } catch (Exception) { }
+            WaitShown(child);
+        }
         return 0;
     }
 
@@ -113,11 +130,12 @@ static class Launcher
         form.ClientSize = new Size(460, 110);
         try { form.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
         var head = new Label();
-        head.Text = "Auto Note Plotter を起動しています…";
+        head.Text = L("Auto Note Plotter を起動しています…", "Starting Auto Note Plotter…");
         head.Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold);
         head.SetBounds(16, 12, 428, 22);
         var note = new Label();
-        note.Text = "初めての起動・パソコンを起動し直した直後は、少し時間がかかります。";
+        note.Text = L("初めての起動・パソコンを起動し直した直後は、少し時間がかかります。",
+                      "The first start, and the first start after restarting the PC, take a little time.");
         note.SetBounds(16, 38, 428, 22);
         var bar = new ProgressBar();
         bar.Style = ProgressBarStyle.Marquee;
@@ -147,7 +165,8 @@ static class Launcher
         try { code = p.ExitCode; } catch (Exception) { return; }
         if (code == 0) return;
         string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.Combine("automap-app", "desktop.log"));
-        MessageBox.Show("Auto Note Plotter を起動できませんでした（終了コード " + code + "）。\n\nもう一度起動してください。続く時は、次の記録を見せてください。\n" + log,
+        MessageBox.Show(L("Auto Note Plotter を起動できませんでした（終了コード " + code + "）。\n\nもう一度起動してください。続く時は、次の記録を見せてください。\n",
+                          "Auto Note Plotter could not start (exit code " + code + ").\n\nStart it again. If this keeps happening, show the following log:\n") + log,
                         Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
     }
 }
@@ -160,8 +179,8 @@ static class ApplyUpdate
     const string PrevPrefix = "_previous_";
     // 差し替える物（これ以外には触らない・app/update.py の REPLACE_ITEMS と同じ）。どちらかの側に無い物は飛ばす。
     // 差し替えは新しい版の exe が自分の一覧で行うので、ここに足した物は古い版からの更新でも届く
-    static readonly string[] ReplaceItems = { Launcher.ExeName, "runtime", "app", "automap", "tools", "data", "parts",
-                                              "LICENSE", "THIRD_PARTY_NOTICES.md", "build-info.json" };
+    static readonly string[] ReplaceItems = { Launcher.ExeName, "runtime", "app", "automap", "tools", "lang", "data", "parts",
+                                              "LICENSE", "ADDITIONAL_TERMS.md", "THIRD_PARTY_NOTICES.md", "build-info.json" };
     static readonly Regex VerRe = new Regex("\"version\"\\s*:\\s*\"(v\\d{1,4}\\.\\d{1,4}\\.\\d{1,4})\"");
 
     static string logPath;
@@ -273,22 +292,24 @@ static class ApplyUpdate
         int pid;
         if (!int.TryParse(Arg(args, "--pid", "0"), out pid)) pid = 0;
         string src = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\', '/');
-        const string failTail = "\n\n手で更新する時は、配布元（GitHub）のリリースのページから zip をダウンロードし、展開した物で置き換えてください。";
+        string failTail = Launcher.L("\n\n手で更新する時は、配布元（GitHub）のリリースのページから zip をダウンロードし、展開した物で置き換えてください。",
+                                     "\n\nTo update by hand, download the zip from the releases page of the distribution site (GitHub) and replace the app with the extracted files.");
         string target;
         try { target = Path.GetFullPath(targetArg).TrimEnd('\\', '/'); }
-        catch (Exception) { Show("更新できませんでした（場所が正しくありません）。" + failTail); return 2; }
+        catch (Exception) { Show(Launcher.L("更新できませんでした（場所が正しくありません）。", "Could not update (the location is not correct).") + failTail); return 2; }
         // 自分が「target の _update\new\AutoNotePlotter」にいる時だけ動く（ほかのフォルダを書き換えさせない）
         if (targetArg.Length == 0 || Norm(src) != Norm(Path.Combine(target, Path.Combine(UpdateDir, Path.Combine("new", ZipTop))))
             || !File.Exists(Path.Combine(target, Launcher.ExeName)))
         {
-            Show("更新できませんでした（更新の置き場所が正しくありません）。" + failTail);
+            Show(Launcher.L("更新できませんでした（更新の置き場所が正しくありません）。", "Could not update (the update location is not correct).") + failTail);
             return 2;
         }
         logPath = Path.Combine(Path.Combine(target, UpdateDir), "apply.log");
         string newVer = ReadVersion(src);
         if (newVer.Length == 0 || !File.Exists(Path.Combine(src, Launcher.ExeName)))
         {
-            Show("更新できませんでした（ダウンロードした版の中身が正しくありません）。" + failTail);
+            Show(Launcher.L("更新できませんでした（ダウンロードした版の中身が正しくありません）。",
+                            "Could not update (the contents of the downloaded version are not correct).") + failTail);
             return 2;
         }
         string oldVer = ReadVersion(target);
@@ -310,11 +331,11 @@ static class ApplyUpdate
             form.TopMost = true;
             try { form.Icon = Icon.ExtractAssociatedIcon(Path.Combine(src, Launcher.ExeName)); } catch (Exception) { }
             var head = new Label();
-            head.Text = "Auto Note Plotter を " + newVer + " に更新しています";
+            head.Text = Launcher.L("Auto Note Plotter を " + newVer + " に更新しています", "Updating Auto Note Plotter to " + newVer);
             head.Font = new Font(SystemFonts.MessageBoxFont, FontStyle.Bold);
             head.SetBounds(16, 12, 428, 22);
             label = new Label();
-            label.Text = "アプリが終わるのを待っています…";
+            label.Text = Launcher.L("アプリが終わるのを待っています…", "Waiting for the app to close…");
             label.SetBounds(16, 38, 428, 22);
             var bar = new ProgressBar();
             bar.Style = ProgressBarStyle.Marquee;
@@ -359,10 +380,11 @@ static class ApplyUpdate
     {
         if (!WaitPid(pid, 60000))
         {
-            Show("Auto Note Plotter が終わらないため、更新できませんでした。\nアプリを閉じてから、もう一度「更新」の窓から更新してください。");
+            Show(Launcher.L("Auto Note Plotter が終わらないため、更新できませんでした。\nアプリを閉じてから、もう一度「更新」の窓から更新してください。",
+                            "Could not update because Auto Note Plotter did not close.\nClose the app, then update again from the “App update” window."));
             return 3;
         }
-        Say("前の版を退避しています…");
+        Say(Launcher.L("前の版を退避しています…", "Moving the previous version aside…"));
         string bk = Path.Combine(target, PrevPrefix + (oldVer.Length > 0 ? oldVer : "old"));
         var moved = new System.Collections.Generic.List<string>();
         var placed = new System.Collections.Generic.List<string>();
@@ -384,7 +406,7 @@ static class ApplyUpdate
                     moved.Add(n);
                 }
             }
-            Say("新しい版を置いています…");
+            Say(Launcher.L("新しい版を置いています…", "Placing the new version…"));
             foreach (string n in ReplaceItems)
             {
                 string s = Path.Combine(src, n), d = Path.Combine(target, n);
@@ -400,7 +422,8 @@ static class ApplyUpdate
                 }
             }
             if (ReadVersion(target) != newVer || !File.Exists(Path.Combine(target, Launcher.ExeName)))
-                throw new IOException("置いた後の確かめに失敗した（版 " + ReadVersion(target) + "）");
+                throw new IOException(Launcher.L("置いた後の確かめに失敗した（版 " + ReadVersion(target) + "）",
+                                                 "The check after placing the new version failed (version " + ReadVersion(target) + ")"));   // 失敗の知らせに出る
             ok = true;
         }
         catch (Exception e)
@@ -434,11 +457,11 @@ static class ApplyUpdate
                                   "{\"from\": \"" + (oldVer.Length > 0 ? oldVer : "old") + "\", \"to\": \"" + newVer + "\"}", new UTF8Encoding(false));
             }
             catch (Exception e) { Log("applied.json を書けなかった: " + e.Message); }
-            Say("更新できました。起動し直します…");
+            Say(Launcher.L("更新できました。起動し直します…", "Updated. Restarting…"));
             Log("できた: " + newVer);
             return 0;
         }
-        Show("更新できませんでした。前の版のまま起動します。\n\n" + err + failTail);
+        Show(Launcher.L("更新できませんでした。前の版のまま起動します。\n\n", "Could not update. Starting the previous version.\n\n") + err + failTail);
         return 1;
     }
 }

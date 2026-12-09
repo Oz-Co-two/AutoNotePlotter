@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """両手の広がり（docs/方針.md 6.21）: ランク譜面（型のライブラリのデータベース）と作った譜面（.nlmf）を同じ決まりで数える。
 
 物差しは automap/stats.py の spread（振り＝1/8 拍以内の続きは先頭だけ・組＝もう片方の手の直前の振り 1 秒以内）:

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """難易度の展開（compose --derive-from・automap/derive.py・docs/アプリ仕様.md 17 節）の約束:
 既定の量と型の範囲・下は基準の打点の部分集合（小節の頭・区間の頭・途切れの戻りは残す・同じ振りはどの回も同じ所を）・上は基準の打点を
 全部残して足す・基準とほかの難易度は1つも変えない・2回続けて作ると同じ・派生の難易度で NLM で直したクリップは残る"""
@@ -33,63 +34,6 @@ def _stream(n_bars=16):
 
 
 BARS = [float(b) for b in range(0, 64, 4)]
-
-
-# ---- 既定の量と型の範囲（default_plan） ----
-
-def test_default_plan_without_database(monkeypatch):
-    monkeypatch.setattr(library_use, 'available', lambda path=None: (False, 'データベースが無い', {}))
-    p = derive.default_plan('ExpertPlus', 'Expert', None)
-    assert p['ratio'] == 0.9 and p['library'] == library_use.DEFAULT and 'データベース' in p['note'] and p['note'].startswith('量 0.9 倍（1段 10%・1段下）')
-    assert 'データベース' in p['lib_note'] and '量' not in p['lib_note']
-    assert derive.default_plan('Expert+', 'hardstandard.dat', None)['ratio'] == 0.8
-    assert derive.default_plan('Expert', 'ExpertPlus', None)['ratio'] == 1.1
-    p = derive.default_plan('ExpertPlus', 'Hard', None, 15)   # 刻みを変える（アプリの設定 expand_step_pct）
-    assert p['ratio'] == 0.7 and p['note'].startswith('量 0.7 倍（1段 15%・2段下）')
-
-
-def test_default_plan_shifts_the_band_and_adds_low_difficulties(monkeypatch):
-    monkeypatch.setattr(library_use, 'available', lambda path=None: (True, '', {}))
-    monkeypatch.setattr(derive, '_counts', lambda f: 100)
-    p = derive.default_plan('ExpertPlus', 'Expert', None)   # 設定の無い曲＝新しい曲の既定（★〜8）を1段やさしく
-    assert p['library']['stars'] == [0, 6] and p['library']['diffs'] == ['Expert', 'ExpertPlus']
-    p = derive.default_plan('ExpertPlus', 'Hard', None)     # Hard の譜面の型が十分なら絞り込みの難易度に足す
-    assert p['library']['stars'] == [0, 4] and p['library']['diffs'] == ['Hard', 'Expert', 'ExpertPlus']
-    p = derive.default_plan('Expert', 'ExpertPlus', {'sources': ['ranked'], 'stars': [0, 8], 'diffs': ['Expert', 'ExpertPlus']})
-    assert p['library']['stars'] == [6, 10]
-    # Hard の型が少なければ Expert／Expert+ のまま・全部で少なければ★の上を曲の設定の方へ戻す
-    monkeypatch.setattr(derive, '_counts', lambda f: 5 if f['diffs'] == ['Hard'] else (10 if f['stars'][1] < 6 else 60))
-    p = derive.default_plan('ExpertPlus', 'Hard', {'sources': ['ranked'], 'stars': [0, 6], 'diffs': ['Expert', 'ExpertPlus']})
-    assert p['library']['diffs'] == ['Expert', 'ExpertPlus'] and p['library']['stars'] == [0, 6]
-    assert '戻す' in p['note']
-
-
-def test_default_plan_lottery_counts_candidates_and_prefers_easy_maps(monkeypatch):
-    """くじ（2026-11-18 利用者 案 3）: 派生が実際に引くくじの候補で数え、易しい難易度は★の上を戻すより先に易しい譜面の型を足す
-    （足して候補が増える時だけ）・view（アプリがこの曲の時期に置き換える）を通してから数える・前の選び方の数は使わない"""
-    monkeypatch.setattr(library_use, 'available', lambda path=None: (True, '', {}))
-    monkeypatch.setattr(derive, '_counts', lambda f: pytest.fail('くじの時は前の選び方の数を使わない'))
-    seen = []
-
-    def lot(f):
-        seen.append(f)
-        return (35 if 'Hard' in f['diffs'] else 20) + (10 if f['stars'][1] > 6 else 0)
-    monkeypatch.setattr(derive, '_lot_counts', lot)
-    song = {'sources': ['ranked'], 'stars': [0, 10], 'diffs': ['Expert', 'ExpertPlus']}
-    view = lambda f: dict(f, year_set=[2024])   # noqa: E731
-    p = derive.default_plan('ExpertPlus', 'Hard', song, pick='lottery', view=view)   # 2段やさしく＝★〜6
-    # ★〜6 の Expert／Expert+ は 20 → Hard を足すと 35（足す）→ まだ 40 未満なので★の上を 8 まで戻す（45）
-    assert p['library']['diffs'] == ['Hard', 'Expert', 'ExpertPlus'] and p['library']['stars'] == [0, 8]
-    assert 'Hard の譜面の型も使う（テーマに使える型 20 → 35）' in p['note'] and '★〜8 まで戻す' in p['note'] and 'テーマに使える型 45' in p['note']
-    assert seen and all(f.get('year_set') == [2024] for f in seen) and 'year_set' not in p['library']
-    assert len(seen) == len({json.dumps(f, sort_keys=True) for f in seen})   # 同じ絞り込みは 1 回だけ数える
-    # 足しても増えない（時期が変わって減る等）なら足さない・候補が足りていれば★はずらしたまま
-    monkeypatch.setattr(derive, '_lot_counts', lambda f: 30 if 'Hard' in f['diffs'] else 50)
-    p = derive.default_plan('ExpertPlus', 'Hard', song, pick='lottery')
-    assert p['library']['diffs'] == ['Expert', 'ExpertPlus'] and p['library']['stars'] == [0, 6] and '増えない' in p['note']
-    # 上の難易度は易しい譜面を足さない
-    p = derive.default_plan('Expert', 'ExpertPlus', {'sources': ['ranked'], 'stars': [0, 8], 'diffs': ['Expert', 'ExpertPlus']}, pick='lottery')
-    assert p['library']['diffs'] == ['Expert', 'ExpertPlus'] and p['library']['stars'] == [6, 10]
 
 
 # ---- 下の難易度（thin） ----
@@ -259,6 +203,62 @@ def test_keep_parity_restores_the_odd_even_of_singles_in_groups_and_between():
     assert offs[0] == offs[1] and n == 2
 
 
+# ---- くり返しのセット（--rep-sets）の組を派生でもそろえる（2026-11-30・derive.SetLinks） ----
+
+def _offs(xs, a, U):
+    return sorted((round(h.beat - a, 4), h.hands) for h in xs if a - 1e-6 <= h.beat < a + U - 1e-6)
+
+
+def test_set_links_join_the_front_and_back_units_and_the_group_copies():
+    """前の単位の拍 x と後ろの単位の拍 x+U・同じ音楽の区間の回の同じ所（回の中のセットは写す側の回にも）がつながる。セットを通らない所は None。
+    切った続きの最後の組は合う部分だけ"""
+    L = derive.SetLinks([(8.0, 2.0, 0.0)], [_grp(8, 40)])
+    got = sorted(p / 48 for p in L.comp(derive._p48(9.0)))
+    assert got == [9.0, 11.0, 41.0, 43.0]
+    assert L.comp(derive._p48(30.0)) is None and L.comp(derive._p48(14.0)) is None   # セットの外（同じ音楽の区間だけの所も）
+    assert L.follower(11.0) and L.follower(41.0) and not L.follower(9.0)
+    C = derive.SetLinks([(16.0, 8.0, 2.0)])
+    assert C.comp(derive._p48(21.0)) is not None and C.comp(derive._p48(22.0)) is None   # 前の単位の切った部分（合う部分の外）
+
+
+def test_thin_cuts_the_same_offsets_in_the_front_and_back_units_of_a_set():
+    """セットの組の前の単位と後ろの単位は、音の強さが違っても同じ所を間引く・同じ所を片手にする（前は別々に間引いて左右逆が崩れた）"""
+    hs = _stream()
+    for h in hs:   # 後ろの単位（拍 24〜32）だけ 1/4 拍の音を強くする＝別々に間引くと違う所が残る
+        if 24 <= h.beat < 32 and abs(h.beat % 1 - 0.25) < 1e-6:
+            h.s = 0.95
+    L = derive.SetLinks([(16.0, 8.0, 0.0)])
+    plain, _ = derive.thin(hs, 0.6, BARS, 64, TEMPO, {}, 'ExpertPlus', 'Hard')
+    out, info = derive.thin(hs, 0.6, BARS, 64, TEMPO, {}, 'ExpertPlus', 'Hard', sets=L)
+    assert _offs(plain, 16, 8) != _offs(plain, 24, 8)
+    assert _offs(out, 16, 8) == _offs(out, 24, 8) and len(_offs(out, 16, 8)) < len(_offs(hs, 16, 8))
+    assert amount.measure(out, TEMPO) / amount.measure(hs, TEMPO) == pytest.approx(0.6, abs=0.03)
+
+
+def test_thicken_adds_the_same_offsets_in_the_front_and_back_units_of_a_set():
+    """足すのは前の単位にだけ（候補の音が後ろの単位にしか無い所には足さない）・後ろの単位の同じ所に写す・両手も同じ所"""
+    hs = [_hit(b, 2 if b % 8 == 4 else 1) for b in range(4, 64)]
+    ons = {'kick': [rhythm.Onset(b + 0.5, b + 0.5, 'kick', 0.6 if b % 3 else 0.9) for b in range(4, 64) if not 24 <= b < 28],
+           'snare': [rhythm.Onset(b + 0.25, b + 0.25, 'snare', 0.5) for b in range(28, 32)]}   # 後ろの単位だけの音
+    L = derive.SetLinks([(16.0, 8.0, 0.0)])
+    out, info = derive.thicken(hs, 1.3, BARS, 64, TEMPO, ons, _secs(), 'Expert', 'ExpertPlus', sets=L)
+    assert _offs(out, 16, 8) == _offs(out, 24, 8) and len(_offs(out, 16, 8)) > 8
+    assert {round(h.beat, 4) for h in hs} <= {round(h.beat, 4) for h in out}
+    assert amount.measure(out, TEMPO) / amount.measure(hs, TEMPO) == pytest.approx(1.3, abs=0.05)
+    assert sum(h.hands == 2 for h in out) > sum(h.hands == 2 for h in hs)
+
+
+def test_keep_parity_sets_restores_the_front_unit_and_changes_both_units():
+    """前の単位の片手の数の偶奇を足す・間引く前に戻す・直すのは前の単位と後ろの単位の同じ所（左右逆のまま）"""
+    before = [_hit(b) for b in range(4, 64)]
+    L = derive.SetLinks([(16.0, 8.0, 0.0)])
+    out = [copy.copy(h) for h in before if h.beat not in (18.0, 26.0)]   # 同じ所を 1 つずつ間引いた＝前の単位の偶奇が変わった
+    fixed, n = derive.keep_parity_sets(out, before, L, TEMPO)
+    odd = lambda xs, a, b: sum(1 for h in xs if a <= h.beat < b and h.hands == 1) % 2
+    assert n == 1 and odd(fixed, 16, 24) == odd(before, 16, 24)
+    assert _offs(fixed, 16, 8) == _offs(fixed, 24, 8)
+
+
 def test_rep_groups_reads_the_base_report_and_falls_back_to_the_found_groups():
     md = '- 同じ音楽の区間（自動の同じ振り・docs/方針.md 6.31）: 自動1 2 小節: 拍 8（手本）→拍 24（左右反転）→拍 40（同じ）'
     gs, src = derive.rep_groups(md, None, BARS)
@@ -298,7 +298,7 @@ def test_cli_takes_derive_and_refuses_mixed_options(monkeypatch):
     assert cli._derive_check(a)[2] == 0.6
     a.ratio = None
     assert cli._derive_check(a) == ('ExpertPlus', 'Hard', pytest.approx(0.8))   # 既定＝1段ごとに −10%
-    for extra in (['--only', '4,8'], ['--prev-intent', 'p.json'], ['--variant', '2'], ['--rare'], ['--band', '+1']):
+    for extra in (['--only', '4,8'], ['--prev-intent', 'p.json'], ['--variant', '2'], ['--rare']):
         cli.main(['compose', 'x.nlmf', '--stems', 'y', '--diff', 'Hard', '--derive-from', 'ExpertPlus', *extra])
         with pytest.raises(SystemExit):
             cli._derive_check(got[-1])

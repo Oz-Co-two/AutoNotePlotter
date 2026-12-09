@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """作業フォルダの引っ越し（app/relocate.py）: 中身を全部移す・ファイルの中の場所を書き換える・NLM で直された印を消さない・設定を切り替える・
 別のドライブはコピーしてから元を消す・だめな引っ越し先は断る"""
 import json

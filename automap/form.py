@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の流れの表: 分けた音から測った曲の中身（music.analyze）を、フレーズ〜区間の「まとまり」の並びにする。
 
 まとまりごとに: くり返しの記号（同じ音楽＝同じ記号・少し変わった物＝ダッシュ付き）・盛り上がりの段階 0〜3・歌があるか・主役のパート・できごと。
@@ -290,29 +291,46 @@ def palette_assign(blocks, chars, pal):
     return first, seq
 
 
+# 小節ごとのテーマの番号＝BAR_GID＋小節の番号（流れの計算の型の続きは小節の番号をここから読む＝__main__._mark_bars）
+BAR_GID = 300000
+
+
+def slots(b, mu, n):
+    """まとまり b の小節 → テーマの並び（n 個）の何番目か {小節の番号: 番号}: 1 小節ごとに順に回す（同じまとまりの中の同じ音楽の小節は
+    前と同じ番号）。ドラムの型が変わる小節で切り替える試し（--drum-switch・drum_ok・DRUM_WIDTH）は 2026-11-28 に除いた（効きが見えなかった・
+    docs/方針.md 6.44・docs/除いた物.md）"""
+    out = {}
+    seen, k = {}, 0
+    for i in range(b.i0, b.i1):
+        lab = mu['lab']['mel'][i] if b.vocal and mu['lab']['mel'][i] >= 0 else mu['lab']['acc'][i]
+        if lab >= 0 and lab in seen:
+            j = seen[lab]
+        else:
+            j = k % n
+            k += 1
+            if lab >= 0:
+                seen[lab] = j
+        out[i] = j
+    return out
+
+
 def mix_guides(blocks, mu, seq):
     """小節ごとのテーマ（試作5）: まとまりの中は1小節ごとに、記号のテーマの並び（palette_assign の seq）を順に回す。
     ただし同じまとまりの中で同じ音楽の小節がまた出たら、前のその小節と同じテーマ（1小節のリフのくり返し等）。同じ記号のまとまりは毎回同じ並び。
     小節の音楽の記号だけで選ぶ（前の --switch label・除いた）と、くり返しの多い音楽（サビのループ等）に割り当てた1〜2個のテーマばかりになり、
-    曲どうしが似た（3振りの並びの重なり 32% → 38%）。→ {小節の番号: (テーマの番号, {0: 左手の型, 1: 右手の型}, 変え方)}"""
+    曲どうしが似た（3振りの並びの重なり 32% → 38%）。
+    → {小節の番号: (テーマの番号, {0: 左手の型, 1: 右手の型}, 変え方)}"""
     from . import theme
     out = {}
     for b in blocks:
         ts = seq[b.base]
-        seen, k = {}, 0
+        sl = slots(b, mu, len(ts))
         for i in range(b.i0, b.i1):
-            lab = mu['lab']['mel'][i] if b.vocal and mu['lab']['mel'][i] >= 0 else mu['lab']['acc'][i]
-            if lab >= 0 and lab in seen:
-                j = seen[lab]
-            else:
-                j = k % len(ts)
-                k += 1
-                if lab >= 0:
-                    seen[lab] = j
+            j = sl[i]
             th = ts[j]
             tfn = 'calm' if b.tension < QUIET else 'swap' if b.group.endswith("'") and th.a != th.b else 'base'
             a, bb = theme.transform(th, tfn)
-            out[i] = (300000 + i, {0: theme.mirror(bb), 1: a}, tfn)
+            out[i] = (BAR_GID + i, {0: theme.mirror(bb), 1: a}, tfn)
     return out
 
 

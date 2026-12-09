@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """型のライブラリ（探すためのデータベース・SQLite）を読む口（docs/ライブラリ仕様.md 7 節）。作るのは tools/library_build/build_db.py。
 
 アプリと作る側はここだけを使う:
@@ -22,6 +23,7 @@ import statistics
 from pathlib import Path
 
 from . import config
+from .i18n import T
 
 SCHEMA_VERSION = 2    # 表の形の版（2: maps.own＝自分で書き出した手元の譜面の印）
 EXTRACT_VERSION = 1   # 型の決め方の版（tools/library_themes.py の関数・1回だけの並びの決め方）
@@ -51,7 +53,7 @@ def db_path(path=None):
     if not p and BUNDLED.exists():
         p = BUNDLED
     if not p:
-        raise LibraryError('型のライブラリが無い（配布物の data/library-dist.sqlite・設定の library_db か library_root・環境変数 AUTOMAP_LIBRARY）')
+        raise LibraryError(T('srv.setup.libNone', '型のライブラリが無い（配布物の data/library-dist.sqlite・設定の library_db か library_root・環境変数 AUTOMAP_LIBRARY）'))
     p = Path(p)
     return p / 'library.sqlite' if p.is_dir() else p
 
@@ -62,13 +64,14 @@ def open_db(path=None):
         return path
     p = db_path(path)
     if not p.exists():
-        raise LibraryError(f'ライブラリが無い: {p}（tools/library_build/build_db.py で作る）')
+        raise LibraryError(T('srv.setup.libMissing', 'ライブラリが無い: {path}（tools/library_build/build_db.py で作る）', path=p))
     con = sqlite3.connect(f'file:{p.as_posix()}?mode=ro', uri=True)
     info = info_of(con)
     if info.get('schema_version') != SCHEMA_VERSION or info.get('extract_version') != EXTRACT_VERSION:
         con.close()
-        raise LibraryError(f'ライブラリの版が合わない（表 {info.get("schema_version")}・型の決め方 {info.get("extract_version")}。'
-                           f'この版は表 {SCHEMA_VERSION}・型の決め方 {EXTRACT_VERSION}）→ tools/library_build/build_db.py で作り直す')
+        raise LibraryError(T('srv.setup.libVersion', 'ライブラリの版が合わない（表 {schema}・型の決め方 {extract}。この版は表 {want_schema}・型の決め方 {want_extract}）'
+                             '→ tools/library_build/build_db.py で作り直す', schema=info.get('schema_version'), extract=info.get('extract_version'),
+                             want_schema=SCHEMA_VERSION, want_extract=EXTRACT_VERSION))
     return con
 
 

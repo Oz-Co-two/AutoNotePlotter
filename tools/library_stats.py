@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """手元の Beat Saber 譜面（CustomLevels）から、難易度ごとの「打ち方の数字」を集める（自動打ち込みの検討用・読むだけ）。
 
 使い方: python -I tools/library_stats.py <CustomLevels のフォルダ> <結果の json>

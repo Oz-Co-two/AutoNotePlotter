@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """使う時に読むモジュール（アプリの起動を速く・2026-11-09）。
 
 アプリのサーバー（app/server.py・app/versions.py）は、作る処理の部品（automap.__main__ → echo → rhythm → audio → scipy.signal）を頭で

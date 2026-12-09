@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲の個性: 曲全体の特徴（テンポ・歌のリズムの細かさと裏拍・歌の音の長さと跳び・ドラムの細かさと裏拍）から、テーマ（型）の狙いを傾ける。
 
 人の譜面（手元の 143 曲・docs/方針.md 6.19）を曲どうしで比べると、曲の特徴と譜面の形の関係は弱い（相関は強くて ±0.25）＝譜面の個性は
@@ -96,7 +97,7 @@ SPS_DEFAULT = 4.0   # sps が分からない時の値
 # 曲ごとの癖（2026-11-03・docs/方針.md 6.22）: 手から見たマスの割合の目標を、列ごとの段の割合だけ曲ごとに散らす（ディリクレ・平均×HABIT_K）。
 # どの曲も同じ目標（ランク譜面の平均）に寄せると、曲どうしのマスの使い方の重なりが 90% まで上がった（ランク譜面は違う作者 77%・同じ作者 83%）。
 # 列ごとの割合（hcol＝両手の広がり）は散らさない。種は曲の名前と compose の種（style.habit_seed）＝同じ曲は難易度を展開しても同じ癖
-HABIT_K = 10.0
+HABIT_K = 10.0   # 前の散らし（作り直しの既定は __main__.EASE_HABIT_K＝もっと散らす・--no-ease でこの値・2026-11-26・docs/方針.md 6.38）
 # 曲の個性（t['outer']・−1〜1）で外へ広げる効き＝自分の外の割合・両手を同時に外への割合に足す量の最大（利用者「傾きは残して効きを小さく・
 # 標準の ±3% くらい」・2026-11-03。前は外側の列の目標に 0.15×t＝ハロ（+0.41）で外側の列が 53% まで上がり、両手を同時に外へが 35%＝ランク譜面の上から 2%）
 TILT_SPREAD = 0.03
@@ -180,7 +181,7 @@ def lib_shift(lib):
     return {k: float(np.clip(st[k] - LIB_REF[k], -0.15, 0.15)) for k in LIB_REF if st.get(k) is not None}
 
 
-def targets(t, lib=None, sps=None, habit=None):
+def targets(t, lib=None, sps=None, habit=None, habit_k=None):
     """曲の個性の傾き → 流れの計算の目標の割合（flow.Style.targets の row・dir・col・hcol・wide）。テーマの選び方だけでは、候補の型の偏り
     （斜めの型は外側の列も使う物が多い等）で狙いと逆になることがあった（曲D: 斜めを増やしたいのに 31%）。弱い重みで全体の割合を曲ごとの狙いへ寄せる。
     斜め 45±25%・上の段 20±8%（人の譜面の Expert+ は上の段 22〜25%・作った譜面は 10〜15% だった）。
@@ -211,7 +212,7 @@ def targets(t, lib=None, sps=None, habit=None):
         tot = sum(cell[r * 3:r * 3 + 3])
         for y in range(3):
             cell[r * 3 + y] = cell[r * 3 + y] * hcol[r] / tot if tot > 0 else hcol[r] / 3
-    tg['cell'] = habit_cells(cell, habit)   # 曲ごとの癖（habit＝habit_seed の種・None なら散らさない）
+    tg['cell'] = habit_cells(cell, habit, habit_k)   # 曲ごとの癖（habit＝habit_seed の種・None なら散らさない・habit_k＝散らしの強さ・None は HABIT_K）
     tg['dir'] = (1 - g - 0.02, g, 0.02)
     if sh:
         bottom = float(np.clip(0.42 + sh.get('bottom', 0), 0.3, 0.55))
@@ -226,15 +227,6 @@ def targets(t, lib=None, sps=None, habit=None):
 # cell（手から見たマスの割合・6.22）は 4・8・12 を比べて 12（曲どうしの3振りの並びの重なり 43%→34%・ほかは崩れない）
 W_TARGET = {'row': 1.0, 'dir': 1.5, 'col': 0.0, 'center': 0.0, 'still': 0.0, 'alt': 0.0, 'hcol': 4.0, 'wide': 8.0, 'cell': 12.0}
 W_CENTER = 4.0   # 真ん中の2列の中段の減点（試作4 は 2.0）。内側の列を狙う曲で visionBlock が出た
-# その帯らしさの重み（★の帯を変えた型の束の時だけ・theme.fit の want['lift']）。2026-10-26 利用者「帯を変えた時は、その帯らしい型を優先する・
-# 曲の個性との合い方は少し下がってよい」
-W_LIFT = 1.5   # ★〜8 の曲の 1段難しく: 選ばれる 24 テーマのうち曲の設定と同じ物 12→7〜8・2段 5〜9→1〜4（0.5 だと 10・1.0 だと 8〜10）
-
-
-def band_lib(lib):
-    """型の出どころが★の帯を変えた書き出し（library_use.band_lift の印がある）なら、その印（無ければ None）"""
-    L = (lib or {}).get('library') if isinstance(lib, dict) else None
-    return L.get('band') if isinstance(L, dict) else None
 
 
 def pick(blocks, onsets, bpm, themes, seed=1, k=3, lib=None, sps=None):
@@ -242,7 +234,6 @@ def pick(blocks, onsets, bpm, themes, seed=1, k=3, lib=None, sps=None):
     # sps＝1 秒の振りの数（両手）。狙いの外側の列・両手を同時に外へ（want の outer・wide）をランク譜面のその密度の値に。None は 4.0
     """試作5 のテーマ選び: 曲の特徴 → 傾き → 性格ごとに k 個のテーマ（どれも曲の傾きで選ぶ・使われた曲の数の重みは弱く 0.15・
     先に選んだ物と似ている物は避ける）→ 記号に割り当て（form.palette_assign）。
-    lib が★の帯を変えた書き出し（band_lib）なら、その帯らしさ（Theme.lift）も W_LIFT の重みで点に入れる（ほかは前と同じ選び方）。
     → (記号 → Theme, 記号 → Theme の並び（まとまりの中の切り替えの順）, {性格: [Theme…]}, 性格の順, 特徴, 傾き)"""
     from types import SimpleNamespace
     from . import form, theme
@@ -251,13 +242,9 @@ def pick(blocks, onsets, bpm, themes, seed=1, k=3, lib=None, sps=None):
     t = tilt(f)
     order = form.palette_order(blocks, chars)
     names = [f'{c}#{i}' for c in order for i in range(k)]
-    wl = W_LIFT if band_lib(lib) else 0
 
     def want_of(sec):
-        w = want(theme.WANT[sec.name.split('#')[0]], t, sps=sps)
-        if wl:
-            w['lift'] = wl
-        return w
+        return want(theme.WANT[sec.name.split('#')[0]], t, sps=sps)
     got = theme.pick_themes(themes, [SimpleNamespace(name=n) for n in names], seed=seed, want_of=want_of, pop=0.15)
     pal = {c: [got[f'{c}#{i}'] for i in range(k)] for c in order}
     first, seq = form.palette_assign(blocks, chars, pal)

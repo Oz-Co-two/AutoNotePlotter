@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """分けた音（tools/separate.py の cache/<曲>/vocals.flac 等）から打点の候補を拾う。規則と計算だけ（学習済みのモデルは使わない）。
 
 - ドラム: 帯域ごとの音の立ち上がり（対数の振幅の増え方の和＝スペクトルフラックス）の山。低い帯＝キック・中＝スネア・高い帯＝ハイハット。
@@ -5,8 +6,12 @@
   ①無声→有声になった所 ②子音などで音が立ち上がった所 ③高さが半音近く変わってそのまま続いた所、を音の区切りにする。
 - 秒→拍は NLM と同じ（拍 b の時刻＝b×60/BPM 秒・元の音源の秒＝その時刻−無音追加）。テンポパートは今は扱わない。
 """
+import json
 import os
+import threading
+import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
 import soundfile as sf
@@ -34,6 +39,51 @@ def kept():
         yield
     finally:
         _KEPT = prev
+
+
+def write_json(path, obj, **kw):
+    """分けた音のフォルダの控え（onsets.json・music.json）を同じフォルダの一時ファイルに書いてから置き換える（展開の派生・サーバーが
+    同じフォルダを同時に読み書きする＝書きかけを読ませない・2026-11-28）。Windows はほかのプロセスが開いている間は置き換えられない
+    ＝少し待ってやり直し、だめなら控えないだけ（答えは返す・次に作り直す）→ 書けたか"""
+    path = Path(path)
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp')
+    try:
+        tmp.write_text(json.dumps(obj, **kw), encoding='utf-8')
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:
+                time.sleep(0.05)
+    except OSError:
+        pass
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    return False
+
+
+def write_npz(path, **arrays):
+    """分けた音のフォルダの数の控え（くり返しの手がかり rep_features.npz・automap/rep_detect.py）を write_json と同じ決まりで書く
+    （同じフォルダの一時ファイルに書いてから置き換え・置き換えられなければ控えないだけ）→ 書けたか。中身は数と字の配列だけ（pickle を使わない）"""
+    path = Path(path)
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.{threading.get_ident()}.tmp.npz')
+    try:
+        np.savez_compressed(tmp, **arrays)
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return True
+            except PermissionError:
+                time.sleep(0.05)
+    except OSError:
+        pass
+    try:
+        tmp.unlink()
+    except OSError:
+        pass
+    return False
 
 
 def load_mono(path, sr=SR):

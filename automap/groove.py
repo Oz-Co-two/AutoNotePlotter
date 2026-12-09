@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """リズムの型を使い回す（2026-11-08 利用者「くり返しの多い曲にしたい・1 と 2 を入れて」・docs/方針.md 6.30・6.31）。
 
 人のランク譜面（★5〜8.5）は 4 拍のリズムの型を使い回す（同じリズムの 4 拍がほかにもある 83%・リズムの種類÷窓 34%）。作った譜面は打点を

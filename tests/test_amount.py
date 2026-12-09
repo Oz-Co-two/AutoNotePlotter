@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """量の目安（automap/amount.py・compose --nps-target・作業ファイルの amount）: 目安との比の合わせ方・無い時は変えない・量のラインと区間の量 ±は
 合わせた後の量に対する割合・帯の中央値の取り方・アプリの引数と全体の設定の比べ"""
 import sys

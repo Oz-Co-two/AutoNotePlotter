@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """型のライブラリ（build_db.py で作ったデータベース）から、配布用のライブラリを作る（docs/ライブラリ仕様.md 6.10・docs/アプリ仕様.md 21 節）。
 
 使い方: python -I tools/library_build/make_dist.py [--db <library.sqlite>] [--out <library-dist.sqlite>] [--no-check]

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """曲ごとのライブラリの設定（automap/library_use.py・automap/library_setting.py・app/library.py）: 設定の無い曲・前の形の設定の
 読み替え（ランク譜面）・しきい値・曲の個性の目標・データベースが無い時は止める・compose に渡す引数"""
 import json
@@ -114,10 +115,13 @@ def test_normalize_and_label():
                       'include_own': True, 'on_beatsaver': True, 'approx': False})
     assert f['sources'] == ['ranked'] and f['stars'] == [4, 8] and f['freq'] == '珍しい' and 'hard' not in f   # 出どころはランク譜面に固定
     assert 'zzz' not in f and 'include_own' not in f and 'on_beatsaver' not in f and f['approx'] is False and f['diffs'] == ['Expert', 'ExpertPlus']
-    assert LU.label(LU.DEFAULT, short=True) == 'ランク ★〜8 時期自動'   # 新しい曲の既定は時期が自動（2026-11-03）
+    assert LU.label(LU.DEFAULT, short=True) == 'ランク Expert・Expert+'   # 既定は★全部（2026-11-26）・年は全部（2026-11-28）
     assert LU.label(None, short=True) == LU.label(LU.DEFAULT, short=True)
-    assert 'ランク譜面' in LU.label(LU.DEFAULT) and '時期は曲ごとに自動' in LU.label(LU.DEFAULT)
-    assert '2020〜2026 年' in LU.label(LU.LEGACY_DEFAULT)
+    assert 'ランク譜面' in LU.label(LU.DEFAULT) and '年は全部' in LU.label(LU.DEFAULT)
+    # 前の年の絞り込み（時期の自動・年の一覧・範囲）は来ても外す（2026-11-28）
+    for y in ({'years': 'auto', 'auto_v': 2}, {'year_set': [2021, 2023]}, {'years': [2020, 2026]}, {'auto_years': [2022]}):
+        g = LU.normalize(dict(LU.DEFAULT, **y))
+        assert g == LU.DEFAULT and LU.no_years(dict(LU.DEFAULT, **y)) == LU.DEFAULT
 
 
 def test_rarity_steps():
@@ -129,9 +133,13 @@ def test_rarity_steps():
     assert [LU.level_of(x) for x in (None, {}, {'freq': '定番'}, {'freq': 'よくある'}, {'freq': '珍しい'},
                                      {'freq': '珍しい', 'rarity': '珍しい'}, {'freq': '珍しい', 'rarity': 'やや珍しい'})] == \
         ['ごく珍しい', 'ごく珍しい', '定番', 'よくある', 'ごく珍しい', '珍しい', 'やや珍しい']
-    assert LU.level_text({}) == 'ごく珍しいまで（既定）' and LU.level_text({'freq': '珍しい'}) == 'ごく珍しいまで'
     assert LU.label(dict(LU.DEFAULT, freq='珍しい', rarity='珍しい'), short=True).endswith('珍しいまで')
     assert '型の頻度はやや珍しいまで' in LU.label(dict(LU.DEFAULT, freq='珍しい', rarity='やや珍しい'))
+    # 前の「置き方の難しさ」（hard）は振りにくさに置き換えた（2026-11-26）＝前の設定に残っていても説明に出さない
+    for h in (None, 'やさしい', 'ふつう'):
+        f = dict(LU.DEFAULT, **({'hard': h} if h else {}))
+        assert '難しさ' not in LU.label(f) and not LU.label(f, short=True).endswith(f'{h}まで')
+    assert LU.label(dict(LU.DEFAULT, hard='ふつう'), short=True) == 'ランク Expert・Expert+'
     for r, mn in (('やや珍しい', (4, 4)), ('珍しい', (3, 3)), (None, theme.RARE_MIN)):
         fl = {'freq': '珍しい', **({'rarity': r} if r else {})}
         assert theme.thresholds(_themes(512, library={'filters': fl})) == mn
@@ -139,84 +147,73 @@ def test_rarity_steps():
 
 
 def test_pick_extra(monkeypatch):
-    """くじの時だけ compose に --pick lottery・--wild・--rarity（曲の設定の段）。前の選び方なら何も足さない"""
+    """くじの時だけ compose に --pick lottery・--wild・--rarity-lift（曲の振りにくさの段から・0 は足さない・2026-11-28）。前の選び方なら
+    何も足さない（新しい作りの引数は melody_extra）。作業ファイルの library（前の型の頻度）は使わない"""
+    from automap import library_setting as LS
     monkeypatch.setattr(app_library, 'pick_state', lambda: {'mode': 'lottery', 'wild': 0.15})
+    monkeypatch.setattr(app_library, 'melody_extra', lambda: [])   # 新しい作り（設定の melody_box・drum_map）は見ない
     a = app_library.pick_extra(None, {'library': dict(LU.DEFAULT, freq='珍しい', rarity='やや珍しい')})
-    assert a == ['--pick', 'lottery', '--wild', '0.15', '--rarity', 'やや珍しい']
-    assert app_library.pick_extra(None, {'library': None})[-1] == 'ごく珍しい'
-    assert app_library.pick_extra(None, {'library': dict(LU.DEFAULT, freq='定番')})[-1] == '定番'
+    assert a == ['--pick', 'lottery', '--wild', '0.15']
+    assert app_library.pick_extra(None, {'place': {'tough': -2}}) == ['--pick', 'lottery', '--wild', '0.15', '--rarity-lift', str(LS.tough_lift(-2))]
+    assert app_library.pick_extra(None, {'place': {'tough': 3}})[-2:] == ['--rarity-lift', '2']
+    t = app_library.type_extra(-1, 'Normal')
+    assert json.loads(t[1]) == LS.tough_filters(-1, 'Normal') and t[2:] == ['--pick', 'lottery', '--wild', '0.15', '--rarity-lift', '-1']
     monkeypatch.setattr(app_library, 'pick_state', lambda: {'mode': 'fit', 'wild': 0.1})
-    assert app_library.pick_extra(None, {'library': None}) == []
-
-
-def test_set_pick(tmp_path, monkeypatch):
-    """POST /api/library/pick: 設定に書く・値の確かめ"""
-    from automap import config
-    cfg = tmp_path / 'config.json'
-    cfg.write_text('{"x": 1}', encoding='utf-8')
-    monkeypatch.setenv('AUTOMAP_CONFIG', str(cfg))
-    monkeypatch.setattr(app_library, 'C', None)
-    assert app_library.set_pick({'mode': 'lottery', 'wild': 0.2}) == {'mode': 'lottery', 'wild': 0.2}
-    assert config.load(cfg)['type_pick'] == 'lottery' and config.load(cfg)['x'] == 1
-    for bad in ({'mode': 'zzz'}, {'mode': 'fit', 'wild': 0.9}, {'mode': 'fit', 'wild': 'a'}):
-        with pytest.raises(ValueError):
-            app_library.set_pick(bad)
-    assert app_library.set_pick({'mode': 'fit', 'wild': 0.1})['mode'] == 'fit'
+    assert app_library.pick_extra(None, {'library': None}) == [] and app_library.type_extra(2)[2:] == []
 
 
 def test_pick_default_lottery(tmp_path, monkeypatch):
-    """くじに一本化（2026-11-17）: 設定に type_pick が無ければくじ・手で "fit" と書いた時だけ前の選び方・画面は外れの割合だけ送る（mode 無し＝今のまま）"""
-    from automap import config
+    """くじに一本化（2026-11-17）: 設定に type_pick が無ければくじ・手で "fit" と書いた時だけ前の選び方。外れの割合はどの人も 10%
+    （2026-12-06 利用者「一律 10%」＝前の版の窓で設定に入った type_wild は読まない・くじの既定 lottery.WILD と同じ値）"""
+    from automap import lottery
     cfg = tmp_path / 'config.json'
     cfg.write_text('{}', encoding='utf-8')
     monkeypatch.setenv('AUTOMAP_CONFIG', str(cfg))
     monkeypatch.setattr(app_library, 'C', None)
     assert app_library.pick_state() == {'mode': 'lottery', 'wild': 0.1}
-    assert app_library.set_pick({'wild': 0.25}) == {'mode': 'lottery', 'wild': 0.25}
-    cfg.write_text('{"type_pick": "fit"}', encoding='utf-8')
-    assert app_library.pick_state()['mode'] == 'fit'
-    assert app_library.set_pick({'wild': 0.2})['mode'] == 'fit' and config.load(cfg)['type_wild'] == 0.2
-
-
-def test_judge_few_themes():
-    """型が足りない時の知らせ（作り直しの前に了承を取る・2026-11-17）: 8 未満は作れない・段が効かない・静かな所が箱より少ない・60 未満"""
-    R = LU.library_db.RARITY
-    base = {'pick': 'lottery', 'counted': {'stars': [0, 8.5]}}
-    r = dict(base, themes=200, level='ごく珍しい', lot_levels=[40, 120, 150, 180, 200]); app_library._judge(r)
-    assert r['warns'] == [] and not r['block'] and r['ack']
-    r = dict(base, themes=76, level='やや珍しい', lot_levels=[31, 76, 76, 76, 115]); app_library._judge(r)   # 狭い範囲（2024〜25 年）
-    assert not r['block'] and len(r['warns']) == 1 and 'よくあるまで」と同じ' in r['warns'][0]
-    r = dict(base, themes=40, level='ごく珍しい', lot_levels=[5, 10, 20, 30, 40]); app_library._judge(r)
-    assert any('静かな所' in w and '10' in w for w in r['warns']) and any('40 と少ない' in w for w in r['warns'])
-    r = dict(base, themes=6, level='定番', lot_levels=[6, 9, 9, 9, 9]); app_library._judge(r)
-    assert r['block'] and r['warns'] == [] and '止まる' in r['warn']
-    r1, r2 = dict(base, themes=76, level='やや珍しい', lot_levels=[31, 76, 76, 76, 115]), dict(base, counted={'stars': [0, 5]}, themes=76, level='やや珍しい', lot_levels=[31, 76, 76, 76, 115])
-    app_library._judge(r1); app_library._judge(r2)
-    assert r1['ack'] != r2['ack']   # 設定を変えたら了承の鍵も変わる＝また聞く
-    assert R.index('よくある') == 1
+    cfg.write_text('{"type_pick": "fit", "type_wild": 0.25}', encoding='utf-8')
+    assert app_library.pick_state() == {'mode': 'fit', 'wild': 0.1}   # 前の版の窓で変えた値は効かない
+    for old in ('0.9', '0', '"abc"', 'null'):
+        cfg.write_text('{"type_wild": %s}' % old, encoding='utf-8')
+        assert app_library.pick_state() == {'mode': 'lottery', 'wild': 0.1}
+        assert app_library.pick_extra(None, {})[:4] == ['--pick', 'lottery', '--wild', '0.1']
+    assert app_library.WILD == lottery.WILD == 0.1 and not hasattr(app_library, 'WILD_RANGE')
+    assert json.loads(cfg.read_text(encoding='utf-8')) == {'type_wild': None}   # 設定の項目は消さない（読まないだけ）
+    assert not hasattr(app_library, 'set_pick') and not hasattr(app_library, 'count') and not hasattr(app_library, '_judge')
 
 
 def test_compose_extra():
-    """compose にはいつも --library（作業ファイルに library が無ければ新しい曲の既定＝前の今の型は除いた）"""
-    for w in ({'ranges': []}, {'library': None}, {'library': LU.DEFAULT}):
+    """compose にはいつも --library＝曲の振りにくさの段のくじの型の絞り込み（library_setting.tough_filters・2026-11-28・作業ファイルの library は
+    使わない＝前の★の帯・年・難易度・型の頻度は渡らない）"""
+    from automap import library_setting as LS
+    for w in ({'ranges': []}, {'library': None}, {'library': LU.DEFAULT}, {'library': dict(LU.DEFAULT, stars=[0, 8], diffs=['Expert'])}):
         a = app_library.compose_extra(None, w)
-        assert a[0] == '--library' and LU.filters_of(a[1]) == LU.DEFAULT
+        assert a[0] == '--library' and LU.filters_of(a[1]) == LS.tough_filters(0)
+    assert LU.filters_of(app_library.compose_extra(None, {'place': {'tough': 2}})[1]) == {'sources': ['ranked'], 'diffs': ['ExpertPlus']}
 
 
 def test_migrate_old_settings():
     """前の形の設定の読み替え（2026-11-09）: 設定の無い曲は新しい曲の既定・出どころに手元の譜面（両方・出どころ無しも）はランク譜面だけに
     （手元の譜面だけの印も外す）・ランク譜面だけの設定は同じ物（今の曲の答えを変えない）"""
     from automap import library_setting as LS
-    assert LS.migrate_filters(None) == LU.DEFAULT_V1 and LS.migrate_filters(None) is not LU.DEFAULT_V1   # 前からある曲＝前の決め方の自動
+    assert LS.migrate_filters(None) == LU.DEFAULT and LS.migrate_filters(None) is not LU.DEFAULT   # 無い＝既定（年は全部・2026-11-28）
     ranked = {'sources': ['ranked'], 'years': 'auto', 'stars': [0, 6.5], 'diffs': ['Expert', 'ExpertPlus'], 'freq': '珍しい'}
     assert LS.migrate_filters(ranked) is ranked
     old = {'sources': ['local'], 'stars': [4, 8], 'include_own': True, 'on_beatsaver': True, 'hard': 'ふつう'}
     assert LS.migrate_filters(old) == {'sources': ['ranked'], 'stars': [4, 8], 'hard': 'ふつう'}
     assert LS.migrate_filters({'stars': [0, 8]})['sources'] == ['ranked']   # 出どころ無し＝前は両方
-    w = {'ranges': [1], 'library': ranked}
-    assert LS.migrate_work(w) is w
+    nostar = {k: v for k, v in ranked.items() if k != 'stars'}
+    w = {'ranges': [1]}
+    assert LS.migrate_work(w) is w   # 読み替える物が無ければ同じ物（library の無い作業ファイル＝2026-11-28 からの形）
     w2 = LS.migrate_work({'ranges': [], 'line': []})
-    assert w2['library'] == LU.DEFAULT_V1 and w2['ranges'] == []
+    assert 'library' not in w2 and w2['ranges'] == []
+    # 曲ごとのライブラリの設定は 2026-11-28 に外す（年・難易度・型の頻度・★の帯・置き方の難しさごと・compose の --library＝migrate_filters は別）
+    w3 = {'ranges': [1], 'library': ranked, 'amount': {'mode': 'nps', 'nps': 5}}
+    m3 = LS.migrate_work(w3)
+    assert 'library' not in m3 and m3['ranges'] == [1] and m3['amount'] == w3['amount'] and w3['library']['stars'] == [0, 6.5]   # 元は変えない・ほかはそのまま
+    assert LS.migrate_work(m3) is m3   # 何度通しても同じ
+    assert 'library' not in LS.migrate_work({'library': old})
+    assert 'stars' not in LU.DEFAULT and LS.all_stars(None) is None and LS.all_stars(nostar) is nostar
     assert LU.migrate_work is LS.migrate_work and LU.DEFAULT is LS.DEFAULT   # library_use からも同じ名前で
 
 
@@ -227,10 +224,8 @@ def test_stops_without_database(tmp_path, monkeypatch):
     assert not ok and '無い' in err
     with pytest.raises(LU.Unavailable, match='型のデータベースが使えない（'):
         LU.export(json.dumps(LU.DEFAULT))
-    with pytest.raises(LU.Unavailable):
-        LU.export_band(json.dumps(LU.DEFAULT), 1)
-    r = app_library.count({'library': LU.DEFAULT})
-    assert r['available'] is False
+    r = app_library.info()
+    assert r['available'] is False and '無い' in r['error']
 
 
 def test_with_small_database(lib, monkeypatch):
@@ -241,6 +236,5 @@ def test_with_small_database(lib, monkeypatch):
     assert ok and info.get('schema_version') == library_db.SCHEMA_VERSION
     c = LU.counts({'sources': ['ranked']})
     assert c['songs'] == 3 and c['source'] == 'db' and c['stats']['diffs'] > 0
-    assert LU.band_songs({'sources': ['ranked']}, [[0, 6], [6, 12], None]) == [1, 2, 3]
     with pytest.raises(LU.Unavailable, match='使える型'):   # 型が少なすぎる（MIN_THEMES 未満）＝止める
         LU.export({'sources': ['ranked']})

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """NLM とのやり取りの決まり（作ったクリップの id＝中身の指紋・作り直しで NLM で直した所を残す）"""
 import copy
 

@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """くじで型を選ぶ（試し・2026-11-16 利用者・docs/ライブラリ仕様.md 6.13）。compose の `--pick lottery`（既定は今の選び方＝style.pick）。
 
 利用者「曲の組み立て（くり返し・テーマの使い回し）はそのまま、その中に入れる型は、ある程度混ざった候補から曲を元にしたくじで選ぶ。
@@ -47,9 +48,10 @@ def draw(seed, *key):
     return random.Random(int.from_bytes(d[:8], 'big'))
 
 
-def depth(level, top):
-    """その所の盛り上がりの段階 → 使える珍しさの段の番号（選んだ段 level で止める）"""
-    return min(level, DEPTH.get(top if top is not None else 1, 2))
+def depth(level, top, lift=0):
+    """その所の盛り上がりの段階 → 使える珍しさの段の番号（選んだ段 level で止める）。lift＝段のずらし（振りにくさの段から・
+    library_setting.TOUGH_TYPES・2026-11-28: −＝どの所も定番寄りに・＋＝静かな所まで珍しい型・定番〜level の外へは出ない・0＝前と同じ）"""
+    return min(level, max(0, DEPTH.get(top if top is not None else 1, 2) + lift))
 
 
 def placeable(cyc):
@@ -82,9 +84,10 @@ def level_counts(lib):
     return [sum(1 for th in cands if rar[th.key()] <= L) for L in range(len(RARITY))]
 
 
-def pick(blocks, onsets, bpm, lib, seed, k, level, wild=WILD, sps=None, step=0, flat=False):
+def pick(blocks, onsets, bpm, lib, seed, k, level, wild=WILD, sps=None, step=0, flat=False, lift=0):
     """style.pick と同じ形 (記号 → Theme, 記号 → Theme の並び, {性格: [Theme…]}, 性格の順, 特徴, 傾き) と、くじの記録 [{性格, 枠, 外れ, 段, 型}]。
-    level＝選んだ段（RARITY の番号）・step＝案 k の種のずらし・flat＝盛り上がりで段を下げない（区間の「ごく珍しい型まで」＝どの所も level まで）"""
+    level＝選んだ段（RARITY の番号）・step＝案 k の種のずらし・flat＝盛り上がりで段を下げない（区間の「ごく珍しい型まで」＝どの所も level まで）・
+    lift＝盛り上がりの段のずらし（depth・振りにくさの段から・0＝前と同じ）"""
     from . import form, style, theme
     chars = form.character(blocks)
     f = style.features(onsets, bpm)
@@ -97,7 +100,7 @@ def pick(blocks, onsets, bpm, lib, seed, k, level, wild=WILD, sps=None, step=0, 
     cands, rar = candidates(lib)
     used, pal, log = set(), {}, []
     for c in order:
-        d = level if flat else depth(level, top.get(c))
+        d = level if flat else depth(level, top.get(c), lift)
         pool = [th for th in cands if rar[th.key()] <= d]
         want = style.want(theme.WANT[c], t, sps=sps)
         ranked = sorted(pool, key=lambda th: (theme.fit(th, want, POP), th.key()))
@@ -122,22 +125,18 @@ def pick(blocks, onsets, bpm, lib, seed, k, level, wild=WILD, sps=None, step=0, 
     return first, seq, pal, order, f, t, log
 
 
-def bar_themes(blocks, mu, seq):
-    """小節ごとのテーマ（form.mix_guides と同じ決まりで、変え方を通す前の Theme）→ {小節の番号: Theme}（報告の数え用）"""
+def bar_themes(blocks, mu, seq, over=None):
+    """小節ごとのテーマ（form.mix_guides と同じ決まり＝form.slots で、変え方を通す前の Theme）→ {小節の番号: Theme}（報告の数え用）。
+    over＝{小節の番号: Theme}＝メロディの箱（automap/melody.py・compose --melody-box）で置き換えた小節（無ければ前と同じ）"""
+    from . import form
     out = {}
     for b in blocks:
         ts = seq[b.base]
-        seen, k = {}, 0
+        sl = form.slots(b, mu, len(ts))
         for i in range(b.i0, b.i1):
-            lab = mu['lab']['mel'][i] if b.vocal and mu['lab']['mel'][i] >= 0 else mu['lab']['acc'][i]
-            if lab >= 0 and lab in seen:
-                j = seen[lab]
-            else:
-                j = k % len(ts)
-                k += 1
-                if lab >= 0:
-                    seen[lab] = j
-            out[i] = ts[j]
+            out[i] = ts[sl[i]]
+    if over:
+        out.update(over)
     return out
 
 
@@ -157,11 +156,12 @@ def wild_spans(lot, blocks, mu, seq, sec=None):
     log = lot.get('log') or []
     info = {(tuple(map(tuple, x['a'])), tuple(map(tuple, x['b']))): x for x in log if x['wild']}
     bars = mu.get('bars') or []
-    bt = bar_themes(blocks, mu, seq)
+    over = lot.get('over') or {}   # メロディの箱で置き換えた小節は外れの小節に数えない
+    bt = bar_themes(blocks, mu, seq, over)
     out = []
     for i in sorted(bt):
         x = info.get(bt[i].key())
-        if not x or i >= len(bars):
+        if not x or i >= len(bars) or i in over:
             continue
         b0 = bars[i]
         b1 = bars[i + 1] if i + 1 < len(bars) else b0 + 4
@@ -182,9 +182,11 @@ def report(lot, blocks, mu, seq, kimes, sec=None):
     log = lot.get('log') or []
     wild = {(tuple(map(tuple, x['a'])), tuple(map(tuple, x['b']))) for x in log if x['wild']}
     rar = {(tuple(map(tuple, x['a'])), tuple(map(tuple, x['b']))): x['rarity'] for x in log}
-    bt = bar_themes(blocks, mu, seq)
+    over = lot.get('over') or {}   # メロディの箱で置き換えた小節（automap/melody.py）
+    rar.update(lot.get('over_rar') or {})
+    bt = bar_themes(blocks, mu, seq, over)
     n = len(bt) or 1
-    nw = sum(1 for t in bt.values() if t.key() in wild)
+    nw = sum(1 for i, t in bt.items() if t.key() in wild and i not in over)
     by = {}
     for t in bt.values():
         r = rar.get(t.key(), '?')
@@ -196,7 +198,9 @@ def report(lot, blocks, mu, seq, kimes, sec=None):
     kw = sum(1 for k in kimes or [] if (k.item or {}).get('lottery_wild'))
     order = [r for r in RARITY if r in by] + [r for r in by if r not in RARITY]
     korder = [r for r in RARITY if r in kr] + [r for r in kr if r not in RARITY]
-    return [f'- くじで選んだ（--pick lottery・種は{lot["src"]}・使える段は「{RARITY[lot["level"]]}」まで・外れ {lot["wild"]:.0%}）: '
+    lf = lot.get('lift') or 0
+    return [f'- くじで選んだ（--pick lottery・種は{lot["src"]}・使える段は「{RARITY[lot["level"]]}」まで'
+            + (f'・盛り上がりの段のずらし {lf:+d}（振りにくさの段から）' if lf else '') + f'・外れ {lot["wild"]:.0%}）: '
             f'テーマの外れ {sum(1 for x in log if x["wild"])} / {len(log)}・外れの型の小節 {nw} / {len(bt)}（{nw * 100 / n:.0f}%）・'
             f'決めの外れ {kw} / {len(kimes or [])}',
             '- 小節のテーマの珍しさ: ' + '・'.join(f'{r} {by[r] * 100 / n:.0f}%' for r in order)

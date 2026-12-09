@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """3D で決めた NJS を曲の基準の NJS にする（2026-11-09 利用者・automap/njs.py・app/njsbase.py・compose の _set_njs）:
 決めた値は基準にそのまま（作り直しても動かさない）・これから作る派生は 決めた値＋（派生の式 − 基準の式）・OFF で式に戻る・
 作ってある派生は切り替えで変わらない・NLM で直された値は作り直しで触らない・画面の保存（作業ファイルの njs）で消えない・

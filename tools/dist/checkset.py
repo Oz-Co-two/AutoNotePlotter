@@ -1,3 +1,4 @@
+# License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 """確かめのセット（docs/アプリ仕様.md 23 節・2026-11-03 利用者と相談）。開発はこのまま（作業フォルダはリポジトリの out/・cache/）にして、
 配布物を使う人と同じ周り（埋め込み用の Python・配布用の型のライブラリ・音を分ける部品のパック・設定と作業フォルダの場所・更新）で確かめる。
 主に Claude の自動の確かめ用（利用者も動かせる）。.venv の Python で動かす（デモ曲を作るのに numpy・scipy・soundfile、後片付けに psutil）。
@@ -7,10 +8,11 @@
              型のライブラリ・nlm-rating・埋め込み用の Python）は置き場の bundle/ から読む。アプリの更新はしない（差し替えるとリポジトリを書き換える）。
              既定は準備が済んだ形（作業フォルダ・CPU 版の部品＝parts/cpu を使い回す）・--first-run で初回の設定画面から。
   ② release  リリースの前の通しの確かめ（1 コマンド）: テスト（全部・曲の解析の答え合わせは控えを使わずに計算）→
-             配布物を作る → 配布物の中の確かめ（check_dist.py）→ まっさらな設定で起動 →
+             配布物を作る → 配布物の中の確かめ（check_dist.py）→ まっさらな設定で起動（同じ設定のブラウザ版の 2 つ目は動かない）→
              作業フォルダ（日本語と空白の入った場所）→ 音を分ける部品（CPU 版・インストールの途中でアプリを強制終了して続きから）→
              デモ曲（合成）の取り込み → 作り直し → ★ → 難易度の展開 → Beat Saber に書き出す（2 回・プレイリストは 1 行）→
-             窓のアプリ（起動用の exe → WebView2）で左下の欄のリプレイ（書き出したデモ曲の合成リプレイ・同期・▶ で音・描く速さ）→
+             窓のアプリ（起動用の exe → WebView2）で左下の欄のリプレイ（書き出したデモ曲の合成リプレイ・同期・▶ で音・描く速さ・
+             もう 1 回起動しても 2 つ目は開かない）→
              C ドライブに写して起動 → 更新（次の版を手元の配布元から）。結果は run/report.md。
              互いに関係ない段は並べる（2026-11-15）: テストは配布物を作るのと同時・check_dist は入れた後に裏で（取り込みの後で待つ）・
              C ドライブは窓のアプリの段と同時（設定と LOCALAPPDATA は写し）・更新の確かめの次の版の zip は軽い圧縮。
@@ -21,7 +23,7 @@
   downloads/      埋め込み用の Python（build_embed.py の控え）・sep/＝音を分ける部品と学習済みモデルの控え（指紋を確かめた物）
   venv-build/     配布物を作る Python（py -3.14 -m venv・無ければ作る）
   build/          作った配布物（AutoNotePlotter/・release/＝zip と update.json）
-  bundle/         配布物のふりの同梱物（data/library-dist.sqlite・parts/nlm-rating/・runtime/）
+  bundle/         配布物のふりの同梱物（data/library-dist.sqlite・data/melody-box.sqlite・parts/nlm-rating/・runtime/）
   parts/<種類>/    入れた音を分ける部品（配布物のふりが使い回す）
   demo/           デモ曲と Cover.png
   dev/            配布物のふりの設定（config.json）・作業フォルダ（work/）・LOCALAPPDATA（lad/）・書き出し先（levels/・playlists/）
@@ -33,6 +35,8 @@ Beat Saber への書き出し先はどちらも置き場の中に決めておく
 使い方:
   .venv/Scripts/python.exe tools/dist/checkset.py dev [--first-run] [--parts cpu|cu128|cu126|none] [--port 8775] [--window] [--browser] [--keep]
   .venv/Scripts/python.exe tools/dist/checkset.py release [--skip-tests] [--skip-build] [--net] [--window] [--no-c] [--no-update] [--port 8776]
+      [--no-window-replay] [--quiet-apply]   （画面に窓を出さない＝利用者が PC を使っている間: 窓のアプリのリプレイを飛ばし、更新の差し替えは
+                                              起動用の exe を --quiet で・2026-11-28）
   .venv/Scripts/python.exe tools/dist/checkset.py parts [--variant cpu]
   .venv/Scripts/python.exe tools/dist/checkset.py demo
 """
@@ -166,20 +170,24 @@ def _newer(src, dst):
 
 
 def prepare_bundle(root, data=True):
-    """配布物のふりの同梱物（bundle/）: 配布用の型のライブラリ・nlm-rating（開発の設定の場所から・変わった時だけ写す）・埋め込み用の Python"""
+    """配布物のふりの同梱物（bundle/）: 配布用の型のライブラリ・配る手本の箱の表・nlm-rating（開発の設定の場所から・変わった時だけ写す）・
+    埋め込み用の Python"""
     b = root / 'bundle'
     if data:
         from automap import config
         cfg = config.load(config.DEV)
         lib = Path(cfg['library_db']).parent / 'library-dist.sqlite' if cfg.get('library_db') else None
         rd = Path(cfg['nlm_rating_exe']).parent if cfg.get('nlm_rating_exe') else None
+        box = BE.box_source(cfg)
         need(lib and lib.is_file(), f'配布用の型のライブラリが無い（{lib}）: tools/library_build/make_dist.py で作る')
         need(rd and (rd / 'nlm-rating.exe').is_file(), f'nlm-rating が無い（{rd}）: 開発の設定の nlm_rating_exe')
-        if _newer(lib, b / 'data' / 'library-dist.sqlite') or _newer(rd / 'nlm-rating.exe', b / 'parts' / 'nlm-rating' / 'nlm-rating.exe'):
-            say(f'同梱物を写す: {lib.name}（{mb(lib.stat().st_size)}）・nlm-rating（{rd.name}）')
+        need(box and box.is_file(), f'配る手本の箱の表が無い（{box}）: tools/library_build/make_box_dist.py で作る（開発の設定の melody_box の隣）')
+        if (_newer(lib, b / 'data' / 'library-dist.sqlite') or _newer(box, b / 'data' / BE.BOX_NAME)
+                or _newer(rd / 'nlm-rating.exe', b / 'parts' / 'nlm-rating' / 'nlm-rating.exe')):
+            say(f'同梱物を写す: {lib.name}（{mb(lib.stat().st_size)}）・{box.name}（{mb(box.stat().st_size)}）・nlm-rating（{rd.name}）')
             rmtree(b / 'parts' / 'nlm-rating')
             (b / 'data').mkdir(parents=True, exist_ok=True)
-            BE.bundle_parts(b, lib, rd)
+            BE.bundle_parts(b, lib, rd, box)
     ensure_runtime(root, b / 'runtime')
     return b
 
@@ -715,6 +723,97 @@ def lad_log(R):
     return '窓のアプリの記録なし'
 
 
+# 窓が隠れていると落ちる（2026-12-06 の切り分け・docs/開発メモ/配布と道具.md）: ページが隠れた状態（visibilityState=hidden）の間、
+# BL のリプレイアプリは曲の音（<audio> の blob）を読み込まず（readyState 0 のまま＝Chromium は隠れたフレームの音の読み込みを見えるまで遅らせる）、
+# 伝言の受け手（static/blrembed/bridge.js）の ready を送る輪も requestAnimationFrame で止まる＝ready が来ない。前に出すと続きが動く。
+# そこで (1) WebView2 に「ほかの窓の後ろに隠れた窓を隠れた扱いにしない」引数を渡す（下の WV2_ARGS・効くのを確かめた: 2026-12-06 の窓ありの
+# 通しの確かめ（コード 4d710bf）で、窓が VS Code の後ろに隠れたまま hidden 0／12 回で通った・最小化には効かない見込み）、
+# (2) 待つ間に画面の visibilityState を見て、落ちた時は隠れていたか・リプレイの窓の中の様子（音の読み込み）を字と logs/window-replay.txt に残す。
+# pywebview は自分でも --disable-features=ElasticOverscroll を渡す（環境変数がそれを置き換えても同じになるように並べて書く）。
+WV2_ARGS = '--disable-features=ElasticOverscroll,CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows'
+_FRAME_DIAG = ("(() => { const s = document.querySelector('a-scene'), c = s && s.components ? s.components['song-controls'] : null,"
+               " aa = c && c.song && c.song.audioAnalyser, au = aa && aa.audio;"
+               " return JSON.stringify({vis: document.visibilityState, scene: !!(s && s.hasLoaded), source: !!(c && c.song && c.song.source),"
+               " dur: c && c.song && c.song.getDuration ? +c.song.getDuration().toFixed(1) : null,"
+               " audio: au ? {readyState: au.readyState, networkState: au.networkState, paused: au.paused} : null}); })()")
+
+
+def _frame_diag(dbg):
+    """リプレイの窓（別のプロセスの iframe）の中の様子の字（落ちた時の記録用・読めなければ訳）"""
+    try:
+        ts = json.loads(urllib.request.urlopen(f'http://127.0.0.1:{dbg}/json/list', timeout=5).read())
+        ifr = next((t for t in ts if t.get('type') == 'iframe' and '/blreplay/' in t.get('url', '')), None)
+        if not ifr:
+            return 'リプレイの窓の iframe が CDP の一覧に無い'
+        w = _WS(ifr['webSocketDebuggerUrl'])
+        try:
+            return w.js(_FRAME_DIAG)
+        finally:
+            w.close()
+    except (Fail, OSError, ValueError) as e:
+        return f'リプレイの窓の様子を読めない: {e}'
+
+
+SECOND_LOG = '二重起動の守り: 同じ設定のアプリがもう動いている'   # app/desktop.py の SECOND_LOG（2 つ目の起動が記録に書く字・変えたら両方）
+
+
+def _listening(under):
+    """exe が under（入れた配布物）の中にあるプロセスが待ち受けている番号（TCP）"""
+    import psutil
+    pids = set()
+    for p in psutil.process_iter(['exe']):
+        with contextlib.suppress(psutil.Error, OSError):
+            if (p.info['exe'] or '').lower().startswith(under):
+                pids.add(p.pid)
+    return sorted({c.laddr.port for c in psutil.net_connections('tcp') if c.status == psutil.CONN_LISTEN and c.pid in pids})
+
+
+def second_launch(R, app, env, port, base):
+    """窓のアプリが動いている間に起動用の exe をもう 1 回（同じ設定のアプリは 1 つだけ・app/instance_lock.py）: 2 つ目はすぐ終わる・
+    待ち受けの番号（サーバー）は増えない・1 つ目はそのまま答える → 段の中身の一言。知らせの窓は出さない（AUTOMAP_SINGLE_QUIET＝
+    確かめの時に窓のボタン待ちで止まらない・動いているのが窓のアプリなら元々出さずにその窓を前に出す）"""
+    under = str(app).lower() + os.sep
+    log = Path(env['LOCALAPPDATA']) / 'automap-app' / 'desktop.log'
+
+    def text():
+        try:
+            return log.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            return ''
+    before, n0 = _listening(under), text().count(SECOND_LOG)
+    e2 = {k: v for k, v in env.items() if k != 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'}
+    e2['AUTOMAP_SINGLE_QUIET'] = '1'
+    t0 = time.time()
+    r = subprocess.run([str(app / BE.EXE), '--port', str(port)], cwd=str(app), env=e2, timeout=120)   # 起動用の exe は子が終わるまで待つ
+    took = time.time() - t0
+    time.sleep(1)
+    after, tail = _listening(under), text()
+    need(r.returncode == 0 and took < 60, f'2 つ目の起動用の exe: 終了コード {r.returncode}・{took:.0f} 秒')
+    need(tail.count(SECOND_LOG) > n0, f'2 つ目が「もう動いている」で終わっていない（{log} に「{SECOND_LOG}」が無い）: {tail[-600:]}')
+    need(after == before, f'2 つ目の起動で待ち受けの番号が変わった: {before} → {after}')
+    api(base, 'GET', '/api/setup/status', timeout=10)   # 1 つ目はそのまま答える
+    how = tail[tail.rindex(SECOND_LOG):].splitlines()[1:2]
+    return f'2 つ目の起動用の exe は {took:.1f} 秒で終わった（{how[0].split("] ", 1)[-1] if how else "?"}・待ち受けの番号 {before} のまま・1 つ目は答える）'
+
+
+def second_server(srv, port2):
+    """ブラウザ版（app/server.py）の 2 つ目（同じ設定）: 動いている方の合言葉付きのタブを開いて（確かめは AUTOMAP_NO_OPEN＝開かない）0 で終わる・
+    --no-browser は開かずに 3・どちらも番号で待たない・1 つ目はそのまま答える → 段の中身の一言"""
+    need(port_free(port2), f'番号 {port2} が使われている（--port で替える）')
+    env = dict(srv.env if srv.env is not None else os.environ, AUTOMAP_TOKEN=TOKEN, AUTOMAP_NO_OPEN='1', PYTHONIOENCODING='utf-8')
+    cmd = [str(srv.py), str(srv.app / 'app' / 'server.py'), '--port', str(port2)]
+    t0 = time.time()
+    r = subprocess.run(cmd, cwd=str(srv.app), env=env, capture_output=True, timeout=120, creationflags=NO_WINDOW)
+    took = time.time() - t0
+    out = (r.stdout + r.stderr).decode('utf-8', 'replace')
+    need(r.returncode == 0 and f'127.0.0.1:{srv.port}/' in out, f'ブラウザ版の 2 つ目（同じ設定）: 終了コード {r.returncode}・{took:.0f} 秒: {out[-400:]}')
+    r = subprocess.run(cmd + ['--no-browser'], cwd=str(srv.app), env=env, capture_output=True, timeout=120, creationflags=NO_WINDOW)
+    need(r.returncode == 3, f'ブラウザ版の 2 つ目（--no-browser）: 終了コード {r.returncode}（3 のはず）: {(r.stdout + r.stderr).decode("utf-8", "replace")[-400:]}')
+    need(port_free(port2), f'ブラウザ版の 2 つ目が番号 {port2} で待っている')
+    srv.get('/api/setup/status', timeout=10)
+    return f'ブラウザ版の 2 つ目（同じ設定）は {took:.1f} 秒で終わった（動いている方の番号を開く・--no-browser は 3・番号 {port2} で待たない）'
+
+
 def window_replay(R, app, env, cfgp, level, diff, port, dbg):
     """窓のアプリ（起動用の exe → WebView2）で左下の欄のリプレイを確かめる → 段の中身の一言"""
     import base64
@@ -725,7 +824,7 @@ def window_replay(R, app, env, cfgp, level, diff, port, dbg):
     cfg = json.loads(cfgp.read_text(encoding='utf-8'))
     cfg['bl_replays'] = str(rp.parent)
     cfgp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
-    e = dict(env, AUTOMAP_TOKEN=TOKEN, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f'--remote-debugging-port={dbg}')
+    e = dict(env, AUTOMAP_TOKEN=TOKEN, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f'--remote-debugging-port={dbg} {WV2_ARGS}')
     subprocess.Popen([str(app / BE.EXE), '--port', str(port)], cwd=str(app), env=e)
     base = f'http://127.0.0.1:{port}'
     ws = fr = None
@@ -737,22 +836,35 @@ def window_replay(R, app, env, cfgp, level, diff, port, dbg):
         ws.js(f"location.href = {json.dumps(f'{base}/#rstest=real&song={q(SONG)}&k={TOKEN}')}; location.reload(); 1")
         ws.close()
         time.sleep(2)
-        t0, title = time.time(), ''
-        while time.time() - t0 < 180 and title != 'rstest real ok' and not title.startswith('rstest real ng'):
+        t0, title, vis = time.time(), '', []
+        # 終わりの題名は「rstest real ok」か、リプレイが開けなかった時の「rstest ready=false …」（replaypane.js の selfTest）。前は後者を待ち続けて
+        # 180 秒かかった（2026-11-26・ほかの作業と同時に流した 1 回目で、リプレイの窓が 60 秒で ready にならなかった・流し直すと 30 秒で通った
+        # ＝2026-12-06 の 2 回も同じ形＝窓が隠れていた見込み・上の WV2_ARGS）。待つ間に visibilityState を見ておく（落ちた時の訳）
+        while time.time() - t0 < 180 and not title.startswith('rstest '):
             with contextlib.suppress(Fail, OSError, ValueError):
                 if ws is None or ws.s.fileno() < 0:
                     page, _ = _wv_page(dbg, base, 30)
                     ws = _WS(page['webSocketDebuggerUrl'])
-                title = ws.js('document.title') or ''
+                title, v = ws.js("[document.title, document.visibilityState]") or ['', '']
+                title = title or ''
+                vis.append(v)
             time.sleep(0.5)
         out = ws.js("(document.getElementById('rstestOut') || {}).textContent || ''")
-        (R.logs / 'window-replay.txt').write_text(out, encoding='utf-8')
-        need(title == 'rstest real ok', f'#rstest=real が通らない（{title or "終わらない"}）: {out[:400]}')
+        hid = vis.count('hidden')
+        seen = f'画面の visibilityState: hidden {hid}／{len(vis)} 回（最後は {vis[-1] if vis else "-"}）'
+        if title != 'rstest real ok':
+            diag = _frame_diag(dbg)
+            (R.logs / 'window-replay.txt').write_text(f'{out}\n\n{seen}\nリプレイの窓の中: {diag}\n', encoding='utf-8')
+            why = (f'＝窓が隠れていた（{seen}）。隠れている間は BL のリプレイアプリが曲の音を読み込まず ready が来ない＝確かめの形の問題の見込み。'
+                   '窓を前に出したまま流し直すか、利用者が PC を使っている間は --no-window-replay' if hid else
+                   f'＝窓は隠れていなかった（{seen}）＝アプリの不具合の見込み')
+            need(False, f'#rstest=real が通らない（{title or "終わらない"}）{why}・リプレイの窓の中: {diag}: {out[:400]}')
+        (R.logs / 'window-replay.txt').write_text(f'{out}\n\n{seen}\n', encoding='utf-8')
         m1 = re.search(r'アプリで ([\d.]+) 秒へ: リプレイ=([\d.]+) S\.t=([\d.]+)', out)
-        need(m1 and abs(float(m1[2]) - float(m1[1])) < 0.1 and abs(float(m1[3]) - float(m1[1])) < 0.1, f'アプリで動かしてもリプレイが付いてこない: {out[:400]}')
+        need(m1 and abs(float(m1[2]) - float(m1[1])) < 0.1 and abs(float(m1[3]) - float(m1[1])) < 0.1, f'アプリで動かしてもリプレイが付いてこない（{seen}）: {out[:400]}')
         m2 = re.search(r'リプレイで 60 秒へ: S\.t=([\d.]+) リプレイ=([\d.]+)', out)
-        need(m2 and abs(float(m2[1]) - 60) < 0.1 and abs(float(m2[2]) - 60) < 0.1, f'リプレイで動かしてもアプリが付いてこない: {out[:400]}')
-        need('リプレイ再生中=true' in out and '止める: リプレイ再生中=false' in out, f'再生・停止がそろわない: {out[:400]}')
+        need(m2 and abs(float(m2[1]) - 60) < 0.1 and abs(float(m2[2]) - 60) < 0.1, f'リプレイで動かしてもアプリが付いてこない（{seen}）: {out[:400]}')
+        need('リプレイ再生中=true' in out and '止める: リプレイ再生中=false' in out, f'再生・停止がそろわない（{seen}）: {out[:400]}')
         # リプレイの窓（別のプロセスの iframe）と、本物のマウスの ▶
         _, ts = _wv_page(dbg, base, 10)
         ifr = next((t for t in ts if t.get('type') == 'iframe' and '/blr' in t.get('url', '')), None)
@@ -792,9 +904,10 @@ def window_replay(R, app, env, cfgp, level, diff, port, dbg):
         c3 = clock()
         need(c2 is not None and c3 is not None and abs(c3 - c2) < 0.05, f'もう一度 ▶ を押しても止まらない: {c2} → {c3}')
         (R.logs / 'window-replay.png').write_bytes(base64.b64decode(ws.call('Page.captureScreenshot', format='png')['data']))
+        second = second_launch(R, app, e, port, base)
         return (f'{org} の別のプロセス・アプリで {float(m1[1]):g} 秒へ → リプレイ {float(m1[2]):.3f}・リプレイで 60 秒へ → アプリ {float(m2[1]):.3f}・'
                 f'本物のマウスの ▶ で {c0:.1f} → {c1:.1f} 秒（WebAudio {states[-1]}）・もう一度で止まる・描く速さ リプレイ {f_rep}fps／アプリ {f_app}fps'
-                '（窓が隠れていると落ちる）・画面は logs/window-replay.png')
+                f'（窓が隠れていると落ちる）・画面は logs/window-replay.png・{second}')
     finally:
         for w in (ws, fr):
             if w:
@@ -816,6 +929,27 @@ def window_replay(R, app, env, cfgp, level, diff, port, dbg):
                     with contextlib.suppress(psutil.Error):
                         p.kill()
             time.sleep(0.5)
+
+
+BOX_LINE = '- 作り方: '   # 報告の作り方の行（automap/make_mark.LINE）
+
+
+def box_made(md):
+    """作り直しの報告の作り方の行が、同梱の手本の箱の表（data/melody-box.sqlite）を使った形か確かめる → 短い字（違えば Fail）"""
+    ln = next((x for x in (md or '').splitlines() if x.startswith(BOX_LINE)), '')
+    need(f'手本の箱（{BE.BOX_NAME}・' in ln and '--drum-map' in ln, f'作り直しが同梱の手本の箱の表を使っていない（作り方の行: {ln or "無い"}）')
+    return '作り方 ' + ln[len(BOX_LINE):][:80]
+
+
+def quiet_apply(srv, app):
+    """更新の差し替えを窓を出さずに（--quiet-apply・利用者が PC を使っている間の確かめ）: /api/update/apply の代わりに、同じ引数（app/update.py の
+    Updater.apply）＋ --quiet で、展開した新しい版の起動用の exe を起こしてからアプリを止める（差し替えの小さな窓と知らせを出さない）"""
+    new = app / '_update' / 'new' / BE.NAME / BE.EXE
+    need(new.is_file(), f'展開した新しい版の起動用の exe が無い: {new}')
+    (app / '_update' / 'applied.json').unlink(missing_ok=True)
+    subprocess.Popen([str(new), '--apply-update', '--target', str(app), '--pid', str(srv.proc.pid), '--no-launch', '--quiet'],
+                     cwd=str(new.parent), creationflags=0x00000008 | 0x00000200, close_fds=True)   # app/update._spawn と同じ（アプリと切り離す）
+    srv.stop()
 
 
 def cmd_release(a):
@@ -910,7 +1044,7 @@ def cmd_release(a):
         srv = Server('app', app / 'runtime' / 'python.exe', app, env, a.port, R.logs)
 
         # 4. まっさらな設定で起動
-        with R.step('まっさらな設定で起動') as s:
+        with R.step('まっさらな設定で起動（同じ設定の 2 つ目は動かない）') as s:
             st = srv.start()
             need(st['distributed'] and not st['as_dist'], f'配布物として動いていない: {st.get("distributed")}')
             need(st['need_setup'] and not st['work']['ok'], '作業フォルダを聞かない（まっさらなのに準備が済んでいる）')
@@ -918,11 +1052,15 @@ def cmd_release(a):
             need(lib['ok'] and lib.get('dist') and Path(lib['path']).resolve() == (app / 'data' / 'library-dist.sqlite').resolve(),
                  f'型のライブラリが同梱の物でない: {lib}')
             need(rt['ok'] and rt.get('bundled'), f'★を測る部品が同梱の物でない: {rt}')
+            bx = st.get('box') or {}
+            need(bx.get('ok') and bx.get('bundled') and bx.get('dist') and Path(bx['path']).resolve() == (app / 'data' / BE.BOX_NAME).resolve(),
+                 f'手本の箱の表が同梱の物でない: {bx}')
             need(not st['sep']['ok'] and st['sep'].get('kind') is None, f'音を分ける部品が入っていることになっている: {st["sep"]}')
             up = srv.get('/api/update/status')
             need(up['distributed'] and up['current'] == A, f'更新の状態: {up}')
             need(srv.get('/api/songs') == [], '曲の一覧が空でない')
-            s['note'] = f'型のライブラリ {lib.get("maps")} 曲・nlm-rating {rt.get("version")}'
+            two = second_server(srv, a.port + 7)   # 同じ設定でもう 1 つ（二重起動の守り）
+            s['note'] = f'型のライブラリ {lib.get("maps")} 曲・手本の箱の表 {bx.get("songs")} 曲（{bx.get("rows")} 行）・nlm-rating {rt.get("version")}・{two}'
 
         # 5. 作業フォルダ
         with R.step('作業フォルダを決める（日本語と空白の入った場所）') as s:
@@ -972,7 +1110,7 @@ def cmd_release(a):
             need(lib.get('available') and lib.get('dist'), f'型のライブラリが使えない: {lib.get("error")}')
             need(pr.get('title') == SONG and pr.get('covers'), f'音源の下見: 曲名 {pr.get("title")}・カバーの候補 {pr.get("covers")}')
             r = srv.post('/api/import/start', {'path': pr['path'], 'name': SONG, 'title': pr['title'], 'artist': pr.get('artist') or '',
-                                                'cover': pr['covers'][0], 'library': lib['default']})
+                                                'cover': pr['covers'][0], 'tough': 0})   # 基本設定＝量と難しさ（2026-11-28・前の型のライブラリは除いた）
             srv.wait_job(r['id'], timeout=3600, what='取り込み: ')
             out = work / 'out'
             need((out / file).exists() and (out / f'{SONG}.intent-s1.report.md').exists(), f'結果のファイル・報告が無い: {sorted(x.name for x in out.iterdir())}')
@@ -983,7 +1121,8 @@ def cmd_release(a):
             need(row.get('notes', 0) > 50, f'基準の難易度のノーツが少ない: {row}')
             rp = (out / f'{SONG}.intent-s1.report.md').read_text(encoding='utf-8')
             need('データベースが使えない' not in rp, '型のデータベースが使えなかった')
-            s['note'] = f'{base} {row["notes"]} ノーツ・{row.get("nps")}/秒・分けた音 {json.dumps(sep, ensure_ascii=False)[:160]}'
+            mk = box_made(rp)
+            s['note'] = f'{base} {row["notes"]} ノーツ・{row.get("nps")}/秒・分けた音 {json.dumps(sep, ensure_ascii=False)[:160]}・{mk}'
 
         with R.step(cd_name) as s:
             s['note'] = cd.wait() + f'（裏で {cd.took:.0f} 秒）'
@@ -999,7 +1138,8 @@ def cmd_release(a):
             # （コンパイルすると 20 秒ほどかかり、控えを足す・書き換える・build_embed.py の warm_flow）
             nb1 = flow_cache(app)
             need(nb1 == nb0, f'流れの計算をコンパイルした（控えが変わった: {sorted(set(nb1.items()) ^ set(nb0.items()))[:6]}）')
-            s['note'] = f'履歴 {len(before)} → {len(after["versions"])} 版・流れの計算はコンパイルしなかった（控え {len(nb1)} 個のまま）'
+            mk = box_made((work / 'out' / f'{SONG}.intent-s1.report.md').read_text(encoding='utf-8'))
+            s['note'] = f'履歴 {len(before)} → {len(after["versions"])} 版・流れの計算はコンパイルしなかった（控え {len(nb1)} 個のまま）・{mk}'
 
         # 9. ★
         with R.step('★（同梱の nlm-rating）') as s:
@@ -1065,6 +1205,7 @@ def cmd_release(a):
                     st = cs.start()
                     need(st['ready'] and not st['need_setup'], f'準備が揃っていない: {st["work"]} {st["sep"].get("missing")}')
                     need(Path(st['library']['path']).resolve().drive.upper() == cdir.drive.upper() and st['rating'].get('bundled'), f'同梱物: {st["library"]["path"]}')
+                    need(st['box'].get('bundled') and Path(st['box']['path']).resolve().drive.upper() == cdir.drive.upper(), f'手本の箱の表: {st["box"]}')
                     need(any(x['song'] == SONG for x in cs.get('/api/songs')), '曲の一覧にデモ曲が無い')
                 finally:
                     cs.stop()
@@ -1077,7 +1218,7 @@ def cmd_release(a):
         if a.no_window_replay:
             R.skip('窓のアプリでリプレイ', '--no-window-replay')
         else:
-            with R.step('窓のアプリ（起動用の exe → WebView2）で左下の欄のリプレイ（合成したリプレイ・同期・▶ で音・描く速さ）') as s:
+            with R.step('窓のアプリ（起動用の exe → WebView2）で左下の欄のリプレイ（合成したリプレイ・同期・▶ で音・描く速さ）・もう 1 回起動しても 2 つ目は開かない') as s:
                 s['note'] = window_replay(R, app, env, cfgp, levels / folder, base, a.port + 5, a.port + 6)
 
         if cdrive:
@@ -1104,9 +1245,12 @@ def cmd_release(a):
                 r = srv.post('/api/update/download')
                 srv.wait_job(r['id'], timeout=600, what='更新: ')
                 need((app / '_update' / 'new' / BE.NAME / BE.EXE).is_file(), '展開した新しい版が無い')
-                r = srv.post('/api/update/apply')
-                need(r.get('ok'), f'差し替えを始められない: {r}')
-                srv.stop()
+                if a.quiet_apply:
+                    quiet_apply(srv, app)
+                else:
+                    r = srv.post('/api/update/apply')
+                    need(r.get('ok'), f'差し替えを始められない: {r}')
+                    srv.stop()
                 logf = app / '_update' / 'apply.log'
                 t = time.time()
                 while time.time() - t < 180:
@@ -1176,6 +1320,7 @@ def main(argv=None):
     r.add_argument('--window', action='store_true', help='窓のアプリも確かめる（check_dist.py --window・画面に窓が出る）')
     r.add_argument('--no-c', action='store_true', help='C ドライブに写して起動するのを飛ばす')
     r.add_argument('--no-update', action='store_true', help='更新を飛ばす')
+    r.add_argument('--quiet-apply', action='store_true', help='更新の差し替えの小さな窓を出さない（起動用の exe を --quiet で・利用者が PC を使っている時）')
     r.add_argument('--no-window-replay', action='store_true', help='窓のアプリ（WebView2）で左下の欄のリプレイを確かめるのを飛ばす（画面に窓が出る）')
     r.add_argument('--port', type=int, default=8776, help='使う番号の頭（+1 配布元・+2 C ドライブ・+3 check_dist・+5 窓のアプリ（+25 リプレイの窓）・+6 WebView2 の CDP）')
     p = sub.add_parser('parts', help='音を分ける部品を parts/<種類>/ に入れる')
