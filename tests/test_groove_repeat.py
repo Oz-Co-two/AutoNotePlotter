@@ -58,6 +58,27 @@ def test_similar_rhythms_snap_to_a_common_type_and_odd_bars_are_kept():
     assert rep['moved'] == 1
 
 
+def _voc(beats):
+    return [rhythm.Onset(b, b, 'vocal', 0.9, 60.0, 0.3) for b in beats]
+
+
+def test_bars_do_not_snap_to_a_type_that_drops_clear_words(monkeypatch):
+    """はっきりした歌の打点が消える型には寄せない＝その小節だけ歌の入る型へ（2026-12-11）。ほかの小節は今まで通りの型に（足した型に引かれない）"""
+    four, sung = (0, 1, 2, 3), (0, 0.5, 1, 1.5, 2, 3)   # sung＝半拍の 0.5・1.5 も歌の言葉
+    mu = _mu(8, list(range(8)), list(range(8)))
+    pats = [four] * 3 + [sung, sung, (0, 1, 1.5, 2, 3), (0, 1, 1.5, 2, 3), four]
+    hits = lambda: _hits(mu['bars'], pats)
+    run = lambda ons: _bars_of(groove.regularize(hits(), mu, _secs(32), ons)[0], mu['bars'])
+    ons = {'vocal': _voc([h.beat for h in hits() if 12 <= h.beat < 24])}      # 3・4・5 小節目の打点は全部はっきりした歌
+    old = run({})                                   # 歌が分からない: 違い 0.45 以下＝全部が 4 打点の型に（歌の 0.5・1.5 が消える）
+    assert all(old[i] == four for i in range(8))
+    got = run(ons)
+    assert got[3] == got[4] == got[5] == sung       # 歌の小節は歌の入る型にそろう（リズムの種類を増やし過ぎない）
+    assert all(got[i] == four for i in (0, 1, 2, 6, 7))   # 歌でない小節は今まで通り（7 番目の小節は 6 番目と同じリズムでも歌でない）
+    monkeypatch.setattr(groove, 'KEEP_SUNG', False)
+    assert run(ons) == old
+
+
 def test_find_repeated_passages_and_avoid_user_ranges():
     acc = [0, 1, 2, 3, 9, 0, 1, 2, 3, 8, 0, 1]
     mel = [5, 6, 7, 8, -1, 5, 6, 9, 8, -1, 5, 6]   # 2 回目は歌の記号が 1 つ違う（3/4 が同じ）

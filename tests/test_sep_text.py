@@ -146,11 +146,17 @@ def test_app_translates_tool_text(app_lang, monkeypatch, tmp_path):
     assert c['missing'] == ['Not installed yet']
 
 
-def test_app_sep_state_in_english(app_lang, tmp_path):
+def test_app_sep_state_in_english(app_lang, tmp_path, monkeypatch):
     """準備の窓に出る音を分ける部品の様子（足りない物）も今の言語"""
     setup, cfg, user = app_lang
-    config.update({'lang': 'en', 'sep_dir': str(tmp_path / 'pack')}, cfg)
+    monkeypatch.setattr(setup, 'DEV_SEP', tmp_path / 'no-venv-sep' / 'python.exe')   # 開発の PC の .venv-sep を見ない
+    pack = tmp_path / 'pack'
+    config.update({'lang': 'en', 'sep_dir': str(pack)}, cfg)
+    st = setup.sep_state(config.load(cfg))   # 設定の sep_dir に何も無い＝入っていない（案内ファイル・開発の .venv-sep も無い）
+    assert st['missing'] == ['Not installed yet'] and st['kind'] is None
+    pack.mkdir()
+    (pack / 'state.json').write_text('{"variant": "cpu"}', encoding='utf-8')   # 入れかけ＝その置き場（道具の文を訳し直す）
     st = setup.sep_state(config.load(cfg))
-    assert st['missing'] == ['Not installed yet'] and st['kind'] == 'pack'
+    assert st['kind'] == 'pack' and st['missing'][0].startswith('The installation stopped partway')
     config.update({'lang': None}, cfg)
-    assert setup.sep_state(config.load(cfg))['missing'] == ['まだインストールしていない']
+    assert setup.sep_state(config.load(cfg))['missing'][0].startswith('インストールが途中で止まっている')

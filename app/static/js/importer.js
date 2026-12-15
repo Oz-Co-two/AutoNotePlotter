@@ -36,6 +36,11 @@ const canSet = j => hasWait(j) && j.state === 'running' && !j.settings_locked &&
 const needSet = j => canSet(j) && !j.settings;
 const atWait = j => !!j && j.state === 'running' && (j.steps || [])[j.step] === WAIT;
 const setShort = s => s ? (s.short || '') : '';
+// テンポが揺れている曲（app/importer.py の tempo_drift_note・2026-12-07）: j.tempo_drift＝揺れの幅（％）。取り込みは止めずに、基本設定・進み具合の窓と
+// 終わりの報告に目立つ形で出す（字は記録の行と同じキー・同じ字）
+const driftText = pct => '⚠ ' + th('srv.import.tempoDrift', 'テンポが揺れている曲です（区間ごとのテンポの幅 {pct}%・ライブ録音やテンポの変わる曲の疑い）。ANP は 1 つの BPM で作るので、途中からノーツが音と合わなくなります。',
+  {pct: Number(pct).toFixed(1)});
+function driftView(id, j) { const el = $(id), p = j && j.tempo_drift; el.hidden = !p; el.innerHTML = p ? driftText(p) : ''; }
 
 function build() {
   const d = document.createElement('div');
@@ -66,6 +71,7 @@ function build() {
     </section>
     <section id="impSet" hidden>
       <div id="impMini" class="impMini"></div>
+      <div id="impSetDrift" class="impWarn bad" hidden></div>
       <div class="impSetHead"><b>${th('imp.setHead', '基本設定: {btn}', {btn: BTN})}</b><span class="sub">${th('imp.setHeadSub', '最初の譜面の振りにくさと量の目安（後で上の「{btn}」の窓で変えられる・譜面の★はほぼノーツの量で決まる）', {btn: BTN})}</span></div>
       <div id="impLib"></div>
       <div class="impFoot"><span class="sub" id="impSetMsg"></span>
@@ -74,6 +80,7 @@ function build() {
     </section>
     <section id="impRun" hidden>
       <div id="impRunHead" class="impRunHead"></div>
+      <div id="impRunDrift" class="impWarn bad" hidden></div>
       <ol id="impSteps" class="impSteps"></ol>
       <div id="impLast" class="impLast"></div>
       <div id="impRunSet" class="impRunSet" hidden><span id="impRunSetText"></span><button id="impChange" hidden>${th('imp.change', '設定を変える')}</button></div>
@@ -401,6 +408,7 @@ function miniView(j) {   // 基本設定の窓の上の、段の進み具合（�
     : `<span class="sub impMiniLast">${escA(lastLine(j && j.log).slice(0, 120))}</span>`;
   $('impMini').innerHTML = `<div class="impMiniHead"><span>${th('imp.run.running', '{b}{song}{/b} を取り込んでいる', {song: job ? job.song : ''})}</span><span class="sub">${mmss(el)}</span>${note}</div>
     <ol class="impSteps mini">${stepsHTML(j)}</ol>`;
+  driftView('impSetDrift', j);
 }
 function runView(j) {
   const st = j ? j.state : 'running';
@@ -409,6 +417,7 @@ function runView(j) {
   $('impRunHead').innerHTML = (st === 'running' ? th('imp.run.running', '{b}{song}{/b} を取り込んでいる', sv) : st === 'done' ? th('imp.run.done', '{b}{song}{/b} を取り込んでできた', sv)
     : j && j.cancel ? th('imp.run.cancelled', '{b}{song}{/b} を取り込んでいたが、やめた', sv) : th('imp.run.failed', '{b}{song}{/b} を取り込んでいたが、失敗した', sv))
     + `<span class="sub">${mmss(el)}</span>`;
+  driftView('impRunDrift', j);
   $('impSteps').innerHTML = stepsHTML(j);
   const last = j ? lastLine(j.log) : '';
   $('impLast').textContent = st === 'done' ? '' : last.slice(0, 160);
@@ -470,12 +479,14 @@ async function poll() {
   }
 }
 async function finish(song, j, quiet) {
-  const report = j && j.report;
+  const report = j && j.report, drift = j && j.tempo_drift;
   job = null; J = null; P = null;
   try { await A.loadSongs(); await A.openSong(song); }
   catch (e) { A.status(tf('imp.openFail', '取り込んだ曲を開けなかった: {err}', {err: e.message}), true); return; }
   close();
-  if (report && !quiet) A.showReport(tf('imp.reportTitle', '「{song}」を取り込んだ（最初の譜面）', {song}), A.reportHTML(report));
+  // テンポが揺れている曲は、取り込みの窓を閉じていても報告の窓を出して頭に知らせる（見落とさない）
+  if ((report && !quiet) || drift) A.showReport(tf('imp.reportTitle', '「{song}」を取り込んだ（最初の譜面）', {song}),
+    (drift ? `<div class="impWarn bad">${driftText(drift)}</div>` : '') + (report ? A.reportHTML(report) : ''));
 }
 async function cancel() {
   if (!job || job.fake || !confirm(tf('imp.cancelAsk', '「{song}」の取り込みをやめますか？（済んだ段の結果は残り、次に同じ名前で取り込むと使い回す）', {song: job.song}))) return;
@@ -485,7 +496,7 @@ async function cancel() {
 
 // 確かめ用（見えない Edge）: 本物の取り込みをせず、作り物の取り込みで基本設定の窓を出す。#iwtest＝曲の解析の途中・
 // #iwtest=wait＝解析が済んで待っている（上のボタンが目立つ形）・#iwtest=ok＝少し後に「この設定で作る」を押して進み具合へ・
-// #iwtest=bg＝音を分けている間に曲の解析も裏で動いている（段の印が 2 つ ●・題名に段ごとの印）。
+// #iwtest=bg＝音を分けている間に曲の解析も裏で動いている（段の印が 2 つ ●・題名に段ごとの印）・&drift=7.4＝テンポが揺れている曲の知らせ。
 // 初めの値・決めた物は題名に（--dump-dom で読む）。サーバーには何も送らない（ブラウザに覚える初めの値だけは書く）
 function fakeTest(kind) {
   const now = Date.now() / 1000, at = kind === 'wait' ? 3 : kind === 'bg' ? 0 : 1;
@@ -496,6 +507,8 @@ function fakeTest(kind) {
   if (at === 3) log.push('== ' + STEP.proj, '元のプロジェクト: こだま.nlmf（マーカー 14）', '== ' + WAIT, '基本設定（量と難しさ）を待っている（取り込みの窓で「この設定で作る」）');
   FAKE = {id: 'iwtest', kind: 'import', song: 'こだま（確かめ）', state: 'running', steps: STEPS, step: at, started: now - (at === 3 ? 108 : at ? 41 : 18), log: log.join('\n') + '\n'};
   if (kind === 'bg') FAKE.bg = {[STEP.ana]: 'running'};
+  const dm = location.hash.match(/&drift=([\d.]+)/);   // &drift=7.4＝テンポが揺れている曲の知らせ（基本設定の窓・=ok の後の進み具合）
+  if (dm) FAKE.tempo_drift = +dm[1];
   job = {id: FAKE.id, song: FAKE.song, fake: true}; J = FAKE;
   badge(FAKE);
   openSettings(true).then(() => {

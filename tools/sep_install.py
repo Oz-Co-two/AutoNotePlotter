@@ -30,9 +30,16 @@ PyTorch と Demucs はこちらでは配らず、利用者の PC が公式の置
   state.json     段ごとの進み（止めても続きから）
   installed.json 入れ終わった印（variant・版・入れた日・確かめの結果）
   install.log    pip と確かめの記録
+  use.lock       パックの鍵（入れる・消す・分ける間・下の「両アプリ共通の約束」）
 
-使い方（関数）: detect_gpu()・plan(dir, variant)・check(dir[, ng])・set_ng(variant, ng)・install(dir, variant, runtime, progress, cancel)・
-  verify(dir)・python_exe(dir)・run_env(dir[, os.environ])。分ける時は python_exe(dir) で tools/separate.py を、環境変数に run_env(dir) を足して動かす。
+NLM（Non-Linear Mapper）と同じパックを 1 つだけ置いて一緒に使う（2026-12-13 利用者・節「両アプリ共通の約束」＝案内ファイル・鍵）。
+その節は NLM の separator/sep_install.py と同じ字に保つ（写し合う・tests/test_sep_shared.py が NLM_ROOT のある時に比べる）。一覧（FILES・
+WEIGHTS・MIN_VERSIONS ほか）も NLM と同じ版にそろえる（片方で上げたら同じ日にもう片方も）。NLM の一覧にだけ埋め込み用の Python（FILES['python']）がある
+（ANP は配布物の runtime/ から作る）。
+
+使い方（関数）: detect_gpu()・plan(dir, variant[, gpu])・check(dir[, ng])・set_ng(variant, ng)・install(dir, variant, runtime, progress, cancel[, gpu, app])・
+  verify(dir[, log, cancel])・remove(dir[, app])・python_exe(dir)・run_env(dir[, os.environ])。分ける時は python_exe(dir) で tools/separate.py を、
+  環境変数に run_env(dir) を足して動かす（その間はパックの鍵 PackLock(dir).acquire('separate', app) を持つ）。
   check は起動のたびに（40ms ほど・torch を読まない）。別の種類へ入れ替える途中で止めた時は ok のまま resume に途中の種類が出る。
   版の 2 段（2026-11-03 利用者）: 一覧（FILES）＝このアプリの版で動作を確かめた組＝おすすめ。入っている版が違っても、MIN_VERSIONS 以上で
   NG（ng＝使ってはいけない版・配布元の update.json から app/update.py が設定に控えた物）でなければ止めない（stage 'recommended'）。
@@ -40,16 +47,18 @@ PyTorch と Demucs はこちらでは配らず、利用者の PC が公式の置
   そのものに NG が入っていれば、部品を入れ直しても直らない（app_update＝アプリの更新が要る・set_ng）。install は違う部品だけ取り直す
   （上げるのも下げるのも同じ道）。
 使い方（コマンド）:
-  python tools/sep_install.py plan|check|install|verify|gpu --dir <dir> [--variant cu128|cu126|cpu] [--runtime <埋め込み用の Python>]
-         [--offline] [--json] [--ng <NG の JSON か、そのファイル>]
+  python tools/sep_install.py plan|check|install|verify|remove|gpu --dir <dir> [--variant cu128|cu126|cpu] [--runtime <埋め込み用の Python>]
+         [--offline] [--json] [--ng <NG の JSON か、そのファイル>] [--app <鍵に書くアプリの名前（anp・nlm）>]
   install --json は1行に1つの JSON（progress と同じ形）、最後に {"stage": "done", …} か {"error": "…"}（終わりの値 1）。
   開発用: python tools/sep_install.py lock [--write]（公式の置き場から FILES・WEIGHTS の一覧を作り直す＝版を上げる時。
          入れた後の大きさ SIZES は実際に入れて測り直す）
 """
 import argparse
 import concurrent.futures
+import contextlib
 import csv
 import ctypes
+import errno
 import hashlib
 import json
 import os
@@ -284,6 +293,8 @@ TEXT = {
     'sep.err.busy': ('同じインストール先に、別のところからインストールしている途中です（終わるのを待つか、そちらを止めてください）',
                      'Another installation into the same location is in progress (wait for it to finish, or stop it)'),
     'sep.err.lockFile': ('{path} を作れない', 'Cannot create {path}'),
+    'sep.err.packBusy': ('ほかのアプリ（{app}）が部品を使っている途中です（{what}）。終わるのを待ってください',
+                         'Another app ({app}) is using the components ({what}). Wait for it to finish'),
     'sep.cancelled': ('一時停止した（次に「続きからインストールする」と、済んだ所から再開する）',
                       'Paused (next time, “Resume installation” continues from where it stopped)'),
     'sep.stopped': ('止めた（次に「続きからインストールする」と、済んだ所を飛ばして続ける）',
@@ -293,6 +304,7 @@ TEXT = {
                      'A downloaded file is damaged ({file}). It was damaged in transfer, or the file at the download source changed. '
                      'Press “Install” again (if it keeps failing, update the app)'),
     'sep.err.notEmbed': ('埋め込み用の Python ではない（{dir} に python3XX.zip が無い）', 'This is not an embeddable Python (no python3XX.zip in {dir})'),
+    'sep.err.diskFull': ('空き容量が足りなくなった（{path}）。空きを作ってから「続きからインストールする」', 'Ran out of free space ({path}). Free up space, then resume the installation'),
     'sep.prog.copy': ('{dir} をコピーする', 'Copying {dir}'),
     'sep.prog.venv': ('{dir} から venv を作る（開発の PC）', 'Making a venv from {dir} (development PC)'),
     'sep.err.venv': ('パック専用の Python（venv）を作れない: {err}', 'Cannot create the Python (venv) for the pack: {err}'),
@@ -375,6 +387,8 @@ TEXT = {
     'sep.cli.hNg': ('check: 使ってはいけない版（update.json の ng の形の JSON か、そのファイル）',
                     'check: versions that must not be used (JSON in the ng form of update.json, or its file)'),
     'sep.cli.badNg': ('--ng を読めない: {err}', 'Cannot read --ng: {err}'),
+    'sep.cli.hApp': ('install・remove: パックの鍵（use.lock）に書くアプリの名前（英小文字・数字・-。既定は tool）',
+                     'install, remove: the app name written to the pack lock (use.lock) (lowercase letters, digits, -; default: tool)'),
     'sep.cli.needDir': ('--dir が要る', '--dir is required'),
     'sep.cli.why.diff': ('違う版', 'different version'),
     'sep.cli.why.older': ('最低の版より古い', 'older than the minimum version'),
@@ -598,12 +612,13 @@ def _open(url, headers=None, method=None, timeout=30):
 
 
 def _clean_env(base=None):
-    """子のプロセスに渡す環境（ほかの Python・pip の設定を混ぜない）"""
+    """子のプロセスに渡す環境（ほかの Python・pip の設定を混ぜない。呼んだアプリが PyInstaller の exe なら、その設定（_PYI_*・
+    PYINSTALLER_*・_MEIPASS2）も渡さない）"""
     env = dict(os.environ if base is None else base)
     for k in list(env):
         ku = k.upper()
-        if ku in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONEXECUTABLE', 'VIRTUAL_ENV', '__PYVENV_LAUNCHER__') \
-                or ku.startswith('PIP_'):
+        if ku in ('PYTHONHOME', 'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONEXECUTABLE', 'VIRTUAL_ENV', '__PYVENV_LAUNCHER__', '_MEIPASS2') \
+                or ku.startswith(('PIP_', '_PYI_', 'PYINSTALLER_')):
             del env[k]
     env['PIP_CONFIG_FILE'] = os.devnull       # 利用者の pip.ini に頼らない（--isolated と二重）
     env['PYTHONNOUSERSITE'] = '1'
@@ -881,6 +896,16 @@ def _items(v, runtime=None):
     ]
 
 
+def sizes(v, runtime=None):
+    """種類 v の大きさ（ネット・ディスクを見ない）→ {'download', 'install', 'peak'}。peak＝入れている途中で一番多く使う量
+    （入れ終わりの大きさ＋wheel・埋め込み用の Python の zip＝入れ終わるまで残す。重みは取った物をそのまま置く）"""
+    _check_variant(v)
+    items = _items(v, runtime)
+    install_bytes = sum(i['install'] for i in items)
+    return {'download': sum(i['download'] for i in items), 'install': install_bytes,
+            'peak': install_bytes + sum(i['download'] for i in items if i['key'] in ('python', 'torch', 'libs', 'pip'))}
+
+
 def _head(url, timeout):
     with _open(url, method='HEAD', timeout=timeout) as r:
         n = r.headers.get('Content-Length')
@@ -915,10 +940,11 @@ def _path_problem(d):
     return None
 
 
-def plan(dir, variant=None, online=True, runtime=None):
-    """入れる前の予告（大きさ・場所・何に使うか）。online=True ならネットで大きさを確かめる（短いタイムアウト・だめなら一覧の値）"""
+def plan(dir, variant=None, online=True, runtime=None, gpu=None):
+    """入れる前の予告（大きさ・場所・何に使うか）。online=True ならネットで大きさを確かめる（短いタイムアウト・だめなら一覧の値）。
+    gpu＝detect_gpu() の答え（呼ぶ側が覚えている物・None なら見る）"""
     d = Path(dir).resolve()
-    gpu = detect_gpu()
+    gpu = gpu or detect_gpu()
     v = variant or gpu['variant']
     _check_variant(v)
     items = _items(v, runtime)
@@ -945,10 +971,8 @@ def plan(dir, variant=None, online=True, runtime=None):
             for u in bad:
                 warnings.append(Msg('sep.plan.sizeDiff', file=u.rsplit('/', 1)[-1]))
             estimated = any(n is None for n in got.values())
-    install_bytes = sum(i['install'] for i in items)
-    download_bytes = sum(i['download'] for i in items)
-    # 一番多く使う時: 入れ終わりの大きさ＋wheel（入れ終わるまで残す。重みは取った物をそのまま置く）
-    peak = install_bytes + sum(i['download'] for i in items if i['key'] in ('torch', 'libs', 'pip'))
+    sz = sizes(v, runtime)
+    install_bytes, download_bytes, peak = sz['install'], sz['download'], sz['peak']
     used = _du(d) if d.exists() else 0
     need = max(0, peak - used) + MARGIN
     free = _free_bytes(d)
@@ -1024,7 +1048,7 @@ def _resume_info(d, st):
     total = 0
     if v in VARIANTS and f'torch-{v}' in FILES:
         dl = Path(d) / 'downloads'
-        for f in _wheels(v):
+        for f in _wheels(v) + ([FILES['python']] if 'python' in FILES else []):
             total += f['size']
             for p in (dl / f['file'], dl / (f['file'] + '.part')):
                 if p.exists():
@@ -1257,6 +1281,310 @@ def check(dir, ng=None):
     return res
 
 
+# ---------------------------------------------------------------- 両アプリ共通の約束（案内ファイル・鍵・2026-12-13）
+# NLM と ANP（Auto Note Plotter）は同じパック（この道具が入れる物）を 1 つだけ置いて一緒に使う（docs/開発メモ/打点.md「ANP と共通の部品」）。
+# - 案内ファイル: 使う人ごとの置き場の中立の名前のフォルダ <LOCALAPPDATA>/StemSeparatorPack/pack.json（shared_dir）に、パックの置き場と、
+#   その置き場のアプリ（nlm・anp）を書く。先に入れたアプリが書き、もう片方はそれを読んで同じパックを使う。ファイル由来＝信用しない
+#   （読む時は read_pointer を必ず通す: 形・大きさ・ドライブ名から始まる絶対パス・そこに入れ終わったパックがあるか）。
+# - 鍵: パックの中の use.lock（PackLock）。入れる・消す・分ける間は持ち、もう片方は待つ（入れる・消すは断る）。OS の鍵なので、
+#   持ったまま落ちても OS が外す。前からの install.lock（PID・この鍵を知らない版の道具も書く）も「使っている」に数える（lock_holder）。
+# 両アプリはこの節を同じに保つ（ANP はこの道具を写せば使える）。どちらのアプリのコードも読み込まない（標準の部品だけ）。
+
+SHARE_NAME = 'StemSeparatorPack'     # 案内ファイルのフォルダの名前（どちらのアプリの名前でもない）
+POINTER = 'pack.json'                # 案内ファイル
+POINTER_FORMAT = 1                   # 形の版（項目を足すだけなら上げない＝読む側は知らない項目を無視する。読めない形に変える時だけ上げる）
+POINTER_MAX = 16 * 1024              # 読む大きさの上限（超えたら読まない）
+USE_LOCK = 'use.lock'                # パックの中の鍵のファイル
+LOCK_AT = 1 << 20                    # 鍵を掛ける所（中身より先の 1 バイト＝ほかのプロセスが頭の持ち主の様子を読める）
+LOCK_INFO = 1024                     # 頭の持ち主の様子の大きさ（空白で埋める）
+LOCK_WHAT = ('install', 'remove', 'separate')
+_APP = re.compile(r'[a-z0-9][a-z0-9-]{0,19}')   # アプリの名前（nlm・anp・道具をコマンドで動かした時は tool）
+
+
+def shared_dir(base=None):
+    """案内ファイルの置き場（base＝LOCALAPPDATA の代わり）"""
+    base = base or os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData' / 'Local')
+    return Path(base) / SHARE_NAME
+
+
+def local_abs(p):
+    """ドライブ名から始まる絶対パス（C:\\…）か。字面だけで見る＝ファイルシステムに触れない（UNC は触るだけでその PC へ認証を送る）。
+    UNC・デバイスパス（\\\\?\\ 等）・\\ から始まる・相対・C:foo・長すぎる（400 字）は False"""
+    if not isinstance(p, str) or not p or len(p) > 400 or '\0' in p:
+        return False
+    s = p.replace('/', '\\')
+    return len(s) >= 3 and s[0].isascii() and s[0].isalpha() and s[1] == ':' and s[2] == '\\'
+
+
+def same_dir(a, b):
+    """2 つの置き場が同じか（字面・大文字と小文字・区切りをそろえて比べる）"""
+    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
+
+
+def pack_info(dir):
+    """入れ終わったパックの印（installed.json）→ dict か None（無い・大きすぎる・形が違う）。版が今の一覧と合うかは見ない（check で見る）"""
+    p = Path(dir) / 'installed.json'
+    try:
+        if p.stat().st_size > 256 * 1024:
+            return None
+        inst = json.loads(p.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    if not (isinstance(inst, dict) and type(inst.get('format')) is int and isinstance(inst.get('lock'), str)
+            and inst['lock'].startswith('torch') and isinstance(inst.get('variant'), str)):
+        return None
+    return inst
+
+
+def is_pack(dir):
+    """dir（ドライブ名から始まる絶対パス）に入れ終わったパックがあるか（印とパックの Python）。check より軽い（大きさを読まない）"""
+    return local_abs(str(dir)) and pack_info(dir) is not None and python_exe(dir).is_file()
+
+
+def _pointer_raw(sdir):
+    """案内ファイルの中身（形だけ確かめた物・置き場にパックがあるかは見ない）→ {'dir', 'app', 'variant', 'written_at'} か None"""
+    p = Path(sdir) / POINTER
+    try:
+        if p.stat().st_size > POINTER_MAX:
+            return None
+        o = json.loads(p.read_bytes().decode('utf-8-sig'))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(o, dict) or type(o.get('format')) is not int or o['format'] != POINTER_FORMAT:
+        return None
+    d, app = o.get('dir'), o.get('app')
+    if not local_abs(d) or not (isinstance(app, str) and _APP.fullmatch(app)):
+        return None
+    v = o.get('variant')
+    at = o.get('written_at')
+    return {'dir': os.path.normpath(d), 'app': app, 'variant': v if v in VARIANTS else None,
+            'written_at': at[:30] if isinstance(at, str) else None}
+
+
+def read_pointer(sdir):
+    """案内ファイル → {'dir', 'app', 'variant', 'written_at'} か None（無い・壊れている・形の版が違う・大きすぎる・置き場がドライブ名から
+    始まる絶対パスでない・そこに入れ終わったパックが無い＝古い案内）。ファイル由来＝読む側は必ずこれを通す"""
+    o = _pointer_raw(sdir)
+    return o if o and is_pack(o['dir']) else None
+
+
+def _replace_retry(tmp, p, wait=5.0):
+    """os.replace。相手が読んでいる最中で断られた（PermissionError）時は wait 秒までやり直す"""
+    end = time.monotonic() + wait
+    while True:
+        try:
+            os.replace(tmp, p)
+            return
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
+
+
+def write_pointer(sdir, dir, app, variant=None):
+    """案内ファイルを書く（一時ファイルに書いてから置き換える＝書きかけを読ませない）。dir＝ドライブ名から始まる絶対パス・app＝nlm・anp 等。
+    書く時: パックを入れ終わった時（案内が無い・古い・自分の置き場を指している時だけ＝ほかのパックを指す案内は上書きしない）・
+    案内が無いのに相手のアプリの設定でパックを見つけた時"""
+    if not local_abs(str(dir)) or not (isinstance(app, str) and _APP.fullmatch(app)):
+        raise ValueError(f'bad pointer: {dir!r} {app!r}')
+    s = Path(sdir)
+    s.mkdir(parents=True, exist_ok=True)
+    o = {'format': POINTER_FORMAT, 'dir': os.path.normpath(str(dir)), 'app': app, 'variant': variant if variant in VARIANTS else None,
+         'written_at': _now()}
+    tmp = s / f'{POINTER}.{os.getpid()}-{time.monotonic_ns() % 10 ** 9}.tmp'
+    try:
+        tmp.write_text(json.dumps(o, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+        _replace_retry(tmp, s / POINTER)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def drop_pointer(sdir, dir):
+    """案内ファイルが dir を指していれば消す（パックを消した時）→ 消したか"""
+    o = _pointer_raw(sdir)
+    if not o or not same_dir(o['dir'], dir):
+        return False
+    try:
+        (Path(sdir) / POINTER).unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _os_lock(fd):
+    """OS の鍵を掛ける（待たない）→ 取れた True・ほかが持っている False。鍵の仕組みが無い・思わぬ失敗は OSError"""
+    if os.name == 'nt':
+        import msvcrt
+        os.lseek(fd, LOCK_AT, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError as e:
+            if e.errno in (errno.EACCES, errno.EDEADLOCK):
+                return False
+            raise
+    import fcntl
+    try:
+        fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, LOCK_AT)
+        return True
+    except OSError as e:
+        if e.errno in (errno.EACCES, errno.EAGAIN):
+            return False
+        raise
+
+
+def _os_unlock(fd):
+    if os.name == 'nt':
+        import msvcrt
+        os.lseek(fd, LOCK_AT, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.lockf(fd, fcntl.LOCK_UN, 1, LOCK_AT)
+
+
+def _open_lock(p, create):
+    return os.open(p, os.O_RDWR | (os.O_CREAT if create else 0) | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOINHERIT', 0), 0o600)
+
+
+class PackLock:
+    """パックを使っている印（入れる・消す・分ける間に持つ）。<パック>/use.lock を開いたまま、中身より先（LOCK_AT）の 1 バイトに OS の鍵を掛ける
+    （持ったまま落ちても OS が外す）。頭の LOCK_INFO バイトに持ち主の様子 {app, what, pid, since}（ほかのプロセスが読む・lock_holder）。
+    口は子のプロセスに受け継がない。同じプロセスの中でも、別の PackLock とは取り合う（Windows の鍵は開いた口ごと）"""
+
+    def __init__(self, dir):
+        self.path = Path(dir) / USE_LOCK
+        self.fd = None
+        self.held = False
+
+    def acquire(self, what, app=None):
+        """1 回だけ試す（待たない）→ True（取れた）・False（ほかが持っている）。鍵のファイルを作れない・鍵の仕組みが無い時は
+        守りなしで True（入れる・消すは、その後の書き込みで失敗する＝今までどおり）"""
+        if self.held:
+            return True
+        try:
+            fd = _open_lock(self.path, True)
+        except OSError:
+            self.held = True
+            return True
+        try:
+            os.set_inheritable(fd, False)
+            got = _os_lock(fd)
+        except OSError:
+            os.close(fd)
+            self.held = True
+            return True
+        if not got:
+            os.close(fd)
+            return False
+        self.fd, self.held = fd, True
+        info = {'app': app if isinstance(app, str) and _APP.fullmatch(app) else 'tool', 'what': what if what in LOCK_WHAT else None,
+                'pid': os.getpid(), 'since': _now()}
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, json.dumps(info).encode('utf-8')[:LOCK_INFO].ljust(LOCK_INFO, b' '))
+        except OSError:
+            pass   # 様子を書けなくても鍵は持つ（相手には持ち主が分からないだけ）
+        return True
+
+    def release(self):
+        """鍵を外す（何度呼んでもよい）。Windows では鍵のファイルも消す（ほかのプロセスが開いている時は Windows が断る＝そのまま残す・害は無い）"""
+        fd, self.fd, self.held = self.fd, None, False
+        if fd is None:
+            return
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.write(fd, b'{}'.ljust(LOCK_INFO, b' '))   # 持ち主の様子を消す
+        except OSError:
+            pass
+        try:
+            _os_unlock(fd)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        if os.name == 'nt':
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.release()
+
+
+def _lock_info(p):
+    try:
+        with open(p, 'rb') as f:
+            raw = f.read(LOCK_INFO)
+        o = json.loads(raw.decode('utf-8').strip() or 'null')
+    except (OSError, ValueError, UnicodeDecodeError):
+        return {}
+    if not isinstance(o, dict):
+        return {}
+    app, what, pid = o.get('app'), o.get('what'), o.get('pid')
+    return {'app': app if isinstance(app, str) and _APP.fullmatch(app) else None, 'what': what if what in LOCK_WHAT else None,
+            'pid': pid if type(pid) is int else None}
+
+
+def install_holder(dir):
+    """前からの install.lock（PID・この鍵を知らない版の道具も入れる間に書く）をほかの生きているプロセスが持っているか → 様子か None"""
+    try:
+        pid = int((Path(dir) / 'install.lock').read_text().strip() or 0)
+    except (OSError, ValueError):
+        pid = 0
+    if pid and pid != os.getpid() and _alive(pid):
+        return {'app': None, 'what': 'install', 'pid': pid}
+    return None
+
+
+def lock_holder(dir):
+    """ほかがパックを使っているか → {'app', 'what', 'pid'}（分からない所は None）か None。use.lock の鍵（試しに掛けてすぐ外す）と、
+    前からの install.lock（install_holder）を見る。同じプロセスの中の別の PackLock が持っている鍵も「ほか」に見える＝呼ぶ側が
+    自分の仕事を先に見る（自分が鍵を持った後に、鍵を知らない道具だけを見るのは install_holder）。置き場が無ければ None（何も作らない）"""
+    p = Path(dir) / USE_LOCK
+    if p.exists():
+        try:
+            fd = _open_lock(p, False)
+        except OSError:
+            fd = None
+        if fd is not None:
+            try:
+                try:
+                    got = _os_lock(fd)
+                except OSError:
+                    got = True
+                if got:
+                    try:
+                        _os_unlock(fd)
+                    except OSError:
+                        pass
+                else:
+                    return _lock_info(p)
+            finally:
+                os.close(fd)
+    return install_holder(dir)
+
+
+@contextlib.contextmanager
+def hold(dir, what, app=None):
+    """鍵を持って動く（取れなければ SepInstallError＝sep.err.packBusy・待たない）。入れる・消すが使う"""
+    lk = PackLock(dir)
+    if not lk.acquire(what, app):
+        h = lock_holder(dir) or {}
+        raise SepInstallError(Msg('sep.err.packBusy', app=h.get('app') or '?', what=h.get('what') or '?'))
+    try:
+        yield lk
+    finally:
+        lk.release()
+
+
 # ---------------------------------------------------------------- 入れる
 
 class _Reporter:
@@ -1366,6 +1694,22 @@ def _check_cancel(cancel):
         raise Cancelled(Msg('sep.cancelled'))
 
 
+def _wait(sec, cancel):
+    """sec 秒待つ（待つ間も取り消しを確かめる）"""
+    end = time.monotonic() + sec
+    while True:
+        _check_cancel(cancel)
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(0.2, left))
+
+
+def disk_full(e):
+    """空き容量が足りない OSError か（ENOSPC・Windows の ERROR_DISK_FULL 112・ERROR_HANDLE_DISK_FULL 39）"""
+    return isinstance(e, OSError) and (e.errno == errno.ENOSPC or getattr(e, 'winerror', None) in (39, 112))
+
+
 def _download(url, part, size, cb, cancel, tries=6):
     """Range で続きから取る（part に足す）。size まで取れたら返る"""
     part.parent.mkdir(parents=True, exist_ok=True)
@@ -1405,10 +1749,10 @@ def _download(url, part, size, cb, cancel, tries=6):
                 raise SepInstallError(_net_error(e, url)) from e
             err = e
         except (urllib.error.URLError, OSError, TimeoutError) as e:   # ConnectionResetError・IncompleteRead 等
-            if isinstance(e, Cancelled):
-                raise
+            if disk_full(e):      # 書けない＝やり直しても同じ（ネットの失敗にしない）
+                raise SepInstallError(Msg('sep.err.diskFull', path=part.parent)) from e
             err = e
-        time.sleep(min(2 ** i, 15))
+        _wait(min(2 ** i, 15), cancel)
     raise SepInstallError(_net_error(err, url))
 
 
@@ -1422,7 +1766,7 @@ def _fetch_verified(f, dst, dl, rep, cancel, base_done, total, stage='download')
         big = f['size'] > 50e6 and stage == 'download'     # 重み（84MB）は重みの段のまま確かめる
         if big:
             rep('hash', 0, f['size'], f['file'], force=True)
-        digest = _sha256(part, (lambda n: rep('hash', n, f['size'], f['file'])) if big else None)
+        digest = _sha256(part, (lambda n: (_check_cancel(cancel), rep('hash', n, f['size'], f['file']))) if big else None)
         if digest == f['sha256'] and part.stat().st_size == f['size']:
             dst.parent.mkdir(parents=True, exist_ok=True)
             os.replace(part, dst)
@@ -1534,8 +1878,10 @@ def _run_pip(d, files, rep, cancel, total_bytes, base_bytes, log):
                 time.sleep(0.3)
                 if time.monotonic() - last > 1.5:     # 進み＝site-packages の増え方（torch は 1 万ファイル余り＝数え直しは間をあける）
                     last = time.monotonic()
-                    rep('pip', min(total_bytes, max(0, _du(site) - base_bytes)), total_bytes,
-                        ', '.join(f['name'] for f in files)[:80])
+                    names = ', '.join(f['name'] for f in files)
+                    if len(names) > 80:   # 名前の途中・読点で切らない（区切りで切って「…」）
+                        names = names[:80].rsplit(', ', 1)[0] + ', …'
+                    rep('pip', min(total_bytes, max(0, _du(site) - base_bytes)), total_bytes, names)
         except BaseException:
             if p.poll() is None:
                 p.kill()
@@ -1579,8 +1925,9 @@ print("SEPCHECK " + json.dumps(r))
 '''
 
 
-def verify(dir, log=None):
-    """入れた部品で試しに動かす（パックの Python で torch・demucs を読み、ネット無しで重みを読み、2 秒の音を分ける）→ dict"""
+def verify(dir, log=None, cancel=None, timeout=900):
+    """入れた部品で試しに動かす（パックの Python で torch・demucs を読み、ネット無しで重みを読み、2 秒の音を分ける）→ dict。
+    cancel()＝True で子のプロセスを止めて Cancelled"""
     d = Path(dir).resolve()
     py = python_exe(d)
     if not py.exists():
@@ -1592,8 +1939,16 @@ def verify(dir, log=None):
     t0 = time.time()
     p = _popen([str(py), '-I', '-c', VERIFY, MODEL], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
                errors='replace', env=env)
+    end = time.monotonic() + timeout
     try:
-        out, err = p.communicate(timeout=900)
+        while True:
+            try:
+                out, err = p.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:   # 待ち直しても出力は失われない（subprocess の説明）
+                _check_cancel(cancel)
+                if time.monotonic() > end:
+                    raise SepInstallError(Msg('sep.err.verify', err=f'timeout {timeout}s', hint=''))
     except BaseException:
         p.kill()
         p.wait()
@@ -1625,15 +1980,17 @@ def verify(dir, log=None):
     return res
 
 
-def install(dir, variant=None, runtime=None, progress=None, cancel=None):
+def install(dir, variant=None, runtime=None, progress=None, cancel=None, gpu=None, app=None):
     """段ごとに入れる（止めても次に呼べば済んだ段を飛ばして続きから）→ installed.json の中身。
-    progress(dict)＝{'stage', 'label', 'done', 'total', 'msg', 'step', 'steps'}・cancel()＝True で止める（Cancelled）"""
+    progress(dict)＝{'stage', 'label', 'done', 'total', 'msg', 'step', 'steps'}・cancel()＝True で止める（Cancelled）・
+    gpu＝detect_gpu() の答え（呼ぶ側が覚えている物・None なら見る）・app＝鍵（use.lock）に書くアプリの名前（ほかが使っていれば sep.err.packBusy）"""
     d = Path(dir).resolve()
     d.mkdir(parents=True, exist_ok=True)
     rep = _Reporter(progress)
-    v = variant or detect_gpu()['variant']
+    gpu = gpu or (None if variant else detect_gpu())
+    v = variant or gpu['variant']
     _check_variant(v)
-    with _Lock(d):
+    with hold(d, 'install', app), _Lock(d):
         inst = _read_json(d / 'installed.json')
         if inst and inst.get('variant') == v and check(d)['stage'] == 'none':   # おすすめの更新（違う版）がある時は入れ替える
             rep('done', 1, 1, Msg('sep.prog.already'), force=True)
@@ -1642,7 +1999,7 @@ def install(dir, variant=None, runtime=None, progress=None, cancel=None):
         drop_mark = lambda: (d / 'installed.json').unlink(missing_ok=True)   # noqa: E731
         st = _State(d, v)
         st.save(error=None)
-        p = plan(d, v, online=False, runtime=runtime)
+        p = plan(d, v, online=False, runtime=runtime, gpu=gpu or {'variant': v})
         if p['problems']:
             raise SepInstallError(Msg('sep.err.plan', list=Join(' / ', p['problems'])))
         log = d / 'install.log'
@@ -1731,7 +2088,7 @@ def install(dir, variant=None, runtime=None, progress=None, cancel=None):
             # 5. 確かめ
             t0 = time.time()
             rep('verify', 0, 1, Msg('sep.prog.verify'), force=True)
-            res = verify(d, log)
+            res = verify(d, log, cancel)
             st.mark('verify')
             times['verify'] = round(time.time() - t0, 1)
             rep('verify', 1, 1, Msg('sep.prog.verified', ver=res.get('torch'), dev='GPU ' + res.get('gpu', '') if res.get('cuda') else 'CPU'), force=True)
@@ -1758,6 +2115,38 @@ def install(dir, variant=None, runtime=None, progress=None, cancel=None):
         st.save(error=None, finished_at=_now())
         rep('done', 1, 1, Msg('sep.prog.done', size=_gb(inst['size']), sec=f'{inst["seconds"]:.0f}'), force=True)
         return inst
+
+
+PACK_ITEMS = ('installed.json', 'state.json', 'install.lock', 'install.log', 'python', 'python.tmp', 'hf', 'torch', 'downloads')
+
+
+def remove(dir, app=None):
+    """パックを消す（この道具が作る物 PACK_ITEMS だけを消し、空になったフォルダも消す＝場所を間違えてもほかの物は消さない）。
+    入れ終わった印を最初に消す（途中で止まっても「入っている」と見えない）。消せない物があれば OSError（使っている・ウイルス対策ソフト等）。
+    ほかが使っている（鍵・install.lock）時は SepInstallError（sep.err.packBusy・sep.err.busy）。鍵のファイルは外した後に消える"""
+    d = Path(dir)
+    if not d.is_dir():
+        return
+    with hold(d, 'remove', app), _Lock(d):
+        (d / 'installed.json').unlink(missing_ok=True)
+        err = None
+        for name in PACK_ITEMS:
+            if name == 'install.lock':
+                continue
+            x = d / name
+            try:
+                if x.is_dir() and not x.is_symlink():
+                    shutil.rmtree(x)
+                elif x.exists() or x.is_symlink():
+                    x.unlink()
+            except OSError as e:
+                err = err or e
+    try:
+        d.rmdir()   # ほかの物が無ければ（無ければ消さない）
+    except OSError:
+        pass
+    if err:
+        raise err
 
 
 # ---------------------------------------------------------------- 開発用: 一覧を作り直す
@@ -1875,7 +2264,7 @@ def main(argv=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     ap = argparse.ArgumentParser(description=Msg('sep.cli.desc'))
-    ap.add_argument('cmd', choices=['plan', 'check', 'install', 'verify', 'gpu', 'lock'])
+    ap.add_argument('cmd', choices=['plan', 'check', 'install', 'verify', 'remove', 'gpu', 'lock'])
     ap.add_argument('--dir', help=Msg('sep.cli.hDir'))
     ap.add_argument('--variant', choices=list(VARIANTS), help=Msg('sep.cli.hVariant'))
     ap.add_argument('--runtime', help=Msg('sep.cli.hRuntime'))
@@ -1883,6 +2272,7 @@ def main(argv=None):
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--write', action='store_true', help=Msg('sep.cli.hWrite'))
     ap.add_argument('--ng', help=Msg('sep.cli.hNg'))
+    ap.add_argument('--app', help=Msg('sep.cli.hApp'))
     a = ap.parse_args(argv)
     ng = None
     if a.ng:
@@ -1926,6 +2316,9 @@ def main(argv=None):
             o = verify(a.dir, Path(a.dir) / 'install.log')
             out(o) if a.json else print(json.dumps(o, ensure_ascii=False, indent=1))
             return 0
+        if a.cmd == 'remove':
+            remove(a.dir, app=a.app)
+            return 0
         # install
         if a.json:
             prog = out
@@ -1933,7 +2326,7 @@ def main(argv=None):
             def prog(p):
                 pct = f'{100 * p["done"] / p["total"]:5.1f}%' if p['total'] else ''
                 print(f'[{p["step"]}/{p["steps"]}] {p["label"]} {pct} {p["msg"]}', flush=True)
-        o = install(a.dir, a.variant, a.runtime, prog)
+        o = install(a.dir, a.variant, a.runtime, prog, app=a.app)
         out({'stage': 'done', **o}) if a.json else print(Msg('sep.cli.done', variant=o.get('variant'), at=o.get('installed_at')))
         return 0
     except KeyboardInterrupt:

@@ -90,7 +90,8 @@ def glob_escape(s):
 
 def cmd_serve(a):
     d = Path(a.dir)
-    env = dict(os.environ, AUTOMAP_CONFIG=str(d / 'config.json'), AUTOMAP_TOKEN=token(d), PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1')
+    env = dict(os.environ, AUTOMAP_CONFIG=str(d / 'config.json'), AUTOMAP_TOKEN=token(d), PYTHONIOENCODING='utf-8', PYTHONDONTWRITEBYTECODE='1',
+               AUTOMAP_SEP_SHARED=str(d / 'sep-shared'))   # NLM と共通の部品の案内ファイルも写しの中（本物の案内を見ない・書かない）
     env.pop('AUTOMAP_LANG', None)   # 言語は写しの設定で決める（lang の道）
     print(url(d, a.port), flush=True)
     return subprocess.call([sys.executable, str(ROOT / 'app' / 'server.py'), '--no-browser', '--port', str(a.port),

@@ -73,7 +73,7 @@ VENV = REPO / '.venv' / 'Scripts'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 # 開発の PC の場所を指す環境変数（確かめのアプリには渡さない）
 DEV_VARS = ('AUTOMAP_CONFIG', 'AUTOMAP_LIBRARY', 'AUTOMAP_AS_DIST', 'AUTOMAP_NJS_OFFSET', 'AUTOMAP_UPDATE_URL', 'AUTOMAP_UPDATE_NO_LAUNCH',
-            'AUTOMAP_NO_OPEN', 'NLM_RATING_EXE', 'NLM_EXE', 'NLM_ROOT', 'BPA_BSOR', 'VIRTUAL_ENV', 'PYTHONPATH', 'PYTHONHOME',
+            'AUTOMAP_NO_OPEN', 'AUTOMAP_SEP_SHARED', 'NLM_RATING_EXE', 'NLM_EXE', 'NLM_ROOT', 'BPA_BSOR', 'VIRTUAL_ENV', 'PYTHONPATH', 'PYTHONHOME',
             'PYTHONSTARTUP', 'PYTHONUSERBASE', 'PYTHONEXECUTABLE', 'PYTHONSAFEPATH')
 SONG = 'デモ曲'
 C_COPY = Path(tempfile.gettempdir()) / 'anp-checkset'   # 「C ドライブに写して起動」の写しの場所（一時フォルダ＝ふつうは C ドライブ・終わったら消す）
@@ -432,7 +432,8 @@ def cmd_dev(a):
                 cfg['setup_done'] = True
         cfgp.write_text(json.dumps(cfg, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     env = clean_env()
-    env.update(AUTOMAP_AS_DIST=str(b), AUTOMAP_CONFIG=str(cfgp), LOCALAPPDATA=str(d / 'lad'), PYTHONIOENCODING='utf-8')
+    env.update(AUTOMAP_AS_DIST=str(b), AUTOMAP_CONFIG=str(cfgp), LOCALAPPDATA=str(d / 'lad'), PYTHONIOENCODING='utf-8',
+               AUTOMAP_SEP_SHARED=str(d / 'lad' / 'StemSeparatorPack'))   # NLM と共通の案内ファイルも写しの中（本物の案内＝NLM の部品を見ない・書かない）
     (d / 'lad').mkdir(exist_ok=True)
     if a.window:
         cmd = [str(VENV / 'python.exe'), str(REPO / 'app' / 'desktop.py'), '--port', str(a.port)]
@@ -528,7 +529,10 @@ def dist_env(cfgp, lad, rel_url):
     """起動用の exe（launcher.cs）と同じ環境＋確かめ用の設定（本物の設定・作業フォルダ・GitHub を使わない）"""
     e = clean_env(env_like_launcher())
     e.update(AUTOMAP_CONFIG=str(cfgp), LOCALAPPDATA=str(lad), PYTHONIOENCODING='utf-8', AUTOMAP_UPDATE_URL=rel_url,
-             AUTOMAP_UPDATE_NO_LAUNCH='1', AUTOMAP_NO_OPEN='1')
+             AUTOMAP_UPDATE_NO_LAUNCH='1', AUTOMAP_NO_OPEN='1',
+             # NLM と共通の部品の案内ファイル（app/setup.py の shared_dir）も写しの中＝この PC の本物の案内（NLM の部品）を見つけて
+             # 「初回の設定で部品を入れる」の確かめが飛ばされない・本物の案内を書かない
+             AUTOMAP_SEP_SHARED=str(Path(lad) / 'StemSeparatorPack'))
     return e
 
 

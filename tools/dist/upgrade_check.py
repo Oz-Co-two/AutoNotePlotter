@@ -60,6 +60,14 @@ def kill_leftovers(d):
                 p.kill()
 
 
+def vtuple(v):
+    """版の字 'v2.0.0' → (2, 0, 0)（読めない時は (0,)）"""
+    try:
+        return tuple(int(x) for x in str(v).lstrip('v').split('.'))
+    except ValueError:
+        return (0,)
+
+
 def zip_of(p):
     p = Path(p)
     if p.is_dir():
@@ -172,6 +180,9 @@ def main(argv=None):
             R.notes.update({'前の版': f'{A}（{old_zip.name}）', '今の版': f'{B}（{to_rel}）'})
             nb_old = CS.flow_cache(app)
             s['note'] = f'{A}・{app}'
+        # 前の版が v2 の形か（2026-12-14・v2.0.0 から: 曲の設定は量の目安と振りにくさ・区間の指示の set.tough・展開の行の tough＝
+        # v1 の形の設定（型のライブラリ・★の帯・置き方の難しさ）は前の版の画面がもう作らない＝送らない。今の版はどちらも読み替えずに読む）
+        v2 = vtuple(A) >= (2, 0, 0)
 
         pack = CS.ensure_parts(root, 'cpu')
         for x in (work / 'out', work / 'cache', levels, playlists, lad):
@@ -194,35 +205,52 @@ def main(argv=None):
             s['note'] = f'型のライブラリ {st["library"].get("maps")} 曲'
 
         song, _ = CS.ensure_demo(root)
-        with R.step(f'前の版でデモ曲を取り込む（ライブラリは前の版でよく使う形＝時期自動・★〜8.5・珍しいまで・置き方はふつうまで）') as s:
+        how = ('基本設定は前の版の初めの値＝量 自動・振りにくさ 0' if v2
+               else 'ライブラリは前の版でよく使う形＝時期自動・★〜8.5・珍しいまで・置き方はふつうまで')
+        with R.step(f'前の版でデモ曲を取り込む（{how}）') as s:
             pr = srv.post('/api/import/probe', {'path': str(song)})
-            lib = srv.get('/api/library')
-            lib0 = dict(lib['default'], stars=[0, 8.5], freq='珍しい', hard='ふつう')
+            if v2:   # v2 の取り込みは基本設定（量の目安・振りにくさ＝app/importer.SETTING_KEYS）を受ける
+                setting = {'tough': 0}
+            else:
+                lib = srv.get('/api/library')
+                setting = {'library': dict(lib['default'], stars=[0, 8.5], freq='珍しい', hard='ふつう')}
             r = srv.post('/api/import/start', {'path': pr['path'], 'name': SONG, 'title': pr['title'], 'artist': pr.get('artist') or '',
-                                                'cover': pr['covers'][0], 'library': lib0})
+                                                'cover': pr['covers'][0], **setting})
             srv.wait_job(r['id'], timeout=3600, what='取り込み: ')
             need((work / 'out' / file).exists(), '結果のファイルが無い')
             ex = srv.get(f'/api/expand?file={q(file)}')
             base = ex['base']
             order = ex['order']
             downs = [d for d in reversed(order[:order.index(base)])][:2]
-            s['note'] = f'基準 {base}・ライブラリ {json.dumps(srv.get(f"/api/work?file={q(file)}").get("library"), ensure_ascii=False)}'
+            w0 = srv.get(f'/api/work?file={q(file)}')
+            s['note'] = f'基準 {base}・' + ('曲の設定 ' + json.dumps({k: w0.get(k) for k in ('amount', 'place')}, ensure_ascii=False) if v2
+                                           else 'ライブラリ ' + json.dumps(w0.get('library'), ensure_ascii=False))
 
         with R.step('前の版で意思入れ（区間の指示・同じ振り・展開の設定を画面と同じ形で保存）→ 作り直し（変えた所だけ）') as s:
             w = srv.get(f'/api/work?file={q(file)}')
             last = max(n[0] for n in notes_of(work / 'out' / file, base))
             need(last > 96, f'デモ曲の譜面が短い（最後のノーツ {last} 拍）')
-            w['ranges'] = [{'b0': 16, 'b1': 24, 'set': {'amount': 1, 'rare': 1}},
+            w['ranges'] = [{'b0': 16, 'b1': 24, 'set': {'amount': 1} if v2 else {'amount': 1, 'rare': 1}},
                            {'b0': 32, 'b1': 40, 'set': {'motif': {'group': '確かめ', 'mode': 'same'}}},
                            {'b0': 64, 'b1': 72, 'set': {'motif': {'group': '確かめ', 'mode': 'same'}}},
                            {'b0': 80, 'b1': 88, 'set': {'amount': -1, 'speed': 1}},
-                           {'b0': 48, 'b1': 56, 'set': {'band': -1}}]   # 区間の★の帯（今の版は振りにくさ −1 に読み替える・BAND_RANGE）
-            # 展開の設定（前の版の画面が保存する形）: 1 つ目は既定（plan）・2 つ目は★の帯を選んで型の頻度と置き方の難しさ（やさしいまで＝今の版は
-            # その行の振りにくさを既定より 1 段下に読み替える）を重ねた行（前の版の頻度は 3 段）
-            w['expand'] = {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'from': base, 'base': base, 'up': 0, 'down': 2, 'step_pct': 10,
-                           'targets': [{'diff': downs[0], 'ratio': None, 'auto_ratio': True, 'mode': 'plan', 'library': w.get('library')},
-                                       {'diff': downs[1], 'ratio': None, 'auto_ratio': True, 'mode': 'band',
-                                        'library': dict(w.get('library') or {}, stars=[0, 6.5]), 'over': {'freq': 'よくある', 'hard': 'やさしい'}}]}
+                           # 区間の振りにくさ −1（v2 の形）・区間の★の帯（v1 の形・今の版は振りにくさ −1 に読み替える）＝BAND_RANGE
+                           {'b0': 48, 'b1': 56, 'set': {'tough': -1} if v2 else {'band': -1}}]
+            if v2:
+                # 展開の設定（v2 の画面が保存する形＝app/static/js/expand.js の settingOf）: 1 つ目は既定・2 つ目は行の振りにくさを
+                # 既定より 1 段上に選んだ行（既定と違う値＝今の版がその行の値で作るかを見る）
+                from automap import library_setting as LSet
+                t2 = LSet.tough_of(LSet.tough_default(base, downs[1], LSet.place_tough(w)) + 1)
+                w['expand'] = {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'from': base, 'base': base, 'up': 0, 'down': 2, 'step_pct': 10,
+                               'targets': [{'diff': downs[0], 'ratio': None, 'auto_ratio': True},
+                                           {'diff': downs[1], 'ratio': None, 'auto_ratio': True, 'tough': t2}]}
+            else:
+                # 展開の設定（前の版の画面が保存する形）: 1 つ目は既定（plan）・2 つ目は★の帯を選んで型の頻度と置き方の難しさ（やさしいまで＝今の版は
+                # その行の振りにくさを既定より 1 段下に読み替える）を重ねた行（前の版の頻度は 3 段）
+                w['expand'] = {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'from': base, 'base': base, 'up': 0, 'down': 2, 'step_pct': 10,
+                               'targets': [{'diff': downs[0], 'ratio': None, 'auto_ratio': True, 'mode': 'plan', 'library': w.get('library')},
+                                           {'diff': downs[1], 'ratio': None, 'auto_ratio': True, 'mode': 'band',
+                                            'library': dict(w.get('library') or {}, stars=[0, 6.5]), 'over': {'freq': 'よくある', 'hard': 'やさしい'}}]}
             CS.api(srv.base, 'PUT', f'/api/work?file={q(file)}', w)
             r = srv.post('/api/generate', {'file': file})
             srv.wait_job(r['id'], timeout=1800, what='作り直し: ')

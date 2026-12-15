@@ -318,7 +318,7 @@ def test_other_notes_cache(tmp_path, monkeypatch):
     import os
     from automap import audio
     calls = []
-    monkeypatch.setattr(audio, 'vocal_notes', lambda src: calls.append(src) or [{'t0': 1.0, 't1': 2.0, 'midi': 60.0, 's': 0.9}])
+    monkeypatch.setattr(audio, 'vocal_notes', lambda src, **k: calls.append(src) or [{'t0': 1.0, 't1': 2.0, 'midi': 60.0, 's': 0.9}])
     sd = tmp_path / 'stems'
     sd.mkdir()
     flac = sd / 'other.flac'

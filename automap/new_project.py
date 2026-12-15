@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -98,15 +99,55 @@ def _ffprobe():
     return None
 
 
+# ---- タグの文字化けの読み直し（2026-12-07） ----
+# 古いソフトで付けた MP3 には、ID3v2 の文字コードの印が 0（ISO-8859-1）なのに中身が Shift_JIS（cp932）のタグがある（「ダリア」が
+# '\x83_\x83\x8a\x83A' に化けた）。soundfile も ffprobe も印のとおり latin-1 として読む。latin-1 のバイトに戻して cp932 で読み直し、
+# 日本語の Shift_JIS だと言える時だけ読み直した方を使う。印の付いた欧文の字（latin-1 で正しい物）を壊さないのが一番大事
+# （Pokémon は é＋m が漢字 1 字・Sigur Rós は外字・Æon は半角カナ・Beyoncé は読めない＝どれも変えない）。
+_TAG_KANA = re.compile(r'[ぁ-ヿ]')      # ひらがな・カタカナ（ー・・も）＝Shift_JIS の 0x82・0x83 の字（latin-1 では制御文字）
+_TAG_HALF = re.compile(r'[｡-ﾟ]')      # 半角カナ（latin-1 の大文字の印付きの字・記号 0xA1〜0xDF が化けた形でもある）
+_TAG_C1 = re.compile(r'[\x81-\x9f]')            # latin-1 では制御文字（正しい latin-1 の字には出ない）＝Shift_JIS の 1 バイト目
+_TAG_LATIN = re.compile(r'[A-Za-z]')
+
+
+def fix_tag(text):
+    """音源のタグの字（曲名・アーティスト）: Shift_JIS が latin-1 として読まれて化けた物なら読み直す。それ以外はそのまま。
+    読み直すのは、字が全部 U+00FF 以下で 0x80 以上を含み、latin-1 → cp932 で厳密に読めて、制御文字・外字（私用領域）が出ない時で:
+    - かな（ひらがな・カタカナ・ー・・）を含む → 読み直す（latin-1 の字の並びから、かなは出ない）
+    - かなが無い（漢字・全角の字だけ） → 次の全部の時だけ: 半角カナが無い・元の字に latin-1 の制御文字（0x81〜0x9F）がある・
+      漢字・全角の字が欧文の字（A〜Z・a〜z）に触れていない・欧文の字が無いか、漢字・全角の字が 2 字以上続く
+      （「愛」「千本桜」「東京 (Remix)」は読み直す。「Pokémon」「él es」は変えない。「愛 (Remix)」「ﾀﾞﾘｱ」は日本語と言い切れない＝そのまま）"""
+    if not isinstance(text, str) or not text or max(text) > '\xff' or max(text) < '\x80':
+        return text
+    try:
+        u = text.encode('latin-1').decode('cp932')
+    except UnicodeDecodeError:
+        return text
+    if any(c == '�' or unicodedata.category(c) in ('Cc', 'Co', 'Cn') for c in u if c >= '\x80'):
+        return text   # 制御文字（0x80 等）・外字（0xF0〜0xF9 の 1 バイト目＝ó・ö・ñ 等と続く字）
+    if _TAG_KANA.search(u):
+        return u
+    if _TAG_HALF.search(u) or not _TAG_C1.search(text):
+        return text
+    wide = {i for i, c in enumerate(u) if c >= '\x80'}
+    if any(0 <= k < len(u) and _TAG_LATIN.match(u[k]) for i in wide for k in (i - 1, i + 1)):
+        return text   # 漢字 1 字が欧文に挟まる・触れる（é＋字・’＋字 が漢字になった形）
+    if _TAG_LATIN.search(u) and not any(i + 1 in wide for i in wide):
+        return text
+    return u
+
+
 def audio_info(path):
     """音源の情報 {title, artist, seconds, sr, channels, format, soundfile}。タグと長さは soundfile（tools/nlm_project._tags と同じ）、
-    読めない形式（m4a 等）やタグが無い時は ffprobe があればそれで。soundfile＝分ける時にそのまま読めるか"""
+    読めない形式（m4a 等）やタグが無い時は ffprobe があればそれで。soundfile＝分ける時にそのまま読めるか。
+    タグの字はどちらの道も fix_tag で Shift_JIS の化けを読み直す（空白を落とす前に＝化けた字の 2 バイト目の 0x85・0xA0 は空白とみなされる）"""
     path = Path(path)
     out = {'title': '', 'artist': '', 'seconds': None, 'sr': None, 'channels': None, 'format': path.suffix.lower().lstrip('.'), 'soundfile': False}
+    tag = lambda v: fix_tag(v or '').strip()   # noqa: E731
     try:
         import soundfile as sf
         with sf.SoundFile(str(path)) as f:
-            out.update(title=(f.title or '').strip(), artist=(f.artist or '').strip(), seconds=round(f.frames / f.samplerate, 3),
+            out.update(title=tag(f.title), artist=tag(f.artist), seconds=round(f.frames / f.samplerate, 3),
                        sr=f.samplerate, channels=f.channels, format=f.format.lower(), soundfile=True)
     except Exception:   # noqa: BLE001
         pass
@@ -121,8 +162,8 @@ def audio_info(path):
             if out['seconds'] is None and fmt.get('duration'):
                 out.update(seconds=round(float(fmt['duration']), 3), sr=int(st.get('sample_rate') or 0) or None, channels=st.get('channels'))
             if not out['title']:
-                out['title'] = (tags.get('title') or '').strip()
-                out['artist'] = out['artist'] or (tags.get('artist') or '').strip()
+                out['title'] = tag(tags.get('title'))
+                out['artist'] = out['artist'] or tag(tags.get('artist'))
         except Exception:   # noqa: BLE001
             pass
     return out

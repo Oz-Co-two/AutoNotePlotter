@@ -194,7 +194,7 @@ def fresh(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'OUT', out)
     monkeypatch.setattr(server, 'CACHE', cache)
     monkeypatch.setattr(server, 'JOBS', {})
-    monkeypatch.setitem(sys.modules, 'setup', types.SimpleNamespace(sep_runner=lambda ctx: ('sep-python', None, 'cu128')))
+    monkeypatch.setitem(sys.modules, 'setup', types.SimpleNamespace(sep_target=lambda ctx: ('sep-python', None, 'cu128', None)))
     monkeypatch.setattr(importer.NP, 'make', lambda audio, proj, ana, **k: Path(proj).write_text('{}', encoding='utf-8'))
     F = {'gate': {'sep': threading.Event(), 'ana': threading.Event()}, 'started': {}, 'fail': set(), 'cmds': []}
 
@@ -271,6 +271,64 @@ def test_separation_failure_stops_analysis(fresh):
     assert _until(lambda: F['started'].get('ana-stopped')) and _until(lambda: j['bg']['曲の解析'] == 'stopped')
 
 
+# ---- テンポが揺れている曲の知らせ（2026-12-07・tempo_drift_note・analyze_song.DRIFT_WARN_PCT） ----
+
+def test_tempo_drift_threshold():
+    """境目は NLM の画面と同じ 1.5％（それより大きい時だけ・ちょうど 1.5 は出さない）。値が無い・形が違う時は出さない"""
+    from automap import analyze_song as AS
+    assert AS.DRIFT_WARN_PCT == 1.5
+    tp = lambda p: {'tempo': {'bpm': 90.295, 'drift_pct': p}}   # noqa: E731
+    assert AS.tempo_drift(tp(7.38)) == 7.38 and AS.tempo_drift(tp(1.51)) == 1.51
+    assert AS.tempo_drift(tp(0.46)) is None and AS.tempo_drift(tp(1.5)) is None and AS.tempo_drift(tp(1.17)) is None
+    assert AS.tempo_drift(tp(None)) is None and AS.tempo_drift(tp('7')) is None and AS.tempo_drift({'tempo': None}) is None
+    assert AS.tempo_drift({}) is None and AS.tempo_drift(None) is None
+
+
+@pytest.mark.parametrize('pct, warn', [(7.38, True), (0.46, False), (1.5, False)])
+def test_tempo_drift_note(tmp_path, pct, warn):
+    """曲の解析の結果（analysis.json）と元のプロジェクト（.nlmf の analysis）のどちらからも読み、揺れていれば記録に 1 行と job['tempo_drift']
+    （画面が取り込みの窓と終わりの報告に出す）"""
+    an = {'v': 1, 'tempo': {'bpm': 90.295, 'lead_ms': 0, 'drift_pct': pct}}
+    for path, body in ((tmp_path / 'analysis.json', an), (tmp_path / '曲.nlmf', {'format': 'nlmf', 'analysis': an})):
+        path.write_text(json.dumps(body), encoding='utf-8')
+        job = {'log': ''}
+        r = importer.tempo_drift_note(job, path)
+        if warn:
+            assert r == job['tempo_drift'] == 7.4
+            assert job['log'].startswith('⚠ テンポが揺れている曲です（区間ごとのテンポの幅 7.4%') and 'ノーツが音と合わなくなります' in job['log']
+        else:
+            assert r is None and 'tempo_drift' not in job and job['log'] == ''
+    assert importer.tempo_drift_note({'log': ''}, tmp_path / '無い.json') is None
+
+
+def test_tempo_drift_shown_and_import_goes_on(fresh):
+    """取り込み: 曲の解析の段の終わりで知らせ（記録の行・/api/job の tempo_drift）、取り込みは止めずに最後まで"""
+    server, post, F = fresh
+    (server.CACHE / '曲').mkdir()
+    (server.CACHE / '曲' / 'analysis.json').write_text(json.dumps({'tempo': {'bpm': 90.295, 'drift_pct': 7.38}}), encoding='utf-8')
+    F['gate']['sep'].set()
+    F['gate']['ana'].set()
+    j = _start_fresh(server)
+    assert _until(lambda: j['state'] != 'running')
+    assert j['state'] == 'done', j['log']
+    assert server.job_view(j)['tempo_drift'] == 7.4
+    assert sorted(F['cmds']) == ['ana', 'other', 'sep']   # 解析は 1 回・最初の譜面まで作った
+    log = j['log']
+    assert log.index('== 曲の解析') < log.index('ana 済み') < log.index('⚠ テンポが揺れている') < log.index('== 元のプロジェクトを作る')
+
+
+def test_tempo_drift_from_reused_project(app):
+    """元のプロジェクトを使い回す取り込みでも、その解析の揺れを知らせる。揺れていない曲は知らせない"""
+    server, post, cmds = app
+    j = _start(server, settings=SET)
+    assert _until(lambda: j['state'] != 'running') and j['state'] == 'done', j['log']
+    assert 'tempo_drift' not in j and '⚠' not in j['log']
+    (server.OUT / '曲.nlmf').write_text(json.dumps({'format': 'nlmf', 'analysis': {'tempo': {'drift_pct': 7.38}}}), encoding='utf-8')
+    j = _start(server, settings=SET)
+    assert _until(lambda: j['state'] != 'running') and j['state'] == 'done', j['log']
+    assert j['tempo_drift'] == 7.4 and j['log'].index('その解析を使い回す') < j['log'].index('⚠ テンポが揺れている') < j['log'].index('== 元のプロジェクトを作る')
+
+
 def test_cancel_stops_both(fresh):
     """やめると、音を分けるのも裏の解析も止まる"""
     server, post, F = fresh
@@ -281,3 +339,56 @@ def test_cancel_stops_both(fresh):
     assert j['state'] == 'error' and j['cancel'] and 'やめた' in j['log']
     assert _until(lambda: F['started'].get('sep-stopped') and F['started'].get('ana-stopped'))
     assert 'other' not in F['cmds'] and not (server.OUT / '曲.nlmf').exists()
+
+
+# ---- NLM と共通の部品（2026-12-13）: 分ける間はパックの鍵・ほかのアプリが使っていれば待つ（やめるで止まる） ----
+
+def test_separate_waits_for_other_app(fresh, monkeypatch, tmp_path, pack_holder):
+    """取り込みの音を分ける段は、パックの鍵（use.lock）を取ってから分ける: ほかのアプリ（NLM）が持っている間は待ち（記録に「待っています」）、
+    やめるで止まる（分けない）。持ち主が落ちると分け始め、終わったら鍵を外す。取った後に部品を確かめ直し、置き場が変わっていれば止める"""
+    import importlib.util
+    import types
+    server, post, F = fresh   # fresh が setup を偽物に替えている＝本物を別の名前で読む
+    spec = importlib.util.spec_from_file_location('anp_setup_real', Path(importer.__file__).with_name('setup.py'))
+    real_setup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(real_setup)
+    pack = tmp_path / 'nlm-pack'
+    pack.mkdir()
+    where = {'dir': str(pack)}
+    calls = []
+
+    def target(ctx):
+        calls.append('target')
+        return 'sep-python', None, 'cpu', where['dir']
+    monkeypatch.setitem(sys.modules, 'setup', types.SimpleNamespace(sep_target=target, wait_pack=real_setup.wait_pack,
+                                                                    same_dir=real_setup.same_dir))
+    monkeypatch.setattr(real_setup, 'WAIT_POLL', 0.05)
+    F['gate']['ana'].set()
+    F['gate']['sep'].set()
+    pr = pack_holder(pack, 'separate', 'nlm')
+    j = _start_fresh(server)
+    assert _until(lambda: 'を使い終わるのを待っています' in j['log']), j['log']
+    assert 'NLM（Non-Linear Mapper）' in j['log'] and 'sep' not in F['cmds']
+    post['/api/import/cancel']({'id': j['id']})
+    assert _until(lambda: j['state'] != 'running') and j.get('cancelled') and 'sep' not in F['cmds'], j['log']
+    assert real_setup._sep_mod().lock_holder(pack)['app'] == 'nlm'            # ほかのアプリの鍵はそのまま
+    # 持ち主が落ちる → 分ける（鍵は終わったら外す）
+    server.JOBS.clear()
+    F['cmds'].clear()
+    j = _start_fresh(server)
+    assert _until(lambda: 'を使い終わるのを待っています' in j['log'])
+    pack_holder.stop(pr)
+    assert _until(lambda: j['state'] != 'running', 15) and j['state'] == 'done', j['log']
+    # 確かめは 1 回目（待つ間にやめた）が 1 回・2 回目は鍵を取った後にもう 1 回
+    assert 'sep' in F['cmds'] and calls.count('target') == 3 and real_setup._sep_mod().lock_holder(pack) is None
+    # 待つ間にほかのアプリが入れ替えた（置き場が変わった）→ 分けずに止める
+    server.JOBS.clear()
+    F['cmds'].clear()
+    (server.CACHE / '曲' / 'separate.json').unlink()
+    pr = pack_holder(pack, 'install', 'nlm')
+    j = _start_fresh(server)
+    assert _until(lambda: 'を使い終わるのを待っています' in j['log'])
+    where['dir'] = str(tmp_path / 'other-pack')
+    pack_holder.stop(pr)
+    assert _until(lambda: j['state'] != 'running', 15) and j['state'] == 'error' and '入れ替えられました' in j['log'], j['log']
+    assert 'sep' not in F['cmds'] and real_setup._sep_mod().lock_holder(pack) is None

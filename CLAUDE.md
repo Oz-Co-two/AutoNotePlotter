@@ -106,7 +106,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
 - `automap/rhythm.py` — どこに打つか（まとまりごとの密度・両手同時）。打点の候補は onsets.json に控える。
   - 決まり: 打点の候補の決まりを変えたら `CACHE_VER` を上げる。控えが使えるかは `cache_ok` の 1 か所で決める。
 - 遊んでもらって分かったこと（歌のタイミング） — 歌の打点の遅れの差し引き・寄せ方（`vocal_lag`・`snap_vocals`・`merge_phantoms`・`vocal_pull`）。
-  - 決まり: 歌の打点の寄せ方を変えたら `tools/eval_vocal.py`（`--seg`・`--pull`）で前より悪くならないかを見る・歌を拍に寄せるのは compose の打点の候補（`_song_setup`）の直後の 1 回だけ（後の段は寄せた候補を読む）。
+  - 決まり: 歌の打点の拾い方・寄せ方を変えたら `tools/eval_vocal.py`（`--seg`・`--pull`）で前より悪くならないかを見る・歌を拍に寄せるのは compose の打点の候補（`_song_setup`）の直後の 1 回だけ（後の段は寄せた候補を読む）。
 - `automap/music.py` — 曲の中身（小節の頭・くり返しの記号・転調）。控えは music.json（鍵に歌の音符の指紋 `vocal_sig`）。
   - 決まり: 曲の中身が onsets の新しい項目を読むようにしたら、その項目も指紋に入れる・music・hooks に `@`・`np.dot` を足さない（BLAS はスレッドの数で答えが変わる・掛け算は `_gram`・threadpoolctl も使わない）。
 - 曲の中身の解析で分かったこと — 曲の流れを拾う手がかり。
@@ -118,6 +118,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - 決まり: ここを直さない。NLM 側を直して `tools/sync_nlm_analysis.py` で写し直す。行の終わりを変えない（指紋がずれる）。
 - `automap/analyze_song.py` — 写した解析を NLM の画面と同じ手順・目盛りで呼ぶ包み（`analysis()` は .nlmf の `analysis` と同じ形）。
 - `automap/new_project.py` — 元のプロジェクトを NLM を使わずに作る（NLM と同じ中身・`new_project.compare`）。
+  - 決まり: 音源のタグの字を読む所は `fix_tag` を通す（Shift_JIS の化けの読み直し・欧文の字を壊さない決まりはメモ）。
 
 ### 流れの計算
 → 詳しくは `docs/開発メモ/流れの計算.md`（減点の決まりと重み・Numba で答えを変えない決まり・区間だけの窓・打ち方の数字・揺らぎ）
@@ -130,9 +131,10 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - 決まり: 段の重み（`flow.TOUGH`）を変えたら画面の表 `library_setting.TOUGH_GUIDE` の字も直す（tests/test_tough.py）・段の一覧は `library_setting.TOUGH_STEPS` と `flow.TOUGH` の 2 か所＝足す・外す時は両方。
   - 決まり: 区間の段の差は自動の同じ振りの組の全部の回の同じ所に（`_group_tough`）。
   - 決まり: 上の隅の振り上げ・左右に開く同時・右手の外の列の下段は避けない（利用者）。
+  - 決まり: 手ごとの曲の最初のノーツは振り下ろし側・もう片方の手をまたがない（`FIRST_LIFT_W`・`FIRST_CROSS_W`＝手がまだ振っていない打点だけ・長い休みの後は入れない・派生は `derive.parity_head` と組）。
   - 決まり: 揺らぎは候補ごとに `flow._jitter` で決める＝乱数の列（random.Random）に戻さない・決めたノーツを足して計算し直す時は外側を 1 回目の結果に弱く留める（`kime.anchor`）。
   - 決まり: 答えをわざと変えた時だけ `tests/test_flow_same.py --write`・ケースを足した時は `--add`。
-  - メモにある事: 両手の広がり・手から見たマス・片手だけの速い続き…は右手に・切りやすさの決まり・前の小節の居場所・型を使い切る・振りにくい置き方を避ける既定・振りにくさの段・先読み・揺らぎ。
+  - メモにある事: 両手の広がり・手から見たマス・片手だけの速い続き…は右手に・切りやすさの決まり・前の小節の居場所・型を使い切る・振りにくい置き方を避ける既定・振りにくさの段・先読み・揺らぎ・手ごとの最初のノーツ。
 - `automap/flow_nb.py` — 流れの計算の本体（ビームサーチ・先読みの表・直近の割合の更新）の Numba 版。
   - 決まり: 減点の決まりを足す・変える時はここを直す（印・方針の数は flow.py の Event・Style に足し `_events`・`_style_array` で詰める）。
   - 決まり: 全部の候補を数える（絞り込まない）・同じキーは点数の小さい方・同点は先に数えた方・並べ替えは安定。
@@ -182,6 +184,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
 → 詳しくは `docs/開発メモ/くり返し.md`（リズムの型・ドラムで両手・同じ音楽の区間・短い往復・続けて左右反転・くり返しのセット・受け渡し）
 
 - `automap/groove.py` — リズムの型（同じ音楽の小節は同じリズム・似たリズムは型に寄せる）。
+  - 決まり: リズムをそろえる段（groove・echo）で、はっきりした歌の打点（`rhythm.clear_vocals`）を消さない（利用者）。
 - `automap/drummap.py` — ドラムの種類で両手（鳴っていない両手と鳴っている片手を 1 対 1 で入れ替える）。
   - 決まり: アプリの作り直しは必ず `--drum-map`（`app/library.melody_extra`・設定の `drum_map: false` だけ切れる）・CLI は引数無しなら前と 1 ビットも同じ。
   - 決まり: 区間ごとの両手の数を変えない・組の回と左右反転のセットは一緒に入れ替える・`intent.HANDS_KEYS` の区間は動かさない。
@@ -250,6 +253,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
 - `automap/config.py` — 設定の置き場所（AUTOMAP_CONFIG → app/config.local.json → 配布物）と作業の場所。
   - 決まり: 設定を書くのは `config.update`（読んだ値から決める変更は関数で渡す＝load してから update しない）。同梱物・開発の場所を読む所は `config.app_root()`／`distributed()` を通す（`ROOT` で直に読むと配布物のふりをすり抜ける）。
 - `app/setup.py` — 準備と設定（揃っているかの確かめ・続きから入れ直す）。`app/relocate.py` — 作業フォルダの引っ越し。
+  - 決まり: 音を分ける部品は NLM と 1 つだけ（使う順は `sep_state`＝sep_dir → 入れかけ → 開発の .venv-sep → 案内ファイル → 無し）・案内ファイルは必ず `read_pointer` を通す・sep_dir は自分で入れた置き場だけ・入れる・消す・分ける・引っ越す間はパックの鍵・案内の置き場は `AUTOMAP_SEP_SHARED`（テスト・確かめの道具は自分の場所へ向ける）・使う順・sep_dir・sep_pending の形を変えたら NLM の会話へ（NLM の `_anp_uses` がなぞる）。
 - `app/update.py`・`automap/version.py` — アプリの更新と版。
   - 決まり: 版は `automap/version.py` の VERSION だけ。公開したらすぐ次の番号に上げ、利用者に関係する直しはその時に CHANGES の頭へ 1 行。
   - 決まり: update.json・zip の名前と形・差し替えの引数は変えない（版をまたぐ約束）。URGENT・NG は足したら消さない。
@@ -310,6 +314,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - 決まり: MIT・標準ライブラリだけで automap と app を読み込まない（`tools/separate.py` も MIT＝本体の GPLv3 を読み込ませない）。
   - 決まり: 版を上げる時は `lock --write` で一覧を作り直し、SIZES を測り直す。
   - 決まり: 画面に出る文はダウンロード・インストール・更新の言葉で（利用者）。
+  - 決まり: 節「両アプリ共通の約束」は NLM の separator/sep_install.py と同じ字・一覧（FILES・WEIGHTS・MIN_VERSIONS ほか）は NLM と同じ日に同じ版へ（`NLM_ROOT=… pytest tests/test_sep_shared.py`）。
 - `tools/library_build/` — 型のライブラリを作る道具（`fetch.py`・`build_db.py`・`make_dist.py`・`make_box_dist.py`・`update_rating.py`）。
   - 決まり: 元の表・型の決め方・区間の点検の数え方を変えたら `make_dist.py` で作り直す。
   - 決まり: 手本の箱の表の作り方の版・配る形を変えたら `make_box_dist.py` で作り直す。

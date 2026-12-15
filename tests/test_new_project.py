@@ -48,6 +48,92 @@ def test_safe_name():
     assert NP.safe_name('  ') == 'song' and NP.safe_name('CON') == 'CON_' and NP.safe_name('曲 名') == '曲 名'
 
 
+# ---- タグの文字化けの読み直し（new_project.fix_tag・2026-12-07） ----
+# ID3v2 の文字コードの印が ISO-8859-1 なのに中身が Shift_JIS の MP3（2009 年ごろのソフトで付けた物）を、soundfile・ffprobe は latin-1 として読む。
+# 例のバイトは実物のタグ（ダリア・ファイターの曲名・ジャンル・作曲者）と、漢字 1 字の曲名
+SJIS_TAGS = {'ダリア': '83 5f 83 8a 83 41', 'ファイター': '83 74 83 40 83 43 83 5e 81 5b', 'J ポップ': '4a 20 83 7c 83 62 83 76',
+             'アンジェラ・アキ': '83 41 83 93 83 57 83 46 83 89 81 45 83 41 83 4c', '愛': '88 a4'}
+# 日本語と言える物（かな・漢字だけ・全角の字が 2 字以上続く・半角カナに全角の・）
+SJIS_MORE = ['千本桜', '紅蓮華 (TV size)', '東京 (Remix)', '第2章', 'フラッシュ', 'ｱﾝｼﾞｪﾗ・ｱｷ', 'ＬＯＶＥ', '手紙 ～拝啓 十五の君へ～']
+# 印の付いた欧文の字（latin-1 で正しい物）＝変えない
+LATIN1_OK = ['Beyoncé', 'Café del Mar', 'Sigur Rós', 'Mötley Crüe', 'Pokémon', 'Señor', 'Ångström', 'Björk', 'naïve', 'über', 'Æon',
+             'Æ', 'Ñ', 'Amélie', 'Zoë', 'Crème brûlée', 'Ça va', 'ça va', 'él es', 'São Paulo', 'Coração', 'Façade', 'Déjà vu', 'Straße',
+             'Motörhead', 'Blue Öyster Cult', 'Hüsker Dü', 'Queensrÿche', 'Måneskin', 'Ólafur Arnalds', 'Þú', 'élève', 'Noël', 'ÅÄÖ', 'ÉTÉ',
+             '«Hello»', '¡Hola!', '½ Way', '© 2020']
+
+
+def _latin1(text, enc='cp932'):
+    """enc で書いたバイトを latin-1 として読んだ字（soundfile・ffprobe が返す化けた形）"""
+    return text.encode(enc).decode('latin-1')
+
+
+@pytest.mark.parametrize('want, hexs', list(SJIS_TAGS.items()))
+def test_fix_tag_reads_sjis(want, hexs):
+    """化けた字（Shift_JIS のバイトを latin-1 で読んだ物）→ 日本語に読み直す"""
+    s = bytes.fromhex(hexs).decode('latin-1')
+    assert s != want and NP.fix_tag(s) == want
+
+
+@pytest.mark.parametrize('want', SJIS_MORE)
+def test_fix_tag_reads_sjis_more(want):
+    assert NP.fix_tag(_latin1(want)) == want
+
+
+@pytest.mark.parametrize('text', LATIN1_OK)
+def test_fix_tag_keeps_latin1(text):
+    """latin-1 で正しい欧文の字は変えない（é＋m が漢字 1 字になる Pokémon・外字になる Rós・半角カナになる Æ・読めない Beyoncé 等）"""
+    assert NP.fix_tag(text) == text
+
+
+@pytest.mark.parametrize('text', ['手紙 ～拝啓 十五の君へ～', 'ダリア', 'Dvořák', 'Łódź', 'café ダリア', 'Angela Aki', 'ANSWER', '', 'J-POP'])
+def test_fix_tag_keeps_unicode_and_ascii(text):
+    """U+0100 以上を含む字（UTF-16・UTF-8 で正しく書かれたタグ）と ASCII だけの字は変えない"""
+    assert NP.fix_tag(text) == text
+
+
+@pytest.mark.parametrize('text', ['Don’t Stop', '‘Round Midnight', 'It’s', 'Tom’s Diner', '“Hello”', 'Rock ‘’ Roll', 'Beyoncé’s', '‘A’ Side',
+                                  'Love™', 'Moby – Porcelain', '…Baby One More Time'])
+def test_fix_tag_keeps_cp1252(text):
+    """Windows の欧文（cp1252）を latin-1 の印で書いた物（’ が漢字の 1 バイト目になる）も変えない"""
+    s = _latin1(text, 'cp1252')
+    assert NP.fix_tag(s) == s
+
+
+def test_fix_tag_unsure_stays():
+    """日本語と言い切れない物はそのまま（漢字 1 字と欧文の字・半角カナだけ）＝曲名は取り込みの窓で直せる"""
+    for w in ('愛 (Remix)', 'Love愛', 'ﾀﾞﾘｱ'):
+        s = _latin1(w)
+        assert NP.fix_tag(s) == s
+
+
+def test_audio_info_fixes_tags(tmp_path, monkeypatch):
+    """audio_info はタグの字を soundfile・ffprobe のどちらの道も読み直す（空白を落とす前に＝「ュ」の 2 バイト目 0x85 は空白とみなされる）"""
+    class FakeSF:   # soundfile が latin-1 として読んだタグ
+        def __init__(self, path):
+            self.title, self.artist = _latin1('フラッシュ') + ' ', 'Angela Aki'
+            self.frames, self.samplerate, self.channels, self.format = 44100, 44100, 2, 'MPEG'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    monkeypatch.setitem(sys.modules, 'soundfile', types.SimpleNamespace(SoundFile=FakeSF))
+    monkeypatch.setattr(NP, '_ffprobe', lambda: None)
+    i = NP.audio_info(tmp_path / 'x.mp3')
+    assert (i['title'], i['artist'], i['soundfile']) == ('フラッシュ', 'Angela Aki', True)
+
+    def no_sf(path):
+        raise RuntimeError('読めない')
+    out = json.dumps({'format': {'duration': '461.4', 'tags': {'TITLE': _latin1('ダリア'), 'ARTIST': _latin1('アンジェラ・アキ')}},
+                      'streams': [{'sample_rate': '44100', 'channels': 2}]})   # ffprobe も latin-1 として読んで UTF-8 で返す
+    monkeypatch.setitem(sys.modules, 'soundfile', types.SimpleNamespace(SoundFile=no_sf))
+    monkeypatch.setattr(NP, '_ffprobe', lambda: 'ffprobe')
+    monkeypatch.setattr(NP.subprocess, 'run', lambda *a, **k: types.SimpleNamespace(stdout=out.encode('utf-8')))
+    i = NP.audio_info(tmp_path / 'x.m4a')
+    assert (i['title'], i['artist'], i['seconds'], i['soundfile']) == ('ダリア', 'アンジェラ・アキ', 461.4, False)
+
+
 def test_markers_same_rule_as_nlm_project():
     """マーカーは NLM で作る時（tools/nlm_project.markers_from_analysis）と同じ決まり（同じ名前が続く区間は1つ・名前が無ければ記号）"""
     an = _analysis()

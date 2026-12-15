@@ -49,6 +49,7 @@ ERUN_MIN_SEC = 0.0   # 前のセットを片手にする片手の打点の間の
 # くり返しのセット（compose --rep-sets・automap/nest.py・docs/方針.md 6.50）の時の切り替え（compose が作り直しのたびに入れ直す・既定は前と同じ答え）
 SETS = False         # True＝流れの計算の印（plan）を付けない（続きの左右逆はくり返しのセットの印 nest.mark が受け持つ・前のセットを片手にもしない）。
                      # リズムをそろえる unify は今まで通り・報告の表には unify で選んだ続きを全部出す（次の「変えた所だけ」が同じ続きを引き継ぐ）
+KEEP_SUNG = True     # リズムをそろえる時、型のセットに無いはっきりした歌の打点（rhythm.clear_vocals）の位置を型に足す（_sung・False＝2026-12-10 までと同じ）
 HOLE = 0.0           # リズムをそろえる時、型のセットの打点の間が HOLE 拍以上の「型の空き」の中にあるほかのセットの打点は抜かずに残す（0＝前と同じ）。
                      # --rep-sets は 2.5（2026-11-30・桃源郷 2:28 で打点の少ない 2 回目を型にして 1 回目の歌の 4 打点を抜き、裏も鳴っているのに
                      # 途切れた＝7 曲で「鳴っているのに急に空く所」28 → 25。2 拍にするとハロの 2 拍ちょうどの空きに足して右手の 0.18 秒ごとの 3 振りができた）
@@ -134,6 +135,22 @@ def _span_ok(regions):
     return ok
 
 
+def _sung(units, t, sung, sound):
+    """型のセット t に無い、ほかのセットのはっきりした歌の打点の位置 → {位置: 打点}（型に足す＝どのセットにも打つ）。前は型のセット（打点の数が
+    真ん中＝少ない方）の写しにして歌の打点を抜いた（まいどありーなのサビで、歌を拾えずドラムの拍に打った 1 回目のリズムが 2 回目の歌の
+    言葉を消した・2026-12-11 利用者が決めた）。sung(打点)＝はっきりした歌か・sound(セットの番号, 位置)＝そこで何か鳴っているか
+    （どのセットでも鳴っている位置だけ＝音の無い所に打たない）。どのセットの打点どうしの間よりも近くなる位置は足さない（静かな所の間を保つ）"""
+    gaps = [b - a for u in units for ps in [sorted(u)] for a, b in zip(ps, ps[1:])]
+    out, used = {}, sorted(units[t])
+    for u in units:
+        for p, h in sorted(u.items()):
+            if (p not in used and sung(h) and all(p in w or sound(j, p) for j, w in enumerate(units))
+                    and all(abs(p - q) >= min(gaps, default=0) for q in used)):
+                out[p] = h
+                used.append(p)
+    return out
+
+
 def unify(hits, mu, ons, avoid=(), regions=(), keep=None, touch=(), grow=()):
     """打点の段: 続きのセットを選び、2 つ目からのセットのリズムを 1 つ目の写しにする → (打点, 報告の元 {chains, added, removed, hands, doubled,
     thinned, regrown})。
@@ -179,6 +196,9 @@ def unify(hits, mu, ons, avoid=(), regions=(), keep=None, touch=(), grow=()):
                 best = o
         return best
 
+    clear = rhythm.clear_vocals(ons) if KEEP_SUNG else ()
+    sung = lambda h: h.src == 'vocal' and round(h.beat * 48) in clear
+
     def unit(b0, U):
         return {_pos(h.beat, b0): h for h in hs if b0 - EPS <= h.beat < b0 + U - EPS}
 
@@ -187,8 +207,9 @@ def unify(hits, mu, ons, avoid=(), regions=(), keep=None, touch=(), grow=()):
         # 型の位置＝打点の数が真ん中（2 つなら少ない方・同じなら前）のセット（密度を変えない・groove の型と同じ考え）。両手か片手かはその位置に
         # 打点のあるセットの多数決（同じ数なら片手＝写しで両手が増えすぎない）・強さは平均
         t = sorted(range(k), key=lambda j: (len(units[j]), j))[(k - 1) // 2]
+        more = _sung(units, t, sung, lambda j, p: near(s + j * U + p / GRID) is not None) if KEEP_SUNG else {}   # 型に無いはっきりした歌
         tmpl = {}
-        for p, h in units[t].items():
+        for p, h in {**units[t], **more}.items():
             src = [u[p] for u in units if p in u]
             tmpl[p] = (2 if 2 * sum(x.hands == 2 for x in src) > len(src) else 1, sum(x.s for x in src) / len(src), h)
         ps = sorted(tmpl)
@@ -212,7 +233,7 @@ def unify(hits, mu, ons, avoid=(), regions=(), keep=None, touch=(), grow=()):
                 rep['doubled'] += 1
             elif len(ps) >= 3:
                 singles = [p for p in ps if tmpl[p][0] == 1]
-                p = min(singles, key=lambda p: (tmpl[p][1], -(p % (GRID // 2)), -p))
+                p = min(singles, key=lambda p: (sung(tmpl[p][2]), tmpl[p][1], -(p % (GRID // 2)), -p))   # はっきりした歌は後
                 del tmpl[p]
                 rep['thinned'] += 1
             else:

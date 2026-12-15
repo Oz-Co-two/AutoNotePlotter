@@ -3,6 +3,46 @@
 English translation of [リリースノート.md](リリースノート.md) (the Japanese release notes). If they differ, the Japanese text is the
 original.
 
+## v2.1.0
+
+Notes now follow the vocals even where voices are layered, such as in choruses. ANP's side is now ready for sharing
+the component that splits songs into four parts with NLM in the future, and there are also small fixes to importing songs.
+**Because vocals are picked up differently, regenerating changes the map even for the same song.** From v2.0.0 you can update directly
+from the app's “Update” window (your work folder, settings and stem separation component are kept).
+
+### What changed
+
+- Notes now follow the sung words even where voices are layered (harmonies, overdubs, choruses sung by several voices). Before, layered voices were
+  not picked up as vocals, and the notes followed the drums instead.
+- Evening out the rhythm (bars with the same music, back-to-back mirrored repeats) no longer removes clear vocal notes.
+- Each hand's first note in a song now swings downward, and the hands no longer start crossed. In play records, starting with an upswing
+  often led to missed cuts (expanded difficulties too).
+- When you import a song whose tempo drifts partway through (such as a live recording not played to a click), the app now tells you.
+  ANP builds the whole song with a single BPM, so in such a song the notes can drift away from the music partway through. The notice
+  appears in the import window and the log when the tempo range across sections is larger than 1.5% (the same threshold as NLM's tempo
+  estimation window). It only tells you; the import still goes on.
+- Fixed garbled titles and artists in the import window for MP3 files tagged by older software (tags marked as Western text but actually
+  holding Japanese Shift_JIS are read again, only when they are clearly Japanese; Western text with accents such as Pokémon or Björk is
+  left as it is).
+- ANP's side is now ready, ahead of NLM, for sharing the component that splits songs into four parts (PyTorch and Demucs, about 1 GB
+  for the CPU version and about 5 GB for the GPU version) with NLM (Non-Linear Mapper) in the future, with only one copy on your PC.
+  Once NLM releases a version that supports it, the other app uses the component where the first app installed it (the app you set up
+  second does not need to install it). Either app can update or remove it, and before removing it or switching its type, the
+  confirmation tells you that NLM uses it too. While one app is splitting a song, the other waits until it finishes (you can stop with
+  “Cancel” in the import window). Nothing changes with the current NLM.
+- Added “Remove component…” to the setup window (to free up space, or to install it again).
+
+### Good to know when updating
+
+- **Songs you made before also get different note positions and counts the next time you regenerate them.** In 12 songs we tried, notes
+  increased by about 10% overall, and one song got about 40% more notes and became harder (some songs got fewer). If there are too many, lower
+  the target density in “Density & difficulty”. The map from before regenerating stays in the history, so you can always go back. To keep a
+  part as it is, add 「固定」 or #keep to the clip's name in NLM before regenerating.
+- The tempo notice and the fix for garbled titles apply only when you import a song. Titles of songs you have already imported do not change,
+  and the tempo notice does not appear for them.
+- Sharing the component with NLM works only after NLM releases a version that supports it. Until then, ANP uses it on its own as before.
+- If you are updating from v1.x, please also read “If you have been using an earlier version” under v2.0.0 below.
+
 ## v2.0.0
 
 This version changes the default way maps are made and replaces some setting fields. The pattern of each bar is chosen from how ranked

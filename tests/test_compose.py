@@ -81,6 +81,55 @@ def test_vocal_notes_from_synthetic_tones(tmp_path):
     assert abs(notes[0]['t0'] - 0.5) < 0.05 and abs(notes[1]['t0'] - 1.25) < 0.05
 
 
+def _sung(path, layered_from, seed=1):
+    """作り物の歌: 0.5 秒ごとの言葉（頭 40ms に子音の雑音）。layered_from 秒から後ろは 3 声（長調の和音＝高さが取れない）→ [言葉の頭の秒]"""
+    sr, rng = 44100, np.random.default_rng(seed)
+    y, heads = np.zeros(sr * 14), []
+    for k in range(24):
+        t0 = 0.5 + 0.5 * k + (0.5 if k >= 12 else 0)
+        ratios = (1, 1.2599, 1.5874) if t0 >= layered_from else (1,)
+        m = int(0.4 * sr)
+        t = np.arange(m) / sr
+        f0 = 220 * 2 ** ([0, 2, 4, 5][k % 4] / 12)
+        v = sum(np.sin(2 * np.pi * h * r * f0 * t) / h for r in ratios for h in (1, 2, 3)) / len(ratios)
+        v[:int(0.04 * sr)] += 1.5 * rng.normal(size=int(0.04 * sr))
+        a = int(t0 * sr)
+        y[a:a + m] += 0.2 * v * np.minimum(1, np.minimum(t / 0.01, (0.4 - t) / 0.02))
+        heads.append(t0)
+    sf.write(str(path), np.stack([y, y], axis=1), sr)
+    return heads
+
+
+def _caught(notes, heads, tol=0.06):
+    return sum(any(abs(x['t0'] - h) <= tol for x in notes) for h in heads)
+
+
+def test_vocal_notes_catch_the_words_of_layered_singing(tmp_path):
+    """声を重ねた所（ハモり・合唱）は YIN の確かさが落ちて高さが取れない: 言葉の頭を大きさと立ち上がりで拾う（前は抜けるか遅れた・2026-12-11）。
+    高さの取れる所（1 人の歌）の拾い方は変えない"""
+    p = tmp_path / 'layered.flac'
+    heads = _sung(p, layered_from=7.0)
+    back = [h for h in heads if h >= 7.0]
+    old, new = audio.vocal_notes(p, layered=False), audio.vocal_notes(p)
+    assert _caught(old, back) <= 4            # 前の拾い方: 12 の言葉のほとんどを逃す
+    assert _caught(new, back) == 12
+    assert len([x for x in new if x['t0'] >= 6.9]) <= 16   # 言葉の頭だけ（立ち上がりの弱い所で細切れにしない）
+    assert all(80 <= 440 * 2 ** ((x['midi'] - 69) / 12) <= 1000 for x in new)   # どの音符にも高さがある（曲の中身・手本の箱が読む）
+    clean = lambda ns: [(x['t0'], x['t1'], x['midi']) for x in ns if x['t0'] < 4.0]
+    assert clean(new) == clean(old)           # 重ねた歌の所から離れた 1 人の歌は同じ
+    q = tmp_path / 'solo.flac'
+    _sung(q, layered_from=99.0)
+    assert audio.vocal_notes(q) == audio.vocal_notes(q, layered=False)
+
+
+def test_clear_vocals_are_strong_words_on_beats_and_half_beats():
+    """はっきりした歌の打点（リズムの型・続けて左右反転が消さない打点）: 強い・谷の浅い続きでない・拍の頭か半拍・目盛りのすぐ近く"""
+    v = lambda beat, raw=None, s=0.9, weak=False: rhythm.Onset(beat, beat if raw is None else raw, 'vocal', s, 60.0, 0.3, weak)
+    ons = {'vocal': [v(1.0), v(2.5), v(3.25), v(4.0, s=0.5), v(5.0, weak=True), v(6.0, raw=6.12), v(7.0, raw=6.95)], 'kick': [rhythm.Onset(9.0, 9.0, 'kick', 1.0)]}
+    assert rhythm.clear_vocals(ons) == {48, 120, 336}
+    assert rhythm.clear_vocals({}) == rhythm.clear_vocals(None) == set()
+
+
 def test_sec_to_beat_matches_nlm():
     # 無音追加 240ms・BPM 129: 拍 b の時刻＝b×60/129 秒、元の音源の秒＝その時刻−0.24
     b = 10.0

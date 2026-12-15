@@ -132,6 +132,11 @@ RICH = [
     # 区間の指示 side・pair（段より勝つ）
     dict(name='rank_tough_place', seed=33, n=320, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'mods', 'place'), home=2.0, cont=2.0,
          ease=True, tough=True, place=True, anchor=0.2),
+    # 手ごとの曲の最初のノーツ（2026-12-13・Style.w_first_lift・w_first_cross）: 今の作り直しの組の上に・前の譜面に寄せる弱い決めと、
+    # 頭が残したノーツ（重い決め・init 無し＝手はまだ振っていない）の時
+    dict(name='rank_first', seed=34, n=280, beam=48, parts=('plain', 'echo', 'loop', 'want', 'flex', 'beat4', 'mods', 'place'), home=2.0,
+         cont=2.0, ease=True, tough=True, place=True, first=True, anchor=0.2),
+    dict(name='rank_first_kept', seed=35, n=240, beam=48, parts=('plain', 'echo', 'want', 'loop'), home=2.0, kept=True, first=True),
 ]
 ALL = CASES + RICH
 RANK_TARGETS = dict(flow.LIBRARY_EPLUS, row=(0.43, 0.38, 0.19), dir=(0.59, 0.39, 0.02), col=(0.22, 0.28, 0.28, 0.22),
@@ -155,6 +160,8 @@ def rank_style(p):
     if p.get('ease'):   # 振りにくい置き方を避ける（__main__.EASE_TOP_DOWN・EASE_TOP_AGAIN の値を写した物）
         st.row_cost = {flow.F: (0.0, 0.1, 3.2), flow.B: st.row_cost[flow.B]}
         st.w_top_again = 2.0
+    if p.get('first'):   # 手ごとの曲の最初のノーツ（__main__.FIRST_LIFT_W・FIRST_CROSS_W の値を写した物）
+        st.w_first_lift, st.w_first_cross = 100.0, 10.0
     st.beam = p['beam']
     return st
 

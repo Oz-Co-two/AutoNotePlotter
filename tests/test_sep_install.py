@@ -576,7 +576,7 @@ def fake_stages(monkeypatch, gpu):
     monkeypatch.setattr(si, '_prepare_python', prep)
     monkeypatch.setattr(si, '_fetch_verified', fetch)
     monkeypatch.setattr(si, '_run_pip', pip)
-    monkeypatch.setattr(si, 'verify', lambda d, log=None: {'ok': True, 'cuda': False, 'warnings': []})
+    monkeypatch.setattr(si, 'verify', lambda d, log=None, cancel=None: {'ok': True, 'cuda': False, 'warnings': []})
     return calls
 
 
@@ -699,3 +699,91 @@ def test_cli_install_error_json(tmp_path, gpu, capsys, monkeypatch):
     assert si.main(['install', '--dir', str(tmp_path), '--json']) == 1
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert '空き容量が足りない' in lines[-1]['error'] and lines[-1]['cancelled'] is False
+
+
+# ---------------------------------------------------------------- NLM と共通の約束（案内ファイル・鍵・消す・2026-12-13）
+
+def _mini_pack(d, variant='cpu'):
+    """入れ終わったパックの形だけ（is_pack が見る物＝installed.json とパックの python.exe）"""
+    (d / 'python').mkdir(parents=True, exist_ok=True)
+    (d / 'python' / 'python.exe').write_bytes(b'')
+    si._write_json(d / 'installed.json', {'format': si.PACK_FORMAT, 'lock': si.LOCK_ID, 'variant': variant, 'size': 123})
+    return d
+
+
+def test_pointer_untrusted_and_write(tmp_path):
+    """案内ファイルはファイル由来＝信用しない（read_pointer）: 壊れた・大きすぎる・形の版・UNC・デバイスパス・相対・パックが無い・入れかけ・
+    変なアプリの名前は無い物として扱う。書く時は一時ファイルから置き換える・UNC は書かない。drop_pointer は指している時だけ消す"""
+    sd = si.shared_dir(str(tmp_path))
+    assert sd == tmp_path / 'StemSeparatorPack'
+    good = _mini_pack(tmp_path / 'good')
+    half = tmp_path / 'half'
+    half.mkdir()
+    (half / 'state.json').write_text('{}', encoding='utf-8')
+    sd.mkdir()
+    bad = {
+        '壊れた JSON': b'{"format": 1, "dir": ',
+        '大きすぎる': json.dumps({'format': 1, 'dir': str(good), 'app': 'nlm', 'pad': 'x' * 20000}).encode(),
+        '形の版が 2': json.dumps({'format': 2, 'dir': str(good), 'app': 'nlm'}).encode(),
+        '形の版が true': json.dumps({'format': True, 'dir': str(good), 'app': 'nlm'}).encode(),
+        'UNC': json.dumps({'format': 1, 'dir': r'\\anp-test-host\share\pack', 'app': 'nlm'}).encode(),
+        'デバイスパス': json.dumps({'format': 1, 'dir': '\\\\?\\' + str(good), 'app': 'nlm'}).encode(),
+        '相対': json.dumps({'format': 1, 'dir': 'good', 'app': 'nlm'}).encode(),
+        'ドライブの相対': json.dumps({'format': 1, 'dir': 'C:good', 'app': 'nlm'}).encode(),
+        'パックが無い': json.dumps({'format': 1, 'dir': str(tmp_path / 'none'), 'app': 'nlm'}).encode(),
+        '入れかけ': json.dumps({'format': 1, 'dir': str(half), 'app': 'nlm'}).encode(),
+        'アプリの名前': json.dumps({'format': 1, 'dir': str(good), 'app': '<b>x</b>'}).encode(),
+        '配列': json.dumps([str(good)]).encode(),
+    }
+    for name, data in bad.items():
+        (sd / 'pack.json').write_bytes(data)
+        assert si.read_pointer(sd) is None, name
+    (sd / 'pack.json').write_bytes(b'\xef\xbb\xbf' + json.dumps({'format': 1, 'dir': str(good), 'app': 'nlm', 'new': {'x': 1}}).encode())
+    p = si.read_pointer(sd)
+    assert p['dir'] == os.path.normpath(str(good)) and p['app'] == 'nlm'   # 頭の BOM・知らない項目は読む
+    with pytest.raises(ValueError):
+        si.write_pointer(sd, r'\\anp-test-host\share\pack', 'anp')
+    si.write_pointer(sd, good, 'anp', 'cpu')
+    o = json.loads((sd / 'pack.json').read_text(encoding='utf-8'))
+    assert (o['format'], o['app'], o['variant']) == (1, 'anp', 'cpu') and not list(sd.glob('*.tmp'))
+    assert si.drop_pointer(sd, tmp_path / 'other') is False and (sd / 'pack.json').exists()   # ほかを指す案内は消さない
+    assert si.drop_pointer(sd, good) is True and not (sd / 'pack.json').exists()
+
+
+def test_pack_lock_other_process(tmp_path, pack_holder, monkeypatch):
+    """パックの鍵（use.lock）: ほかのプロセスが持つ間は lock_holder がアプリと何をしているかを返し、入れる・消すは待たずに断る
+    （sep.err.packBusy）。持ち主が落ちると OS が外す。同じプロセスの別の口も取り合う（自分の鍵を「ほか」に数えないのは呼ぶ側）"""
+    d = _mini_pack(tmp_path / 'pack')
+    pr = pack_holder(d, 'separate', 'nlm')
+    h = si.lock_holder(d)
+    assert (h['app'], h['what'], h['pid']) == ('nlm', 'separate', pr.pid)
+    for fn in (lambda: si.install(d, 'cpu', app='anp'), lambda: si.remove(d, app='anp')):
+        with pytest.raises(si.SepInstallError) as e:
+            fn()
+        m = e.value.args[0]
+        assert (m.key, m.vars['app'], m.vars['what']) == ('sep.err.packBusy', 'nlm', 'separate')
+    assert (d / 'installed.json').exists()                        # 断った時は何も消さない
+    pack_holder.stop(pr)
+    assert si.lock_holder(d) is None
+    lk = si.PackLock(d)
+    assert lk.acquire('separate', 'anp')
+    assert si.PackLock(d).acquire('install', 'anp') is False      # 同じプロセスでも別の口は取り合う
+    assert si.lock_holder(d)['pid'] == os.getpid()
+    lk.release()
+    assert si.lock_holder(d) is None and not (d / 'use.lock').exists()   # 外すと鍵のファイルも消える
+    (d / 'install.lock').write_text(str(os.getppid()))            # 鍵を知らない版の道具が入れている（生きている別のプロセス）
+    assert si.lock_holder(d) == {'app': None, 'what': 'install', 'pid': os.getppid()}
+
+
+def test_remove_only_pack_items(tmp_path):
+    """消すのは道具が作る物（PACK_ITEMS）だけ・空になれば置き場も消す（場所を間違えてもほかの物は消さない）"""
+    d = _mini_pack(tmp_path / 'pack')
+    (d / 'hf' / 'hub').mkdir(parents=True)
+    (d / 'downloads').mkdir()
+    (d / 'mine.txt').write_text('x')
+    si.remove(d, app='anp')
+    assert sorted(p.name for p in d.iterdir()) == ['mine.txt']
+    (d / 'mine.txt').unlink()
+    _mini_pack(d)
+    assert si.main(['remove', '--dir', str(d), '--app', 'anp']) == 0 and not d.exists()
+    si.remove(tmp_path / 'none')                                   # 無い所は何もしない

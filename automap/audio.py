@@ -4,6 +4,7 @@
 - ドラム: 帯域ごとの音の立ち上がり（対数の振幅の増え方の和＝スペクトルフラックス）の山。低い帯＝キック・中＝スネア・高い帯＝ハイハット。
 - 歌: 1音ずつの「歌の音符の表」（始まり・終わり・高さ・強さ）。音の高さは YIN（自己相関の一種）で測り、
   ①無声→有声になった所 ②子音などで音が立ち上がった所 ③高さが半音近く変わってそのまま続いた所、を音の区切りにする。
+  声を重ねた所（サビのハモり・重ね録り・合唱）は高さが取れないので、大きさと立ち上がりで拾う（LAYER_*・HEAD）。
 - 秒→拍は NLM と同じ（拍 b の時刻＝b×60/BPM 秒・元の音源の秒＝その時刻−無音追加）。テンポパートは今は扱わない。
 """
 import json
@@ -220,8 +221,25 @@ def hz_to_midi(f):
     return 69 + 12 * np.log2(np.maximum(f, 1e-6) / 440.0)
 
 
-def vocal_notes(path, *, voiced_conf=0.75, min_note=0.06, jump=0.8):
-    """歌の音から [{t0, t1, midi, s}]（秒・MIDI の高さ・強さ0〜1）。"""
+# 重ねた歌（ハモり・重ね録り・合唱）の所（2026-12-11・docs/開発メモ/音と曲の解析.md「重ねた歌の所の言葉を拾う」）: 声が重なると YIN の確かさが
+# 0.6〜0.7 に落ちる。高さが取れたコマだけを「歌っている」とみる前の決まりでは、サビの言葉が抜けるか、高さが取れるまで（1/4 拍ほど）遅れた
+# （人の譜面 149 曲の重ねた歌の所で、人のノーツの 22% しか拾えなかった → 44%）。高さの取れた割合が低い所だけ、大きく鳴っているコマも
+# 歌っているとみて、そこでは立ち上がりがはっきりした所だけを音符の始まりにする（立ち上がりの弱い所・高さの変わり目は、人のノーツとの
+# 当たりがでたらめに置いたのと同じだった）
+LAYER_SEC = 4.0      # 高さの取れた割合を測る窓（秒）
+LAYER_SHARE = 0.6    # 窓の中の、鳴っているコマ（大きさ −20dB 以上）のうち高さの取れた割合がこれ未満なら「重ねた歌の所」
+LAYER_CONF = 0.3     # 重ねた歌の所で、歌っているとみる高さの確かさの下限（ほかは voiced_conf）
+LAYER_DB = 10.0      # 同じ: 大きさの下限（曲の歌の大きさ＝90 番目の値から、この dB 下まで）
+HEAD = 0.6           # 同じ: 音符の始まりにする立ち上がりの強さ（前後 50ms の山÷曲の 99 番目の値）
+HEAD_CONT = 0.9      # 同じ: 前の音と続いていて谷が浅い（HEAD_DIP_DB 未満）所の立ち上がりの強さ
+HEAD_DIP_DB = 3.0    # 同じ: 谷が浅いとみる深さ（rhythm.WEAK_DIP_DB と同じ）
+HEAD_BACK = 0.1      # 同じ: 歌っているコマの始まりから、この秒数までの手前にはっきりした立ち上がりがあり、そこで大きさが HEAD_RISE_DB 以上
+HEAD_RISE_DB = 20.0  # 上がるなら、そこから歌っているとみる（言葉の頭の子音・重ねた声の出だしは高さが取れない）
+
+
+def vocal_notes(path, *, voiced_conf=0.75, min_note=0.06, jump=0.8, layered=True):
+    """歌の音から [{t0, t1, midi, s}]（秒・MIDI の高さ・強さ0〜1）。layered＝重ねた歌の所の言葉も拾う（上の説明・False なら高さの取れた
+    コマだけ＝歌でない音 melody.other_notes 用）"""
     y = load_mono(path)
     hop = 256
     fps = SR / hop
@@ -232,29 +250,67 @@ def vocal_notes(path, *, voiced_conf=0.75, min_note=0.06, jump=0.8):
     rms = np.sqrt((fr.astype(np.float64) ** 2).mean(axis=1))
     db = 20 * np.log10(rms + 1e-9)
     loud = np.percentile(db[db > -80], 90) if (db > -80).any() else -20
-    voiced = (conf >= voiced_conf) & (db > loud - 30) & (f0 >= 80) & (f0 <= 1000)
+    in_range = (f0 >= 80) & (f0 <= 1000)
+    raw = (conf >= voiced_conf) & (db > loud - 30) & in_range
     # 短い穴（30ms 未満）は埋め、短い有声（40ms 未満）は捨てる
-    voiced = _close(voiced, int(0.03 * fps))
-    voiced = _open(voiced, int(0.04 * fps))
-    midi = np.where(voiced, hz_to_midi(f0), np.nan)
-    sm = _nanmedian_filter(midi, 5)
+    fill = lambda b: _open(_close(b, int(0.03 * fps)), int(0.04 * fps))
+    voiced = fill(raw)   # 高さの取れたコマ
+    sung = voiced        # 歌っているコマ（重ねた歌の所では、高さの取れない大きいコマも）
+    if layered:
+        act = db > loud - 20
+        w = int(LAYER_SEC * fps) // 2
+        low = _around(raw & act, w) < LAYER_SHARE * np.maximum(_around(act, w), 1)
+        sung = fill(raw | (low & (conf >= LAYER_CONF) & (db > loud - LAYER_DB) & in_range)) | voiced
     # 子音などの立ち上がり（歌の音の 150〜5000Hz のフラックス）を hop 256 のコマへ
     mag = stft_mag(y)
     nov = band_flux(mag, 150, 5000)
     pk, _ = pick_peaks(nov, gap=0.08, k=1.2)
     on_t = pk / FPS
+    nov_top = np.percentile(nov, 99) + 1e-9
+    if layered:   # 重ねた歌の所の言葉の頭: 歌っているコマの手前のはっきりした立ち上がりから
+        at = np.round(on_t * fps).astype(int)[nov[pk] >= HEAD * nov_top]
+        for a in np.where(sung & ~np.r_[False, sung[:-1]])[0].tolist():
+            i = next((int(x) for x in at[np.searchsorted(at, a - int(HEAD_BACK * fps)):np.searchsorted(at, a)]), None)
+            if (i is not None and low[i] and not sung[i:a].any() and db[min(i + 3, a):a + 1].min() > loud - LAYER_DB
+                    and db[i:i + 6].max() - db[max(0, i - 7):i + 1].min() >= HEAD_RISE_DB):
+                sung[i:a] = True
+    midi = np.where(voiced, hz_to_midi(f0), np.nan)
+    sm = _nanmedian_filter(midi, 5)
+    midi_all = np.where(sung, hz_to_midi(f0), np.nan)
+
+    def head(i):
+        """高さの取れない所のコマ i を音符の始まりにしてよいか（立ち上がりがはっきりしているか）"""
+        c, r = int(round(i / fps * FPS)), int(0.05 * FPS)
+        v = nov[max(0, c - r):c + r + 1].max() / nov_top
+        return v >= (HEAD_CONT if i > 0 and sung[i - 1] and _dip(db, i, fps) < HEAD_DIP_DB else HEAD)
+
     bounds = set()
-    # ① 有声の始まり
-    st = np.where(voiced & ~np.r_[False, voiced[:-1]])[0]
-    bounds.update(st.tolist())
+    # ① 有声の始まり（高さの取れない所で始まり、立ち上がりがはっきりしなければ、高さの取れた所から）
+    vs = np.where(voiced & ~np.r_[False, voiced[:-1]])[0]
+    if sung is voiced:
+        bounds.update(vs.tolist())
+    else:
+        st = np.where(sung & ~np.r_[False, sung[:-1]])[0]
+        en = np.where(sung & ~np.r_[sung[1:], False])[0] + 1
+        for a, b in zip(st.tolist(), en.tolist()):
+            if voiced[a] or head(a):
+                bounds.add(a)
+            else:
+                j = int(np.searchsorted(vs, a))
+                if j < len(vs) and vs[j] < b:
+                    bounds.add(int(vs[j]))
     # ② 立ち上がり（有声の中か、その直前 60ms 以内）
     for t in on_t:
         i = int(round(t * fps))
         j = min(n - 1, i + int(0.06 * fps))
-        if 0 <= i < n and voiced[i:j + 1].any():
-            k = i + int(np.argmax(voiced[i:j + 1])) if not voiced[i] else i
+        if 0 <= i < n and sung[i:j + 1].any():
+            k = i + int(np.argmax(sung[i:j + 1])) if not sung[i] else i
+            if not voiced[k] and not head(k):   # 高さの取れない所のはっきりしない立ち上がり: 60ms 以内に高さが取れればそこから・無ければ使わない
+                if not voiced[i:j + 1].any():
+                    continue
+                k = i + int(np.argmax(voiced[i:j + 1]))
             bounds.add(k)
-    # ③ 高さが jump 半音以上変わり、60ms 以上そのまま
+    # ③ 高さが jump 半音以上変わり、60ms 以上そのまま（高さの取れた所だけ）
     hold = int(0.06 * fps)
     i = 1
     while i < n - hold:
@@ -276,13 +332,13 @@ def vocal_notes(path, *, voiced_conf=0.75, min_note=0.06, jump=0.8):
     notes = []
     for k, b in enumerate(merged):
         e = merged[k + 1] if k + 1 < len(merged) else n
-        seg = voiced[b:e]
+        seg = sung[b:e]
         if not seg.any():
             continue
         last = b + int(np.where(seg)[0][-1]) + 1   # 有声の終わり
         if (last - b) / fps < min_note:
             continue
-        m = np.nanmedian(midi[b:last])
+        m = np.nanmedian(midi[b:last] if voiced[b:last].any() else midi_all[b:last])   # 高さの取れたコマから（無ければ大きいコマの高さ）
         s = float(np.max(db[b:last]))
         notes.append({'t0': float(b / fps), 't1': float(last / fps), 'midi': float(m), 'db': s,
                       'cont': bool(notes) and b / fps - notes[-1]['t1'] < 0.02, 'dip': _dip(db, b, fps)})
@@ -302,6 +358,13 @@ def _dip(db, i, fps):
     if not len(pre) or not len(post):
         return 99.0
     return float(min(np.median(pre), np.median(post)) - lo)
+
+
+def _around(b, w):
+    """真偽の並びの、前後 w コマ（2w+1 コマ）の真の数（整数で数える＝足す順で答えが変わらない）"""
+    c = np.concatenate([[0], np.cumsum(b.astype(np.int64))])
+    i = np.arange(len(b))
+    return c[np.minimum(i + w + 1, len(b))] - c[np.maximum(i - w, 0)]
 
 
 def _close(b, w):

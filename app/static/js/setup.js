@@ -12,12 +12,18 @@
 // 言語（6. の欄・2026-12-05・docs/アプリ仕様.md 27 節・app/langpack.py）: 今の言語・一覧（自動／日本語／English／インストールしたパック＝訳した数／全部）・
 // 言語パックをインストール・パックのフォルダを開く・ひな形を書き出す。選ぶと設定に書いて画面を読み込み直す（読み込み直した後もこの欄を開く）。
 // 画面の字は i18n.js の t・tf・th で包む（キーの頭は su.・上の列のボタンは top.・共通の ui.・docs/開発メモ/多言語.md）。
+// NLM と共通の部品（2026-12-13・app/setup.py の sep_state・tools/sep_install.py の「両アプリ共通の約束」）: 案内ファイルの先の NLM の部品を
+// 使っている時は「NLM で入れた部品を使っています」と置き場（インストール先は選べない＝その部品を更新・入れ替える）。消す・入れ替える（種類を
+// 変える・更新）前に、画面の中の確かめの欄（suAsk・ブラウザの confirm は使わない）で「NLM でも使えなくなります」「NLM の部品も入れ替わります」
+// （自分の部品を案内が指している時は「NLM を使っていれば」の形）。ほかのアプリが使っている間はその旨（どのアプリが何をしているか）。
+// 置き場・アプリの名前は PC・ファイル由来＝textContent で出す（th の文に入れない）。
 // 確かめ: #…&nosetup＝準備が足りなくても窓を自動で開かない（ほかの窓・画面を撮る時）。
-// #sutest（=first・=resume・=running・=ok・=dev・=move・=rec・=must・=appng・=planng・=nobox・=lang＝本物の様子で開く）＝作り物の様子で窓を出す
-//   （サーバーに書かない）→ #sutestOut（--dump-dom）。後ろに &lang＝言語の欄までずらす・&langask＝インストールした後に聞く欄を作り物で出す
+// #sutest（=first・=resume・=running・=ok・=dev・=move・=rec・=must・=appng・=planng・=nobox・=nlm・=busy・=lang＝本物の様子で開く）＝作り物の様子で窓を出す
+//   （サーバーに書かない）→ #sutestOut（--dump-dom）。後ろに &lang＝言語の欄までずらす・&langask＝インストールした後に聞く欄を作り物で出す・
+//   &rmask＝消す前の確かめの欄・&updask＝入れ替える前の確かめの欄を出す
 import {$, api} from './store.js';
 import * as update from './update.js';
-import {t, tf, th, esc as escT, lang as LANG_NOW} from './i18n.js';
+import {t, tf, th, raw, esc as escT, lang as LANG_NOW} from './i18n.js';
 
 let A = null;          // main.js の口（status・loadSongs）
 let ST = null;         // /api/setup/status の答え
@@ -30,6 +36,8 @@ let FAKE = null;       // #sutest の作り物
 let REINSTALL = false; // インストール済みの時に「インストールし直す…」を押した（インストールの欄を開く）
 let TOLD_REC = false;  // おすすめの更新を下の列で知らせた（起動して 1 回だけ）
 let LANG = null;       // /api/lang の答え（今の言語・一覧）
+let RM = null;         // 音を分ける部品を消している作業の id（/api/setup/remove）
+let SEP_SHARED = false;   // インストール先の欄に NLM と共通の部品の置き場を入れた（共通でなくなったら既定に戻す）
 const esc = escT;
 const SEP = () => t('ui.sep', '・');   // 並べる時の区切り（英語は「, 」）
 const gb = n => n == null ? '?' : n >= 100e9 ? `${Math.round(n / 1e9)}GB` : n >= 1e9 ? `${(n / 1e9).toFixed(1)}GB` : `${Math.max(1, Math.round(n / 1e6))}MB`;
@@ -46,6 +54,13 @@ const ITEM = () => ({
   python: ['Python', t('su.item.python', '上の部品を動かすためのもの（アプリに入っている Python をコピーするので、ダウンロードしない）')],
 });
 const itemText = it => ITEM()[it.key] || [it.name, it.what];
+// NLM と共通の部品のアプリの記号（サーバーが nlm・anp・other に直した物）・ほかのアプリがしている事 → 画面の言葉
+// 置き場（PC・ファイル由来＝NLM と共通の案内ファイルの先のこともある）は th の文に入れず、印の span に後から textContent で入れる
+const DIR_SLOT = () => raw('<span class="suDirSlot"></span>');
+const fillDirs = (root, dir) => root.querySelectorAll('.suDirSlot').forEach(e => { e.textContent = dir || ''; });
+const appName = a => ({nlm: t('su.app.nlm', 'NLM（Non-Linear Mapper）'), anp: t('su.app.anp', '別の場所の Auto Note Plotter')})[a] || t('su.app.other', 'ほかのアプリ');
+const whatName = w => ({install: t('su.what.install', 'インストール'), remove: t('su.what.remove', '消す作業'), separate: t('su.what.separate', '曲を分ける作業')})[w]
+  || t('su.what.other', '使用中');
 
 async function call(method, url, body) {
   if (FAKE) return FAKE.api(method, url, body);
@@ -89,11 +104,13 @@ function build() {
       <h3><span class="suMark" id="suSepMark"></span>${th('su.sep.h', '2. 音を分ける部品（曲を理解するための部品）')}</h3>
       <p class="sub">${th('su.sep.about', '曲を歌・ドラム・ベース・その他の4つの音に分けて、ノーツを置くタイミングの手がかり（歌の始まり・ドラムの音・盛り上がり）を取り出します。 ノーツの置き方は決めません。この部品が無いと、新しい曲を取り込めません。')}</p>
       <div id="suSepState"></div>
+      <div id="suSepShare" class="suNotice" hidden></div>
+      <div id="suAsk" class="suNotice suAsk" hidden></div>
       <div id="suUpd" class="suUpd" hidden></div>
       <div id="suSepSetup">
         <div id="suGpu" class="suGpu"></div>
         <div id="suVariants" class="suVariants"></div>
-        <div class="suRow"><label for="suSepPath">${th('su.sep.dir', 'インストール先')}</label><input id="suSepPath" spellcheck="false"><button id="suSepPick">${th('su.pickFolder', 'フォルダを選ぶ…')}</button></div>
+        <div class="suRow" id="suSepPathRow"><label for="suSepPath">${th('su.sep.dir', 'インストール先')}</label><input id="suSepPath" spellcheck="false"><button id="suSepPick">${th('su.pickFolder', 'フォルダを選ぶ…')}</button></div>
         <table id="suItems" class="suItems"></table>
         <div id="suNotice" class="suNotice"></div>
         <div class="suRow suActs"><span class="sub" id="suSepNote"></span><button id="suInstall" class="main">${th('su.install', 'インストールする')}</button></div>
@@ -147,7 +164,7 @@ function build() {
   $('suMovePath').oninput = () => { clearTimeout(moveTimer); moveTimer = setTimeout(movePlan, 400); };
   $('suMoveGo').onclick = moveGo;
   $('suSepPath').onchange = () => { SEP_EDITED = true; loadPlan(); };
-  $('suInstall').onclick = () => install(VARIANT, $('suSepPath').value);
+  $('suInstall').onclick = () => guardShared(() => install(VARIANT, $('suSepPath').value), 'suSepNote');
   $('suStop').onclick = stop;
   $('suStart').onclick = finish;
   d.querySelectorAll('[data-pick]').forEach(b => { b.onclick = () => pick('exe', b.dataset.pick); });
@@ -249,6 +266,8 @@ function render() {
   $('suWorkPath').placeholder = w.dev ? t('su.work.dev', '開発用の PC（リポジトリの out・cache フォルダを使用中）') : t('su.work.ph', '例 D:\\AutoNotePlotter');
   msg('suWorkMsg', w.ok ? tf('su.work.ok', '✓ {dir}（空き容量 {size}）', {dir: w.dev ? t('su.work.dev', '開発用の PC（リポジトリの out・cache フォルダを使用中）') : esc(w.dir), size: gb(w.free)})
     : `${w.why || ''}${w.dir ? '' : t('su.work.hint', '（フォルダを選んで「このフォルダにする」）')}`, !w.ok);
+  if (ST.sep.shared && ST.sep.dir) { $('suSepPath').value = ST.sep.dir; SEP_SHARED = true; }   // NLM と共通の部品＝その部品を更新・入れ替える（2 つ目は入れない）
+  else if (SEP_SHARED) { $('suSepPath').value = (ST.sep.pending && ST.sep.pending.dir) || ST.default_sep; SEP_SHARED = false; SEP_EDITED = false; }
   if (!SEP_EDITED && !$('suSepPath').value) $('suSepPath').value = (ST.sep.pending && ST.sep.pending.dir) || ST.default_sep;
   const r = ST.rating;
   mark('suRatMark', r.ok);
@@ -339,15 +358,85 @@ function renderUpd(s, mode) {
       cs.map(c => `<tr class="${c.required ? 'req' : ''}"><td>${esc(c.label || c.name)}</td><td>${esc(vshow(c.have))}</td><td>→</td><td>${esc(c.want)}</td>
         <td>${esc(whyText(c))}</td><td class="num">${c.size ? sz(c.size) : esc(DASH())}</td></tr>`).join('') + '</table>';
   const amount = mode === 'app' ? '' : `<div class="sub">${th('su.upd.amount', 'ダウンロードする量: {b}約 {size}{/b}（変わる部品だけをダウンロードして入れ替えます・インストール先 {dir}）。 更新の途中は新しい曲を取り込めません。途中で止めても、次は続きからダウンロードします。',
-    {size: gb(s.update_bytes), dir: s.dir || ''})}</div>`;
+    {size: gb(s.update_bytes), dir: DIR_SLOT()})}</div>`;
   const go = mode === 'app' ? `<button id="suUpdApp" class="main">${th('su.upd.appGo', 'アプリの更新を確かめる')}</button>`
     : `<button id="suUpdGo" class="main">${s.resume ? th('su.upd.goResume', '続きから更新する（約 {size} をダウンロード）', {size: gb(s.update_bytes)})
       : th('su.upd.go', '更新する（約 {size} をダウンロード）', {size: gb(s.update_bytes)})}</button>`;
   box.innerHTML = `<div class="suUpdHead">${head}</div><p>${lead}</p>${ngLine}${table}${amount}
     <div class="suRow suActs"><span class="sub" id="suUpdNote"></span>${mode === 'recommended' ? `<button id="suUpdLater">${th('su.upd.later', 'あとで')}</button>` : ''}${go}</div>`;
-  const g = $('suUpdGo'); if (g) g.onclick = () => install(s.variant, s.dir, 'suUpdNote');
+  fillDirs(box, s.dir);
+  const g = $('suUpdGo'); if (g) g.onclick = () => guardShared(() => install(s.variant, s.dir, 'suUpdNote'), 'suUpdNote');
   const l = $('suUpdLater'); if (l) l.onclick = close;
   const a = $('suUpdApp'); if (a) a.onclick = () => { close(); update.openCheck(); };
+}
+
+// NLM と共通の部品の知らせ（置き場・アプリの名前は textContent）
+function renderShare(s) {
+  const box = $('suSepShare');
+  const lines = [];
+  if (s.shared) lines.push(['', tf('su.share.in', '{app}で入れた部品を使っています（このアプリには別にインストールしていません）。置き場: {dir}', {app: appName(s.shared.app), dir: s.dir || ''})]);
+  else if (s.pointer_here && s.kind === 'pack') lines.push(['sub', t('su.share.here', 'この部品は NLM（Non-Linear Mapper）と共通です。NLM を使っていれば、NLM もこの部品を使います（更新・種類の入れ替え・消すは NLM にも効きます）。')]);
+  const o = s.busy && s.busy.other;
+  if (o) lines.push(['bad', tf('su.share.busy', '今は{app}が音を分ける部品を使っています（{what}）。終わるまで、インストール・更新・消すはできません。', {app: appName(o.app), what: whatName(o.what)})]);
+  box.hidden = !lines.length || !!JOB;
+  box.className = 'suNotice' + (o ? ' bad' : '');
+  box.replaceChildren(...lines.map(([cls, text]) => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = text; return d; }));
+}
+
+// 消す・入れ替える前の確かめ（画面の中の欄）。kind＝'remove'・'update'。共通の部品でなく入れ替える時は聞かずに進める
+function askShared(kind, go) {
+  const s = ST.sep, box = $('suAsk');
+  const lines = [];
+  if (kind === 'remove') {
+    lines.push(s.kind !== 'pack' ? t('su.rm.askHalf', 'インストールの途中でダウンロードした物を消しますか？（もう一度インストールする時は、頭からダウンロードし直します）')
+      : s.size ? tf('su.rm.ask', '音を分ける部品を消しますか？（約 {size}。消すと新しい曲を取り込めなくなります。もう一度使う時はダウンロードし直します。分けた音は消しません）', {size: gb(s.size)})
+      : t('su.rm.askNoSize', '音を分ける部品を消しますか？（消すと新しい曲を取り込めなくなります。もう一度使う時はダウンロードし直します。分けた音は消しません）'));
+  }
+  const nlm = s.shared && s.shared.app === 'nlm';   // NLM は名前を短く言い直す（ほかのアプリは「そのアプリ」）
+  if (s.shared) lines.push(kind === 'remove'
+    ? (nlm ? t('su.rm.sharedNlm', 'この部品は NLM（Non-Linear Mapper）で入れた物です。消すと NLM でも使えなくなります（NLM を閉じてから消してください）。')
+      : tf('su.rm.shared', 'この部品は{app}で入れた物です。消すと、そのアプリでも使えなくなります（そのアプリを閉じてから消してください）。', {app: appName(s.shared.app)}))
+    : (nlm ? t('su.upd.sharedNlm', 'この部品は NLM（Non-Linear Mapper）と共通です。更新・種類の入れ替えをすると、NLM の部品も入れ替わります（NLM を閉じてから行ってください）。')
+      : tf('su.upd.shared', 'この部品は{app}と共通です。更新・種類の入れ替えをすると、そのアプリの部品も入れ替わります（そのアプリを閉じてから行ってください）。', {app: appName(s.shared.app)})));
+  else if (s.pointer_here) lines.push(kind === 'remove' ? t('su.rm.maybe', 'NLM（Non-Linear Mapper）を使っていれば、NLM もこの部品を使っています。消すと NLM でも使えなくなります。')
+    : t('su.upd.maybe', 'NLM（Non-Linear Mapper）を使っていれば、NLM もこの部品を使っています。更新・種類の入れ替えをすると、NLM の部品も入れ替わります。'));
+  if (kind !== 'remove' && lines.length === 0) return go();
+  box.hidden = false;
+  box.className = 'suNotice suAsk' + (s.shared || s.pointer_here ? ' bad' : '');
+  const row = document.createElement('div'); row.className = 'suRow suActs';
+  const q = document.createElement('b'); q.className = 'suAskQ'; q.textContent = kind === 'remove' ? t('su.rm.q', '消しますか？') : t('su.upd.q', '続けますか？');
+  const no = document.createElement('button'); no.textContent = t('ui.cancel', 'やめる'); no.onclick = () => { box.hidden = true; };
+  const yes = document.createElement('button'); yes.className = 'main'; yes.id = 'suAskYes';
+  yes.textContent = kind === 'remove' ? t('su.rm.yes', '消す') : t('su.upd.yes', '続ける');
+  yes.onclick = () => { box.hidden = true; go(); };
+  row.append(q, no, yes);
+  box.replaceChildren(...lines.map(text => { const d = document.createElement('div'); d.textContent = text; return d; }), row);
+}
+const guardShared = go => (ST && ST.sep && ST.sep.kind === 'pack' && (ST.sep.shared || ST.sep.pointer_here)) ? askShared('update', go) : go();
+
+async function removeGo() {
+  try {
+    const r = await call('POST', '/api/setup/remove', {});
+    watchRemove(r.id);
+  } catch (e) { $('suSepNote').textContent = e.message; }
+}
+
+function watchRemove(id) {
+  RM = id; renderSep();
+  $('suRunLabel').textContent = t('su.rm.running', '音を分ける部品を消しています…（数十秒かかることがあります）');
+  $('suBarIn').style.width = '100%'; $('suBarIn').classList.add('busy'); $('suRunMsg').textContent = '';
+  const tick = async () => {
+    let j;
+    try { j = await call('GET', `/api/job?id=${id}`); } catch (e) { setTimeout(tick, 1500); return; }
+    if (j.state === 'running') { setTimeout(tick, 700); return; }
+    RM = null;
+    ST = await call('GET', '/api/setup/status');
+    render();
+    $('suSepNote').textContent = j.state === 'done' ? t('su.rm.done', '音を分ける部品を消しました')
+      : tf('su.rm.fail', '消せませんでした: {err}', {err: String(j.log || '').trim().split('\n').slice(-1)[0]});
+    if (!(ST.sep.ok && ST.sep.kind === 'dev')) loadPlan();
+  };
+  tick();
 }
 
 function resumeText(r) {   // sep_install.check の resume（stage・label・downloaded_bytes・download_bytes）→ 字（th が囲む）
@@ -367,21 +456,27 @@ function gpuLine(g) {
 
 function renderSep() {
   if (!ST) return;
-  const s = ST.sep, running = !!JOB, um = updMode(s);
+  const s = ST.sep, running = !!JOB || !!RM, um = updMode(s);
   mark('suSepMark', s.ok);
   if (s.ok && um === 'recommended') { $('suSepMark').textContent = '●'; $('suSepMark').className = 'suMark rec'; }   // 使えるがおすすめの更新あり
   const warn = (s.warnings || []).map(w => `<p class="bad">${th('su.note', '注意: {text}', {text: w})}</p>`).join('');
-  const where = [VTEXT(s.variant), s.dir || '', ...(s.installed_at ? [date(s.installed_at)] : [])].join(SEP());
+  const where = [VTEXT(s.variant), ...(s.shared ? [] : [s.dir || '']), ...(s.installed_at ? [date(s.installed_at)] : [])].join(SEP());   // 共通の部品の置き場は下の知らせ（textContent）
   const inst = th('su.sep.installed', 'インストール済み（{where}）', {where});
   $('suSepState').innerHTML = (s.ok
     ? `<p>✓ ${s.kind === 'dev' ? th('su.sep.dev', '開発用の環境（.venv-sep）を使用中') : inst}${
-        s.kind === 'pack' && !REINSTALL && !running ? ` <button id="suReinstall">${th('su.sep.reinstallOpen', 'インストールし直す…')}</button>` : ''}</p>`
+        s.kind === 'pack' && !REINSTALL && !running ? ` <button id="suReinstall">${th('su.sep.reinstallOpen', 'インストールし直す…')}</button>` : ''}${
+        s.kind === 'pack' && !running ? ` <button id="suRemove">${th('su.rm.open', '部品を消す…')}</button>` : ''}</p>`
     : um ? `<p>${inst}</p>`   // 何を直すかは下の更新の欄
-    : (s.missing || []).length && (s.kind || s.pending) ? `<p class="bad">${th('su.sep.missing', '足りない物: {list}', {list: s.missing.join(SEP())})}</p>` : '') + warn;
+    : (s.missing || []).length && (s.kind || s.pending) ? `<p class="bad">${th('su.sep.missing', '足りない物: {list}', {list: s.missing.join(SEP())})}${
+        !s.ok && s.kind !== 'pack' && s.pending && !running ? ` <button id="suRemove">${th('su.rm.openHalf', 'ダウンロード済みの物を消す…')}</button>` : ''}</p>` : '') + warn;
+  renderShare(s);
+  const rb = $('suRemove'); if (rb) rb.onclick = () => askShared('remove', removeGo);
   renderUpd(s, um);
   $('suSepSetup').hidden = (s.ok && (s.kind === 'dev' || !REINSTALL)) || running || (!!um && !REINSTALL);   // インストール済みなら畳む（押した時だけ開く）
   const ri = $('suReinstall'); if (ri) ri.onclick = () => { REINSTALL = true; renderSep(); };
   $('suRun').hidden = !running;
+  $('suStop').hidden = !!RM;   // 消している間は止めない（消し終わってから返る）
+  $('suSepPathRow').hidden = !!s.shared;   // NLM と共通の部品＝インストール先は選べない（その部品を更新・入れ替える）
   const P = PLAN, g = P && P.gpu;
   $('suGpu').innerHTML = gpuLine(g);
   $('suGpu').title = g && g.why ? g.why : '';
@@ -402,11 +497,12 @@ function renderSep() {
       <button id="suPlanApp">${th('su.upd.appGo', 'アプリの更新を確かめる')}</button></div>` : ''}<b>${th('su.plan.check', 'インストールの前に確かめてください')}</b>
     <div>${th('su.plan.dl', 'ダウンロードする量: {b}約 {size}{/b}', {size: gb(P.download_bytes)})}${P.estimated ? th('su.plan.est', '（見積もり）') : ''}</div>
     <div>${th('su.plan.size', 'インストール後に使う容量: {b}約 {size}{/b}{sub}（インストール中は、ダウンロードした物も一時的に置くので最大 約 {peak}）{/sub}', {size: gb(P.install_bytes), peak: gb(peak)})}</div>
-    <div>${th('su.plan.dir', 'インストール先: {b}{dir}{/b}', {dir: P.dir})}</div>
+    <div>${th('su.plan.dir', 'インストール先: {b}{dir}{/b}', {dir: DIR_SLOT()})}</div>
     <div>${th('su.plan.free', 'そのドライブの空き容量: {b}{size}{/b}', {size: gb(P.free_bytes)})}${P.enough !== false ? '' : th('su.plan.short', '（足りません。別のドライブを選ぶか、空きを作ってください）')}</div>
     ${[...(P.problems || []).map(x => `<div class="bad">${esc(x)}</div>`), ...(P.warnings || []).map(x => `<div class="bad">${th('su.note', '注意: {text}', {text: x})}</div>`)].join('')}
     <div class="sub">${th('su.plan.src', 'ダウンロード元は PyTorch・PyPI（Python の部品の公式の配布サイト）・Hugging Face（学習済みモデルの公式の配布サイト）です。 インストールした後は、インターネットにつながっていなくても動きます。途中で止めても、次は続きからダウンロードします。')}</div>`
     : `<span class="${PLAN_ERR ? 'bad' : 'sub'}">${esc(PLAN_ERR || t('su.plan.loading', 'ダウンロードの量を調べています…'))}</span>`;
+  if (P) fillDirs($('suNotice'), P.dir);
   const pa = $('suPlanApp'); if (pa) pa.onclick = () => { close(); update.openCheck(); };
   const resume = !s.ok && s.pending;
   $('suInstall').textContent = resume ? t('su.installResume', '続きからインストールする') : s.ok ? t('su.reinstall', 'インストールし直す')
@@ -552,6 +648,7 @@ export async function open() {
   if (!ST) ST = await call('GET', '/api/setup/status');
   render();
   if (ST.running && !JOB) watch(ST.running);
+  if (ST.removing && !RM) watchRemove(ST.removing);
   if (!(ST.sep.ok && ST.sep.kind === 'dev')) loadPlan();
 }
 
@@ -656,6 +753,10 @@ export async function selfTest(arg) {
         t('sep.miss.appUpdate', 'このアプリの版がインストールする部品が使ってはいけない版（部品をインストールし直しても直らない）＝アプリを更新してください')],
       update_bytes: 2.77e9, changes: [ch('torch-cu128', 'PyTorch', '2.11.0+cu128', '2.11.0+cu128', 'ng', 2.77e9, '2.11.0', false)]}};
   states.planng = {...states.first, work, ng: {why: GPUWHY, at: '2026-11-03T09:12:00'}};
+  // NLM と共通の部品（2026-12-13）: NLM で入れた部品を使っている・NLM が曲を分けている間
+  states.nlm = {...states.ok, sep: {...states.ok.sep, dir: 'C:\\NLM\\plugins\\separator', variant: 'cpu', shared: {app: 'nlm', via: 'pointer'}, pointer_here: false,
+    size: 1.04e9, busy: {other: null}}};
+  states.busy = {...states.nlm, sep: {...states.nlm.sep, busy: {other: {app: 'nlm', what: 'separate'}}}};
   const gpu = {nvidia: true, name: 'NVIDIA GeForce RTX 4070 SUPER', driver: '581.57', variant: 'cu128',
     why: tf('sep.gpu.cu128', '{name} で分ける（4 分の曲で 1 分ほど）', {name: 'NVIDIA GeForce RTX 4070 SUPER'})};
   const plans = {
@@ -684,6 +785,8 @@ export async function selfTest(arg) {
   await open();
   if (kind === 'move') { $('suMoveOpen').click(); $('suMovePath').value = 'E:\\AutoNotePlotter'; await movePlan(); }
   await new Promise(r => setTimeout(r, 300));
+  if (opt.includes('rmask') && $('suRemove')) $('suRemove').click();
+  if (opt.includes('updask')) guardShared(() => {});
   if (opt.includes('langask')) showAsk({code: 'xx-test', name: 'Test (xx)', translated: 12, total: (LANG && LANG.list[0].total) || 0, replaced: false, problems: 1});
   if (opt.includes('lang') || opt.includes('langask') || kind === 'lang') { await new Promise(r => setTimeout(r, 200)); $('suLang').scrollIntoView({block: 'start'}); }
   // &langpick=記号＝言語の選びを本物の操作と同じに変える（設定に書いて読み込み直す＝写しの場所の確かめだけで使う）
@@ -694,6 +797,7 @@ export async function selfTest(arg) {
     `install=${$('suInstall').textContent} disabled=${$('suInstall').disabled}`, `foot=${$('suFootMsg').textContent}`,
     `notice=${$('suNotice').textContent.replace(/\s+/g, ' ').trim()}`, `top=${($('setupBtn') || {}).textContent} class=${($('setupBtn') || {}).className}`,
     `upd=${$('suUpd').hidden ? '' : $('suUpd').textContent.replace(/\s+/g, ' ').trim()}`, `setupHidden=${$('suSepSetup').hidden}`,
+    `share=${$('suSepShare').hidden ? '' : $('suSepShare').textContent}`, `ask=${$('suAsk').hidden ? '' : $('suAsk').textContent}`, `pathHidden=${$('suSepPathRow').hidden}`,
     `lang=${LANG ? LANG.lang : '-'} langSel=${$('suLangSel').value} langList=${LANG ? LANG.list.map(x => `${x.code}:${x.translated}/${x.total}`).join(',') : '-'}`].join('\n');
   document.body.appendChild(out);
   return out.textContent;

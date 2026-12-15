@@ -37,8 +37,9 @@ def _work(tmp):
 
 
 @pytest.fixture
-def C(tmp_path):
+def C(tmp_path, monkeypatch):
     import server
+    monkeypatch.setenv('AUTOMAP_SEP_SHARED', str(tmp_path / 'shared'))   # NLM と共通の案内ファイル（テストごと）
     w, cli = _work(tmp_path)
     cfgp = tmp_path / 'config.json'
     config.update({'work_dir': str(w), 'sep_dir': str(w / 'parts' / 'separate'), 'keep': 1}, cfgp)
@@ -52,6 +53,9 @@ def C(tmp_path):
             job['state'] = 'done'
         except Exception as e:   # noqa: BLE001
             job['state'], job['log'] = 'error', job['log'] + str(e)
+        finally:
+            if after:
+                after(job)
         return job
     ctx.start_job = start_job
     import relocate
@@ -105,3 +109,59 @@ def test_refuse_bad_targets(C):
     del C.ctx.JOBS['busy']
     config.update({'work_dir': None}, C.cfgp)   # 開発の PC（作業フォルダを決めていない）は引っ越せない
     assert any('開発の PC' in x for x in C.R.plan(C.ctx, str(C.tmp / 'n'))['problems'])
+
+
+# ---- 音を分ける部品（NLM と共通・2026-12-13）: 鍵を持ったまま動かす・案内ファイルを書き直す ----
+
+def _pack(C):
+    """作業フォルダの中の入れ終わったパック（is_pack が見る形）と、それを指す案内ファイル（持ち主は nlm＝書き直しても名前はそのまま）"""
+    import setup
+    si = setup._sep_mod()
+    d = C.w / 'parts' / 'separate'
+    (d / 'python').mkdir(parents=True, exist_ok=True)
+    (d / 'python' / 'python.exe').write_bytes(b'')
+    (d / 'hf' / 'hub').mkdir(parents=True)
+    (d / 'hf' / 'hub' / 'w.bin').write_bytes(b'w' * 100)
+    si._write_json(d / 'installed.json', {'format': si.PACK_FORMAT, 'lock': si.LOCK_ID, 'variant': 'cpu'})
+    si.write_pointer(setup.shared_dir(), d, 'nlm', 'cpu')
+    return si, setup
+
+
+@pytest.mark.parametrize('same', [True, False])
+def test_move_with_pack_lock_and_pointer(C, monkeypatch, same):
+    """作業フォルダの中のパック: 鍵（use.lock）を持ったまま動かし（Windows は開いた use.lock の親の名前の変更・消去を断る＝中身を 1 つずつ）、
+    案内ファイルが古い置き場を指していれば新しい置き場で書き直す（持ち主の名前・種類はそのまま）。use.lock は移さない・残さない"""
+    si, setup = _pack(C)
+    seen = {}
+    real = C.R._fix_pointer
+
+    def spy(job, before, old, new):   # 書き直す時に鍵を持っている（ほかのアプリは古い置き場を使えない）
+        seen['holder'] = si.lock_holder(old / 'parts' / 'separate')
+        return real(job, before, old, new)
+    monkeypatch.setattr(C.R, '_fix_pointer', spy)
+    if not same:
+        monkeypatch.setattr(C.R, '_same_drive', lambda a, b: False)
+    new = C.tmp / 'new' / 'ANP'
+    job = C.R.start(C.ctx, {'new_dir': str(new)})
+    j = C.ctx.JOBS[job['id']]
+    assert j['state'] == 'done', j['log']
+    _check_moved(C, new)
+    nd = new / 'parts' / 'separate'
+    assert seen['holder'] and seen['holder']['app'] == 'anp'
+    p = si.read_pointer(setup.shared_dir())
+    assert p and setup.same_dir(p['dir'], nd) and (p['app'], p['variant']) == ('nlm', 'cpu')
+    assert si.is_pack(str(nd)) and not (nd / 'use.lock').exists() and (nd / 'hf' / 'hub' / 'w.bin').stat().st_size == 100
+    assert si.lock_holder(nd) is None
+
+
+def test_move_refused_while_other_app_uses_pack(C, pack_holder):
+    """ほかのアプリ（NLM）が作業フォルダの中のパックを使っている間は引っ越さない（どのアプリが何をしているか）"""
+    _pack(C)
+    pr = pack_holder(C.w / 'parts' / 'separate', 'separate', 'nlm')
+    new = C.tmp / 'new2'
+    pl = C.R.plan(C.ctx, str(new))
+    assert any('NLM（Non-Linear Mapper）が音を分ける部品を使っています（曲を分ける作業）' in x for x in pl['problems']), pl['problems']
+    with pytest.raises(ValueError):
+        C.R.start(C.ctx, {'new_dir': str(new)})
+    pack_holder.stop(pr)
+    assert not C.R.plan(C.ctx, str(new))['problems']

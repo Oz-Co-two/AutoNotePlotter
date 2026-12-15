@@ -7,7 +7,9 @@
 寄せ方ごとに「作った歌の打点が人のノーツと同じ拍にある割合」（一致）と「1/4 拍か 1/3 拍ずれた所にだけ人のノーツがある割合」（ずれ）を数える。
 人は歌の全部の音節は打たないので一致は 100% にならない。寄せ方どうしの比べに使う。
 --seg: 歌の音符の区切りの扱い（前の音符と続いていて谷の浅い区切りを半拍までにする・寄せた先で楽器が鳴っていない物を前の音符に
-まとめる＝rhythm.snap_vocals の coarse・merge_phantoms）を比べる（分けた音のある曲だけ・歌の多い曲に限らず手元の 149 曲で確かめた）。
+まとめる＝rhythm.snap_vocals の coarse・merge_phantoms・重ねた歌の所の言葉も拾う＝audio.vocal_notes の layered）を比べる（分けた音のある
+曲だけ・歌の多い曲に限らず手元の 149 曲で確かめた）。
+--lib <フォルダ>: 分けた音の場所（既定 cache/lib。写しで確かめる時＝打点の候補の控え onsets.json を本体の写しに書かない）。
 """
 import argparse
 import os
@@ -84,30 +86,36 @@ def circ_lat(r, grid=4):
     return float(np.angle(np.mean(np.exp(1j * ph))) / (2 * np.pi) / grid)
 
 
-SEG = ('全部 1/4 拍まで（2026-11-07 まで）', '谷の浅い続きは半拍まで', '＋楽器の鳴っていない物をまとめる（rhythm の今）')
+SEG = ('全部 1/4 拍まで（2026-11-07 まで）', '谷の浅い続きは半拍まで', '＋楽器の鳴っていない物をまとめる（2026-12-10 まで）', '＋重ねた歌の所の言葉も拾う（rhythm の今）')
 
 
 def seg_rows(stems, m):
-    """歌の音符の区切りの扱いごとの (一致, 1/4 拍ずれ, 作った数, 拾えた, 分母)。分母＝歌の音符（強さ 0.3 以上）の鳴っている間に
-    ある人のノーツ（扱いで変わらない）。寄せる前の位置・遅れは rhythm.analyze と同じ"""
+    """歌の音符の区切りの扱いごとの (一致, 1/4 拍ずれ, 作った数, 拾えた, 分母)。分母＝歌の音符（強さ 0.3 以上・重ねた歌の所も）の鳴っている
+    間にある人のノーツ（扱いで変わらない）。寄せる前の位置・遅れは rhythm.analyze と同じ"""
     from automap import audio
     bpm = m['bpm']
     ons, info = rhythm.analyze(stems, bpm, 0)
     bias = info['drum_bias_ms'] / 1000 * bpm / 60
-    vn = audio.vocal_notes(stems / 'vocals.flac')
-    r0 = np.array([audio.sec_to_beat(x['t0'], bpm, 0) - bias for x in vn])
-    vb = float(np.clip(rhythm.vocal_lag([r for r, x in zip(r0, vn) if x['s'] >= 0.3]), -0.04 * bpm / 60, 0.04 * bpm / 60))
-    weak = [x['cont'] and x['dip'] < rhythm.WEAK_DIP_DB for x in vn]
-    strong = np.array([x['s'] >= 0.3 for x in vn])
+    back = [o for k in ('kick', 'snare', 'hihat', 'other') for o in ons[k]]
     H = set(np.round(m['beats'], 3))
-    spans = [(r - 0.13, r + (x['t1'] - x['t0']) * bpm / 60) for r, x in zip(r0, vn) if x['s'] >= 0.3]
+
+    def notes(layered):
+        vn = audio.vocal_notes(stems / 'vocals.flac', layered=layered)
+        r0 = np.array([audio.sec_to_beat(x['t0'], bpm, 0) - bias for x in vn])
+        vb = float(np.clip(rhythm.vocal_lag([r for r, x in zip(r0, vn) if x['s'] >= 0.3]), -0.04 * bpm / 60, 0.04 * bpm / 60))
+        return vn, r0, vb, [x['cont'] and x['dip'] < rhythm.WEAK_DIP_DB for x in vn]
+
+    def merged(vn, r0, vb, weak):
+        q = rhythm.snap_vocals(r0 - vb, bpm, coarse=weak)
+        vo = [rhythm.Onset(float(b), float(r - vb), 'vocal', x['s'], x['midi'], (x['t1'] - x['t0']) * bpm / 60) for b, r, x in zip(q, r0, vn)]
+        return np.array([o.beat for o in rhythm.merge_phantoms(vo, weak, back) if o.s >= 0.3])
+    old, new = notes(False), notes(True)
+    vn, r0, vb, weak = old
+    strong = np.array([x['s'] >= 0.3 for x in vn])
+    spans = [(r - 0.13, r + (x['t1'] - x['t0']) * bpm / 60) for vs, rs, *_ in (old, new) for r, x in zip(rs, vs) if x['s'] >= 0.3]
     den = [h for h in sorted(H) if any(a <= h <= b for a, b in spans)]
-    q_all = rhythm.snap_vocals(r0 - vb, bpm)
-    q_half = rhythm.snap_vocals(r0 - vb, bpm, coarse=weak)
-    vo = [rhythm.Onset(float(q), float(r - vb), 'vocal', x['s'], x['midi'], (x['t1'] - x['t0']) * bpm / 60) for q, r, x in zip(q_half, r0, vn)]
-    merged = rhythm.merge_phantoms(vo, weak, [o for k in ('kick', 'snare', 'hihat', 'other') for o in ons[k]])
     out = []
-    for q in (q_all[strong], q_half[strong], np.array([o.beat for o in merged if o.s >= 0.3])):
+    for q in (rhythm.snap_vocals(r0 - vb, bpm)[strong], rhythm.snap_vocals(r0 - vb, bpm, coarse=weak)[strong], merged(*old), merged(*new)):
         qs = set(np.round(q, 3))
         ex = sum(1 for b in qs if b in H)
         off = sum(1 for b in qs if b not in H and any(round(b + d, 3) in H for d in (-0.25, 0.25)))
@@ -125,6 +133,7 @@ def main(argv=None):
     p.add_argument('--seg', action='store_true', help='寄せ方ではなく、歌の音符の区切りの扱い（谷の浅い続き・楽器の鳴っていない物）を比べる')
     p.add_argument('--pull', action='store_true', help='歌を拍に寄せる（迷った歌の打点をキック・スネアの鳴る目盛りへ・rhythm.vocal_pull）を比べる')
     p.add_argument('--jobs', type=int, default=8, help='--pull: 並べる数')
+    p.add_argument('--lib', default=str(ROOT / 'cache' / 'lib'), help='分けた音の場所（既定 cache/lib・写しで確かめる時）')
     a = p.parse_args(argv)
     if a.seg:
         return main_seg(a)
@@ -142,7 +151,7 @@ def main(argv=None):
         if not m or not m['song'] or abs(m['offset']) > 1e-6:
             print(f'| {pre}: 使えない（無い・BPM の変化・曲の時刻のずらし） |')
             continue
-        stems = ROOT / 'cache' / 'lib' / pre
+        stems = Path(a.lib) / pre
         if not (stems / 'separate.json').exists():
             subprocess.run([str(sep_py), str(ROOT / 'tools' / 'separate.py'), m['song'], '--out', str(stems)], check=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -184,7 +193,7 @@ def main_seg(a):
         pre = pre.strip()
         folder = next((os.path.join(a.root, f) for f in os.listdir(a.root) if f.startswith(pre)), None)
         m = map_of(folder, a.diff) if folder else None
-        stems = ROOT / 'cache' / 'lib' / pre
+        stems = Path(a.lib) / pre
         if not m or not m['song'] or abs(m['offset']) > 1e-6 or not (stems / 'vocals.flac').exists():
             continue
         rows = seg_rows(stems, m)
@@ -209,10 +218,10 @@ PULL = (('今（寄せない）', None, None), ('自動（既定・しきい値 
 def pull_rows(job):
     """--pull の 1 曲: 寄せ方ごとの (一致, 1/4 拍ずれ, 作った数, 拾えた, 分母, 動いた数, 動いた歌の元の位置に人, 寄せた位置に人, 元の位置にだけ人, 寄せた位置にだけ人)
     と、人が歌に沿って打っているか（目盛りから 15ms 以内の歌の打点のうち人のノーツが同じ拍にある割合）"""
-    root, pre, diff = job
+    root, pre, diff, lib = job
     folder = next((os.path.join(root, f) for f in os.listdir(root) if f.startswith(pre)), None)
     m = map_of(folder, diff) if folder else None
-    stems = ROOT / 'cache' / 'lib' / pre
+    stems = Path(lib) / pre
     if not m or not m['song'] or abs(m['offset']) > 1e-6 or not (stems / 'vocals.flac').exists():
         return None
     bpm = m['bpm']
@@ -268,7 +277,7 @@ def main_pull(a):
     from concurrent.futures import ProcessPoolExecutor
     ranked = _ranked_prefixes()
     with ProcessPoolExecutor(a.jobs) as ex:
-        res = [r for r in ex.map(pull_rows, [(a.root, p.strip(), a.diff) for p in a.ids]) if r and r['rows'][0][4] >= 30]
+        res = [r for r in ex.map(pull_rows, [(a.root, p.strip(), a.diff, a.lib) for p in a.ids]) if r and r['rows'][0][4] >= 30]
     groups = (('全部', res), ('ランク譜面', [r for r in res if r['pre'] in ranked]),
               ('人が歌に沿って打つ曲（目盛りに近い歌の 60% 以上に人のノーツ）', [r for r in res if r['follow'] >= 0.6]),
               ('ランク譜面で歌に沿って打つ曲', [r for r in res if r['pre'] in ranked and r['follow'] >= 0.6]))

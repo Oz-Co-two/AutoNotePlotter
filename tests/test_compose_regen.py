@@ -86,7 +86,12 @@ def _no_rating(mp, d):
 def _make(d):
     """作り物の曲（分けた音・テーマの型・元のプロジェクト）と土台の結果のファイル（曲の解析の控えもここで作る）:
     first＝元のプロジェクトから意思入れなしで 1 回作った物・settled＝それを同じ表で 1 回作り直した物（前の譜面に寄せる作り直しの 2 回目
-    からと同じ）・plain＝自動の同じ振りと続けて左右反転を切って同じように 2 回作った物"""
+    からと同じ）・plain＝自動の同じ振りと続けて左右反転を切って同じように 2 回作った物。
+    土台は手ごとの曲の最初のノーツの決まり（__main__.FIRST_LIFT_W・FIRST_CROSS_W）を切って作る（2026-12-13）: 決まりを入れるとこの曲の土台の
+    譜面が変わり、休みを足す作り直しの外が同じ割合（0.919 → 0.871）と区間だけ（拍 24〜40）の作り直しが前のままか（拍 35 の 1 つ）が
+    土台の形しだいで落ちた。決まりを入れる前のコードで新しい土台を作り直しても同じ所が同じ数で落ち、前のコードでも HOME_W を 0.05 変えた
+    土台で外が同じ割合が落ちる＝作り直しの決まりではなく土台の形のせい。前の譜面に寄せる作り直しの仕組みを同じ土台で見続けるために切る
+    （作り直しの回は決まりを入れたまま・決まりの確かめは tests/test_first_note.py）"""
     _stems(d / 'cache' / NAME)
     src, it = d / f'{NAME}.nlmf', d / 'empty.intent.json'
     nlmf.save(_proj(), src)
@@ -94,6 +99,8 @@ def _make(d):
     first, settled, plain, first_ne = (d / k / f'{NAME}.intent-s1.nlmf' for k in ('first', 'settled', 'plain', 'first_ne'))
     with pytest.MonkeyPatch.context() as mp:
         _no_rating(mp, d)
+        mp.setattr(cli, 'FIRST_LIFT_W', 0.0)
+        mp.setattr(cli, 'FIRST_CROSS_W', 0.0)
         _run(d, src, first, it)
         _run(d, src, first_ne, it, *NO_EASE)
         settled.parent.mkdir()

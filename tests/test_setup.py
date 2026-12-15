@@ -136,7 +136,16 @@ def test_config_read_and_write_at_once(monkeypatch, tmp_path):
 
 
 class FakeSep:
-    """tools/sep_install.py の代わり（check・set_ng・plan・python_exe・run_env）"""
+    """tools/sep_install.py の代わり（check・set_ng・plan・python_exe・run_env）。NLM と共通の約束の関数（案内ファイル・鍵）は本物を使う"""
+    SHARED = ('shared_dir', 'read_pointer', 'write_pointer', 'drop_pointer', 'is_pack', 'pack_info', 'local_abs', 'same_dir', 'PackLock',
+              'lock_holder', 'install_holder', 'hold', '_pointer_raw', 'SepInstallError', 'remove', 'msg_data', 'TEXT', 'Msg')
+
+    def __getattr__(self, name):
+        if name in FakeSep.SHARED:
+            import sep_install
+            return getattr(sep_install, name)
+        raise AttributeError(name)
+
     def __init__(self):
         self.done = set()
         self.ngs = []      # check・set_ng に渡された NG（設定の update_ng）
@@ -181,6 +190,7 @@ def S(monkeypatch, tmp_path):
     monkeypatch.setattr(setup, 'DEV_SEP', tmp_path / 'no-venv-sep' / 'python.exe')
     monkeypatch.setattr(config, 'distributed', lambda: True)
     monkeypatch.delenv('NLM_EXE', raising=False)
+    monkeypatch.setenv('AUTOMAP_SEP_SHARED', str(tmp_path / 'shared'))   # NLM と共通の案内ファイル（テストごと）
     ctx = types.SimpleNamespace(CONFIG=tmp_path / 'config.json', JOBS=server.JOBS, start_job=server.start_job,
                                 OUT=tmp_path / 'out0', CACHE=tmp_path / 'cache0')
     return types.SimpleNamespace(setup=setup, fake=fake, ctx=ctx, tmp=tmp_path, server=server)
@@ -221,6 +231,7 @@ def test_sep_pending_resume_and_runner(S):
     st = S.setup.status(S.ctx)['sep']
     assert not st['ok'] and st['pending']['dir'] == d and st['resume']['stage'] == 'torch'
     S.fake.done.add(d)
+    _mark(d)
     config.update({'sep_dir': d, 'sep_variant': 'cpu', 'sep_pending': None}, S.ctx.CONFIG)
     st = S.setup.status(S.ctx)
     assert st['ready'] and st['need_setup']        # 揃ったが初回の設定画面はまだ終えていない
@@ -247,6 +258,7 @@ def test_ng_passed_to_check_and_install_refused(S):
     S.setup.set_settings(S.ctx, {'work_dir': str(S.tmp / 'w')})
     d = str(S.tmp / 'w' / 'parts' / 'separate')
     ng = {'app': [], 'parts': {'torch': ['2.11.0']}, 'why': '音がずれる', 'at': '2026-11-03T09:00:00'}
+    _mark(d)
     config.update({'sep_dir': d, 'sep_variant': 'cpu', 'update_ng': ng}, S.ctx.CONFIG)
     st = S.setup.status(S.ctx)
     assert S.fake.ngs[-1] == ng and st['ng'] == {'why': '音がずれる', 'at': '2026-11-03T09:00:00'}
@@ -259,6 +271,12 @@ def test_ng_passed_to_check_and_install_refused(S):
     assert 'sep_pending' not in config.load(S.ctx.CONFIG)   # 断った時は何も書かない
     config.update({'update_ng': None}, S.ctx.CONFIG)
     assert S.setup.status(S.ctx)['ng'] is None and S.fake.ngs[-1] is None
+
+
+def _mark(d):
+    """設定の sep_dir に入れた印（中身は作り物の check が決める）＝その置き場を使う（app/setup.py の使う順の 1 番）"""
+    Path(d).mkdir(parents=True, exist_ok=True)
+    (Path(d) / 'installed.json').write_text('{}', encoding='utf-8')
 
 
 def _real_pack(si, d, variant='cpu'):
@@ -359,3 +377,259 @@ def test_install_job(S, monkeypatch):
     assert cfg['sep_dir'] == str(d) and cfg['sep_variant'] == 'cpu' and 'sep_pending' not in cfg
     with pytest.raises(ValueError, match='ドライブ名'):
         S.setup.start_install(S.ctx, {'dir': 'parts', 'variant': 'cpu'})
+
+
+# ---- NLM と共通の部品（案内ファイル・鍵・2026-12-13・tools/sep_install.py の「両アプリ共通の約束」） ----
+
+@pytest.fixture
+def R(S, monkeypatch):
+    """本物の tools/sep_install.py（check・案内ファイル・鍵・消す）で。重みの一覧は小さく。案内ファイルはテストごとの S.tmp/shared"""
+    import sep_install as si
+    monkeypatch.setattr(S.setup, '_sep_mod', lambda: si)
+    monkeypatch.setattr(si, 'WEIGHTS', [{'file': 'htdemucs_ft.yaml', 'url': 'http://x/y', 'size': 5, 'sha256': '0' * 64}])
+    S.setup._PTR_TRIED.clear()
+    S.setup.set_settings(S.ctx, {'work_dir': str(S.tmp / 'w')})
+    S.si, S.sd = si, S.tmp / 'shared'
+    yield S
+    S.setup._PTR_TRIED.clear()
+
+
+def _ptr(sd):
+    p = Path(sd) / 'pack.json'
+    return json.loads(p.read_text(encoding='utf-8')) if p.exists() else None
+
+
+def _nc(p):
+    import os
+    return os.path.normcase(os.path.normpath(str(p)))
+
+
+def test_shared_pick_order(R, monkeypatch):
+    """使う順: 自分の sep_dir に入れた・入れかけの物 → 自分の入れかけ（sep_pending）→ 開発の PC の .venv-sep → 案内ファイルの先のパック →
+    無し。案内のパックは入れずに使い（設定の sep_dir は書かない）、check が通らなくてもそのパックで更新を勧める（2 つ目を入れない）"""
+    S, si = R, R.si
+    st = S.setup.status(S.ctx)
+    assert st['sep']['kind'] is None and st['sep']['shared'] is None and not st['sep']['ok']
+    nlm = S.tmp / 'NLM' / 'plugins' / 'separator'
+    _real_pack(si, nlm)
+    si.write_pointer(S.sd, nlm, 'nlm', 'cpu')
+    st = S.setup.status(S.ctx)
+    sep = st['sep']
+    assert (sep['kind'], sep['ok'], _nc(sep['dir']), sep['shared'], sep['busy']) == ('pack', True, _nc(nlm), {'app': 'nlm', 'via': 'pointer'}, {'other': None})
+    assert st['ready'] and 'sep_dir' not in config.load(S.ctx.CONFIG)          # 案内のパックを使う時は設定に書かない
+    py, env, variant = S.setup.sep_runner(S.ctx)
+    assert _nc(py) == _nc(nlm / 'python' / 'python.exe') and variant == 'cpu' and _nc(env['HF_HOME']) == _nc(nlm / 'hf')
+    assert _nc(S.setup.sep_target(S.ctx)[3]) == _nc(nlm)
+    # check が通らなくても案内のパックを使う（そこで更新を勧める）
+    f = si.FILES['lib-einops']
+    monkeypatch.setattr(si, 'FILES', dict(si.FILES, **{'lib-einops': dict(f, version='0.8.3', file=f['file'].replace('0.8.2', '0.8.3'))}))
+    sep = S.setup.status(S.ctx)['sep']
+    assert sep['ok'] and sep['stage'] == 'recommended' and _nc(sep['dir']) == _nc(nlm)
+    (si._site(nlm) / 'demucs' / 'api.py').unlink()
+    sep = S.setup.status(S.ctx)['sep']
+    assert not sep['ok'] and sep['stage'] == 'required' and sep['kind'] == 'pack' and _nc(sep['dir']) == _nc(nlm)
+    (si._site(nlm) / 'demucs' / 'api.py').write_bytes(b'x')
+    # 開発の PC の .venv-sep は案内より先（配布物とそのふりは見ない）
+    dev = S.tmp / 'venv-sep' / 'Scripts' / 'python.exe'
+    dev.parent.mkdir(parents=True)
+    dev.write_bytes(b'')
+    monkeypatch.setattr(S.setup, 'DEV_SEP', dev)
+    monkeypatch.setattr(config, 'distributed', lambda: False)
+    assert S.setup.status(S.ctx)['sep']['kind'] == 'dev'
+    monkeypatch.setattr(config, 'distributed', lambda: True)
+    # 自分の入れかけは案内より先
+    half = str(S.tmp / 'w' / 'parts' / 'separate')
+    config.update({'sep_pending': {'dir': half, 'variant': 'cpu'}}, S.ctx.CONFIG)
+    sep = S.setup.status(S.ctx)['sep']
+    assert sep['kind'] is None and sep['pending']['dir'] == half and sep['shared'] is None
+    config.update({'sep_pending': None}, S.ctx.CONFIG)
+    # 自分の sep_dir に入れた物は一番先（案内がほかを指していても）
+    own = S.tmp / 'w' / 'parts' / 'separate'
+    _real_pack(si, own)
+    config.update({'sep_dir': str(own), 'sep_variant': 'cpu'}, S.ctx.CONFIG)
+    sep = S.setup.status(S.ctx)['sep']
+    assert _nc(sep['dir']) == _nc(own) and sep['shared'] is None and not sep['pointer_here']
+    assert _nc(_ptr(S.sd)['dir']) == _nc(nlm)                                   # 有効な案内（NLM の物）は上書きしない
+    # 自分の sep_dir が空になった（NLM から消された等）→ 案内のパックへ・入れる先の既定は前の置き場
+    import shutil
+    shutil.rmtree(own)
+    st = S.setup.status(S.ctx)
+    assert _nc(st['sep']['dir']) == _nc(nlm) and st['sep']['shared']['app'] == 'nlm'
+    si.drop_pointer(S.sd, nlm)
+    st = S.setup.status(S.ctx)
+    assert st['sep']['kind'] is None and st['default_sep'] == str(own)
+
+
+def test_shared_untrusted(R, monkeypatch):
+    """案内ファイルはファイル由来＝信用しない（read_pointer を通す）: 壊れた・大きすぎる・UNC・デバイスパス・相対・入れかけのパックは使わない。
+    UNC には触らない（字面で断る）"""
+    S, si = R, R.si
+    good = S.tmp / 'good'
+    _real_pack(si, good)
+    half = S.tmp / 'half'
+    half.mkdir()
+    (half / 'state.json').write_text('{"variant": "cpu"}', encoding='utf-8')
+    touched = []
+    real = si.is_pack
+    monkeypatch.setattr(si, 'is_pack', lambda d: touched.append(str(d)) or real(d))
+    S.sd.mkdir(parents=True, exist_ok=True)
+    for name, data in {'壊れた': b'{"format": 1, "dir"', '大きすぎる': json.dumps({'format': 1, 'dir': str(good), 'app': 'nlm', 'x': 'y' * 20000}).encode(),
+                       'UNC': json.dumps({'format': 1, 'dir': r'\\anp-test-host\share\pack', 'app': 'nlm'}).encode(),
+                       'デバイスパス': json.dumps({'format': 1, 'dir': '\\\\?\\' + str(good), 'app': 'nlm'}).encode(),
+                       '相対': json.dumps({'format': 1, 'dir': 'good', 'app': 'nlm'}).encode(),
+                       '入れかけ': json.dumps({'format': 1, 'dir': str(half), 'app': 'nlm'}).encode()}.items():
+        (S.sd / 'pack.json').write_bytes(data)
+        sep = S.setup.status(S.ctx)['sep']
+        assert sep['kind'] is None and sep['shared'] is None, name
+    assert not [x for x in touched if x.startswith('\\\\')]
+    (S.sd / 'pack.json').write_bytes(json.dumps({'format': 1, 'dir': str(good), 'app': '<img src=x>'}).encode())
+    assert S.setup.status(S.ctx)['sep']['kind'] is None                         # 変なアプリの名前の案内も使わない
+    (S.sd / 'pack.json').write_bytes(json.dumps({'format': 1, 'dir': str(good), 'app': 'zzz-app'}).encode())
+    assert S.setup.status(S.ctx)['sep']['shared'] == {'app': 'other', 'via': 'pointer'}   # 知らないアプリは other
+
+
+def _install(S, monkeypatch, d, ok=True, variant='cpu'):
+    script = S.tmp / 'fake_install.py'
+    script.write_text(FAKE_INSTALL, encoding='utf-8')
+    monkeypatch.setattr(S.setup, 'install_cmd', lambda dd, v: [sys.executable, script, 'ok' if ok else 'fail'])
+    return _wait(S.ctx.JOBS[S.setup.start_install(S.ctx, {'dir': str(d), 'variant': variant})['id']])
+
+
+def test_pointer_written_and_kept(R, monkeypatch):
+    """案内ファイルを書く: 入れ終わった時（無い・古い・ここを指す時だけ＝ほかのパックを指す案内は上書きしない・app は anp）・
+    起動ごとに 1 回、自分の sep_dir にパックがあり有効な案内が無ければ（前の版の ANP で入れた人）"""
+    S, si = R, R.si
+    own = S.tmp / 'w' / 'parts' / 'separate'
+    _real_pack(si, own)
+    assert _install(S, monkeypatch, own)['state'] == 'done'
+    p = _ptr(S.sd)
+    assert (_nc(p['dir']), p['app'], p['variant']) == (_nc(own), 'anp', 'cpu') and config.load(S.ctx.CONFIG)['sep_dir'] == str(own)
+    assert S.setup.status(S.ctx)['sep']['pointer_here']                        # NLM も使うかもしれない
+    nlm = S.tmp / 'nlm'
+    _real_pack(si, nlm)
+    si.write_pointer(S.sd, nlm, 'nlm', 'cpu')
+    assert _install(S, monkeypatch, own)['state'] == 'done'                    # 自分の置き場の更新
+    assert _nc(_ptr(S.sd)['dir']) == _nc(nlm) and _ptr(S.sd)['app'] == 'nlm'    # ほかのパックを指す案内は上書きしない
+    import shutil
+    shutil.rmtree(nlm)                                                          # 古い案内（指す先にパックが無い）
+    assert _install(S, monkeypatch, own)['state'] == 'done'
+    assert _nc(_ptr(S.sd)['dir']) == _nc(own) and _ptr(S.sd)['app'] == 'anp'
+    # 起動ごとに 1 回（前の版で入れた人＝案内が無い）
+    (S.sd / 'pack.json').unlink()
+    S.setup._PTR_TRIED.clear()
+    S.setup.status(S.ctx)
+    assert _ptr(S.sd)['app'] == 'anp'
+    (S.sd / 'pack.json').unlink()
+    S.setup.status(S.ctx)
+    assert _ptr(S.sd) is None                                                   # 同じ起動の 2 回目は書かない
+
+
+def test_install_into_shared_pack(R, monkeypatch):
+    """案内の先のパック（NLM の物）を更新・入れ替える: 設定の sep_dir は書かない・sep_pending を消す・案内は持ち主の名前のまま書き直す。
+    別の場所（2 つ目）は断る。途中で止まったら続きも同じパック（持ち主の名前を sep_pending に控える）"""
+    S, si = R, R.si
+    nlm = S.tmp / 'NLM' / 'plugins' / 'separator'
+    _real_pack(si, nlm)
+    si.write_pointer(S.sd, nlm, 'nlm', 'cpu')
+    with pytest.raises(ValueError, match='2 つ目はインストールしません'):
+        S.setup.start_install(S.ctx, {'dir': str(S.tmp / 'w' / 'parts' / 'separate'), 'variant': 'cpu'})
+    job = _install(S, monkeypatch, nlm, ok=False)
+    assert job['state'] == 'error'
+    pend = config.load(S.ctx.CONFIG)['sep_pending']
+    assert pend['shared'] == 'nlm' and _nc(pend['dir']) == _nc(nlm)
+    sep = S.setup.status(S.ctx)['sep']
+    assert sep['shared'] == {'app': 'nlm', 'via': 'pointer'} and _nc(sep['dir']) == _nc(nlm)
+    (S.sd / 'pack.json').unlink()                                               # 入れている間に案内が消えた（途中で印が消えた等）
+    assert _install(S, monkeypatch, nlm)['state'] == 'done'
+    cfg = config.load(S.ctx.CONFIG)
+    assert 'sep_dir' not in cfg and cfg.get('sep_pending') is None
+    assert (_nc(_ptr(S.sd)['dir']), _ptr(S.sd)['app']) == (_nc(nlm), 'nlm')    # 持ち主の名前で書き戻す
+    assert S.setup.status(S.ctx)['sep']['shared'] == {'app': 'nlm', 'via': 'pointer'}
+
+
+def test_remove_own_and_shared(R, monkeypatch):
+    """消す口: 自分の sep_dir のパック＝消して設定から外し、案内がそこを指していれば消す。案内の先の NLM のパック＝消して案内を消す
+    （設定はそのまま）。無い・開発の環境・部品に触る作業の途中は断る"""
+    S, si = R, R.si
+    route = S.setup.routes(S.ctx)[1]['/api/setup/remove']
+    with pytest.raises(ValueError, match='消す部品がありません'):
+        route({})
+    own = S.tmp / 'w' / 'parts' / 'separate'
+    _real_pack(si, own)
+    config.update({'sep_dir': str(own), 'sep_variant': 'cpu', 'keep': 1}, S.ctx.CONFIG)
+    si.write_pointer(S.sd, own, 'anp', 'cpu')
+    S.ctx.JOBS['busy'] = {'id': 'busy', 'kind': 'import', 'state': 'running'}
+    with pytest.raises(ValueError, match='作業中'):
+        route({})
+    del S.ctx.JOBS['busy']
+    job = _wait(S.ctx.JOBS[route({})['id']])
+    cfg = config.load(S.ctx.CONFIG)
+    assert job['state'] == 'done' and job['kind'] == 'sepremove' and not own.exists(), job['log']
+    assert cfg.get('sep_dir') is None and cfg.get('sep_variant') is None and cfg['keep'] == 1 and _ptr(S.sd) is None
+    nlm = S.tmp / 'nlm'
+    _real_pack(si, nlm)
+    (nlm / 'mine.txt').write_text('x')                                          # 道具が作った物だけを消す
+    si.write_pointer(S.sd, nlm, 'nlm', 'cpu')
+    before = config.load(S.ctx.CONFIG)
+    job = _wait(S.ctx.JOBS[route({})['id']])
+    assert job['state'] == 'done' and sorted(p.name for p in nlm.iterdir()) == ['mine.txt'] and _ptr(S.sd) is None
+    assert config.load(S.ctx.CONFIG) == before
+    monkeypatch.setattr(config, 'distributed', lambda: False)
+    dev = S.tmp / 'venv-sep' / 'Scripts' / 'python.exe'
+    dev.parent.mkdir(parents=True)
+    dev.write_bytes(b'')
+    monkeypatch.setattr(S.setup, 'DEV_SEP', dev)
+    with pytest.raises(ValueError, match='開発用の環境'):
+        route({})
+
+
+def test_other_app_holds_lock(R, monkeypatch, pack_holder):
+    """ほかのアプリ（NLM）がパックの鍵を持つ間: 状態の busy.other（アプリ・何をしているか）・入れる／消すは待たずに断る（どのアプリかを出す）・
+    分けるは待って取り消せる・持ち主が落ちると進む。自分のプロセスの鍵・自分の入れる作業の鍵は「ほか」に数えない"""
+    import threading
+    S, si = R, R.si
+    nlm = S.tmp / 'nlm'
+    _real_pack(si, nlm)
+    si.write_pointer(S.sd, nlm, 'nlm', 'cpu')
+    pr = pack_holder(nlm, 'separate', 'nlm')
+    assert S.setup.status(S.ctx)['sep']['busy'] == {'other': {'app': 'nlm', 'what': 'separate'}}
+    for fn in (lambda: S.setup.start_install(S.ctx, {'dir': str(nlm), 'variant': 'cpu'}), lambda: S.setup.start_remove(S.ctx, {})):
+        with pytest.raises(ValueError, match='NLM（Non-Linear Mapper）が音を分ける部品を使っています（曲を分ける作業）'):
+            fn()
+    assert 'sep_pending' not in config.load(S.ctx.CONFIG) and (nlm / 'installed.json').exists()
+    # 分けるは待つ（やめるで止まる）
+    said, flag, res = [], {'cancel': False}, {}
+
+    def run():
+        try:
+            res['lk'] = S.setup.wait_pack(S.ctx, str(nlm), lambda: flag['cancel'], said.append)
+        except RuntimeError as e:
+            res['err'] = str(e)
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    end = time.time() + 10
+    while time.time() < end and not said:
+        time.sleep(0.05)
+    assert said and 'NLM（Non-Linear Mapper）が音を分ける部品を使い終わるのを待っています（曲を分ける作業' in said[0]
+    flag['cancel'] = True
+    th.join(10)
+    assert res == {'err': 'やめた'}
+    # 待っている間に持ち主が落ちる → OS が鍵を外す → 取れる
+    flag['cancel'], said[:] = False, []
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    while time.time() < end + 10 and not said:
+        time.sleep(0.05)
+    pack_holder.stop(pr)
+    th.join(15)
+    assert 'lk' in res and res['lk'].held
+    assert S.setup.status(S.ctx)['sep']['busy']['other'] is None               # 自分の鍵は「ほか」に数えない
+    res['lk'].release()
+    # 鍵を知らない版の道具が入れている（install.lock の生きたプロセス）＝ほかのアプリ
+    (nlm / 'install.lock').write_text(str(pack_holder(S.tmp / 'x', 'install', 'nlm').pid))
+    assert S.setup.status(S.ctx)['sep']['busy']['other'] == {'app': 'other', 'what': 'install'}
+    S.ctx.JOBS['mine'] = {'id': 'mine', 'kind': 'setup', 'state': 'running', 'proc': types.SimpleNamespace(pid=int((nlm / 'install.lock').read_text()))}
+    try:
+        assert S.setup.status(S.ctx)['sep']['busy']['other'] is None           # 自分の入れる作業の子のプロセス
+    finally:
+        del S.ctx.JOBS['mine']

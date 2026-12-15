@@ -7,7 +7,8 @@ server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モ
   長さ・カバー画像の候補（同じフォルダの Cover.jpg 等）・同じ名前の曲が out/・cache/ にあるかを返す（/api/import/probe）。
 - 取り込みの作業（ctx.start_job・kind='import'）: ① 音を分ける（「準備と設定」で入れた部品か .venv-sep の tools/separate.py・分けてあれば使い回す）② 曲の解析
   （automap/analyze_song.py を別のプロセスで → cache/<名前>/analysis.json。元の音源だけを読むので ① の頭で裏に始め、① と同時に動かす
-  ＝② の段は終わりを待つだけ・_side_start・2026-11-11）③ 元のプロジェクト out/<名前>.nlmf を NLM を使わずに作る
+  ＝② の段は終わりを待つだけ・_side_start・2026-11-11。テンポが揺れている曲は知らせて続ける＝tempo_drift_note・2026-12-07）
+  ③ 元のプロジェクト out/<名前>.nlmf を NLM を使わずに作る
   （automap/new_project.py・カバー画像も）④ 基本設定を待つ（画面の基本設定の窓で決めた型のライブラリ＝POST /api/import/settings が
   job['settings'] に入るまで。届いていればすぐ抜ける・やめるで止まる・抜けたら決め直せない＝job['settings_locked']）⑤ 最初の譜面
   （compose --form --style → out/<名前>.intent-s1.nlmf）。基本設定は「量と難しさ」（2026-11-28・量の目安と振りにくさ・初めの値は
@@ -40,7 +41,8 @@ from automap import library_setting as LS  # noqa: E402
 from automap import library_use as LU  # noqa: E402
 
 KIND = 'import'
-# 音を分ける環境（PyTorch＋Demucs）は setup.sep_runner（「準備と設定」で入れたパック・開発の PC は .venv-sep）
+# 音を分ける環境（PyTorch＋Demucs）は setup.sep_target（「準備と設定」で入れたパック・NLM と共通の案内ファイルの先のパック・開発の PC は .venv-sep）。
+# パックで分ける間はその鍵（use.lock・setup.wait_pack）を持つ＝ほかのアプリ（NLM）が入れる・消す・分ける間は待つ（やめるで止まる）
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 WAIT_LABEL = '基本設定を待つ'   # 段の名前の日本語（画面の importer.js も同じ名前で見分ける）。段の名前は今の言語で付ける＝step_name('wait')
 
@@ -238,7 +240,7 @@ def _collapse(text):
 
 def run_cmd(job, cmd, env=None, out=None):
     """コマンドを別のプロセスで動かし、出力を少しずつ job['log'] へ（行の途中の進み具合の棒も出す）。やめる（job['cancel']）と止める。
-    env＝環境変数の全部（音を分ける部品＝setup.sep_runner・無ければ今のまま）。
+    env＝環境変数の全部（音を分ける部品＝setup.sep_target・無ければ今のまま）。
     out＝記録とプロセスを置く所（裏で動かす段＝_side_start の side・無ければ job）。out['stop'] でも止める"""
     out = job if out is None else out
     env = dict(i18n.child_env(env), PYTHONIOENCODING='utf-8')   # 今の画面の言語を子へ（作った名前の字・docs/開発メモ/多言語.md）
@@ -387,8 +389,8 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
         if (stems / 'separate.json').exists():
             return _say(job, T('srv.import.stemsReuse', '分けた音がもうある（使い回す）: {name}', name=stems.name))
         import setup   # noqa: E402  （app/ の中）
-        sep_py, sep_env, variant = setup.sep_runner(ctx)
-        src, tmp = Path(audio), None
+        sep_py, sep_env, variant, pack = setup.sep_target(ctx)
+        src, tmp, lk = Path(audio), None, None
         if not info.get('soundfile'):   # soundfile で読めない形式（m4a 等）は ffmpeg で FLAC にしてから分ける
             ff = shutil.which('ffmpeg')
             if not ff:
@@ -397,20 +399,31 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
             src = tmp / (Path(audio).stem + '.flac')
             run_cmd(job, [ff, '-nostdin', '-y', '-v', 'error', '-i', audio, '-vn', '-c:a', 'flac', src])
         try:
+            if pack:   # NLM と共通の部品: 分ける間はパックの鍵を持つ（ほかのアプリが入れる・消す・分ける間は待つ・やめるで止まる）
+                lk = setup.wait_pack(ctx, pack, lambda: bool(job.get('cancel')), lambda s: _say(job, s))
+                if lk is not None:   # 待つ間にほかのアプリが消した・入れ替えたかもしれない＝確かめ直す（使えなければ「準備と設定」へ）
+                    sep_py, sep_env, variant, again = setup.sep_target(ctx)
+                    if not setup.same_dir(again, pack):
+                        raise RuntimeError(T('srv.import.sepChanged', '待っている間に、音を分ける部品がほかのアプリで消されたか入れ替えられました → 上の「準備と設定」で確かめてください'))
             # CPU だけの PC は少し軽く（ずらして平均する回数 1＝4 分の曲で約 5 分・GPU は今のまま 2）
             run_cmd(job, [sep_py, ROOT / 'tools' / 'separate.py', src, '--out', stems] + (['--shifts', '1'] if variant == 'cpu' else []),
                     env=sep_env)
         finally:
+            if lk is not None:
+                lk.release()
             if tmp:
                 shutil.rmtree(tmp, ignore_errors=True)
 
     def analyze(job):
         if not make_proj:
-            return _say(job, T('srv.import.anaReuse', '元のプロジェクトがもうある（その解析を使い回す）: {name}', name=proj.name))
+            _say(job, T('srv.import.anaReuse', '元のプロジェクトがもうある（その解析を使い回す）: {name}', name=proj.name))
+            return tempo_drift_note(job, proj)   # 使い回す元のプロジェクトの解析でも知らせる
         if job.get('_side'):   # 音を分ける段で裏に始めた物を待つ
-            return _side_wait(job)
-        stems.mkdir(parents=True, exist_ok=True)
-        run_cmd(job, analyze_cmd())
+            _side_wait(job)
+        else:
+            stems.mkdir(parents=True, exist_ok=True)
+            run_cmd(job, analyze_cmd())
+        tempo_drift_note(job, ana)
 
     def project(job):
         if not make_proj:
@@ -452,6 +465,25 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
     if cover and not make_proj:
         steps.append((step_name('cover'), put_cover))
     return [(label, _stoppable(fn)) for label, fn in steps]
+
+
+def tempo_drift_note(job, path):
+    """テンポが揺れている曲なら知らせる（2026-12-07 利用者・取り込みは止めない）: 曲の解析の結果（cache/<名前>/analysis.json か、
+    元のプロジェクト .nlmf の analysis）の揺れの幅が境目（automap/analyze_song.DRIFT_WARN_PCT＝NLM の画面と同じ）より大きい時。
+    ANP は曲全体を 1 つの BPM で作る＝途中からノーツが音と合わなくなる。job['tempo_drift']＝揺れの幅（％・小数 1 桁）＝画面（importer.js）が
+    取り込みの窓と終わりの報告に目立つ形で出す・記録にも 1 行 → 揺れの幅か None（読めない・揺れていない）"""
+    from automap import analyze_song   # 使う時に読む（サーバーの起動で読まない）
+    try:
+        d = json.loads(Path(path).read_bytes().decode('utf-8-sig'))
+    except (OSError, ValueError):
+        return None
+    pct = analyze_song.tempo_drift(d.get('analysis', d) if isinstance(d, dict) else None)
+    if pct is None:
+        return None
+    job['tempo_drift'] = round(pct, 1)
+    _say(job, '⚠ ' + T('srv.import.tempoDrift', 'テンポが揺れている曲です（区間ごとのテンポの幅 {pct}%・ライブ録音やテンポの変わる曲の疑い）。'
+                                                 'ANP は 1 つの BPM で作るので、途中からノーツが音と合わなくなります。', pct=f'{job["tempo_drift"]:.1f}'))
+    return job['tempo_drift']
 
 
 def wait_for_settings(job, poll=None):

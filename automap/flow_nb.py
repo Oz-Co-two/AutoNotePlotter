@@ -49,10 +49,11 @@ NI = 26
 _SKEYS = ('noise', 'w_repeat', 'w_same_hand', 'w_fast', 'reset_gap', 'w_reset', 'w_first_up', 'w_accent', 'w_top_again',
           'w_inline', 'w_stair', 'w_shrado', 'w_handclap', 'w_stack_col', 'w_mirror', 'w_mixed', 'w_cross_dyn', 'w_theme_cell',
           'w_theme_dir', 'w_theme_skip', 'w_fix', 'w_pitch', 'w_left_fast', 'left_fast_s', 'w_hand_tech', 'w_ho_mirror', 'w_ho_lead',
-          'w_echo', 'w_echo_want', 'w_echo_phase', 'w_loop', 'w_erun', 'w_ho_want', 'w_no_side', 'w_pair_skew')
+          'w_echo', 'w_echo_want', 'w_echo_phase', 'w_loop', 'w_erun', 'w_ho_want', 'w_no_side', 'w_pair_skew',
+          'w_first_lift', 'w_first_cross')
 (S_NOISE, S_REPEAT, S_SAMEH, S_FAST, S_RGAP, S_RESET, S_FIRSTUP, S_ACCENT, S_TOPAGAIN, S_INLINE, S_STAIR, S_SHRADO, S_CLAP,
  S_STACK, S_MIRROR, S_MIXED, S_CROSS, S_TCELL, S_TDIR, S_TSKIP, S_FIX, S_PITCH, S_LFW, S_LFS, S_HTK, S_HOM, S_HOLEAD,
- S_ECHO, S_ECHOWANT, S_ECHOPH, S_LOOP, S_ERUN, S_HOWANT, S_NOSIDE, S_PSKEW) = range(len(_SKEYS))
+ S_ECHO, S_ECHOWANT, S_ECHOPH, S_LOOP, S_ERUN, S_HOWANT, S_NOSIDE, S_PSKEW, S_FIRSTLIFT, S_FIRSTCROSS) = range(len(_SKEYS))
 _N0 = len(_SKEYS)
 # 割合の重みと目標・置き方の指示の重み・定数（べき乗の底は配列から読む）
 (S_WR, S_WD, S_WC, S_WE, S_WS, S_WH, S_WW, S_WK, S_WALT, S_TE, S_TS, S_TW, S_TALT, S_USEH, S_USEW, S_USEK,
@@ -66,7 +67,11 @@ S_HOMEMIN, S_USEHM = _N0 + 57, _N0 + 58
 S_CONTB = _N0 + 59
 # 手の開き（区間の指示 open・flow.MOD_W['open']）
 S_MODOP = _N0 + 60
-NS = _N0 + 61
+# 手ごとの曲の最初の振りの減点を掛けない決めの重み（flow.FIRST_KEEP_W）
+S_FIRSTKEEP = _N0 + 61
+# 手ごとの曲の最初の振りの振り上げの減点を掛ける手（flow.Style.first_lift_hands・左 +0・右 +1）
+S_FLH0 = _N0 + 62
+NS = _N0 + 64
 
 _ANG = np.array(F._ANG, dtype=np.int64)                       # 8×8
 _MIR = np.array([F.MIRROR_D[d] for d in range(9)], dtype=np.int64)
@@ -218,6 +223,11 @@ def _look_tables(EF, EI, S, has_gap):
                 if EI[j, I_FH0 + h] == 1:
                     has[h] = 1
                     tg[h] = _parity(h, EI[j, I_FD0 + 3 * h])
+        fl = np.zeros(2)   # 手ごとの曲の最初の振りが振り上げの減点（_costs と同じ・重い決めの手は掛けない）
+        if S[S_FIRSTLIFT] != 0.0:
+            for h in range(2):
+                if S[S_FLH0 + h] != 0.0 and not (has[h] == 1 and wfix >= S[S_FIRSTKEEP]):
+                    fl[h] = S[S_FIRSTLIFT]
         best_all = 1e300
         for cur in range(3):   # 0＝−1・1＝左・2＝右
             rlo, rhi = (0, 0) if cur == 0 else (1, R[j])
@@ -227,8 +237,8 @@ def _look_tables(EF, EI, S, has_gap):
                 for pl in range(3):
                     for pr in range(3):
                         if hands == 2:
-                            nl = _swing(pl, tg[0], idle_l, 2 * wfix, wr, ql, cl)
-                            nr = _swing(pr, tg[1], idle_r, 2 * wfix, wr, qr, cr)
+                            nl = _swing(pl, tg[0], idle_l, 2 * wfix, wr, ql, cl, fl[0])
+                            nr = _swing(pr, tg[1], idle_r, 2 * wfix, wr, qr, cr, fl[1])
                             best = 1e300
                             for a in range(nl):
                                 for b in range(nr):
@@ -243,9 +253,9 @@ def _look_tables(EF, EI, S, has_gap):
                                 if r2 > Rn:
                                     r2 = Rn
                                 if h == 0:
-                                    k = _swing(pl, tg[0], idle_l, 2 * wfix, wr, qs, cs)
+                                    k = _swing(pl, tg[0], idle_l, 2 * wfix, wr, qs, cs, fl[0])
                                 else:
-                                    k = _swing(pr, tg[1], idle_r, 2 * wfix, wr, qs, cs)
+                                    k = _swing(pr, tg[1], idle_r, 2 * wfix, wr, qs, cs, fl[1])
                                 for a in range(k):
                                     if h == 0:
                                         v = c0 + cs[a] + T[j + 1, qs[a], pr, 1, r2]
@@ -261,13 +271,20 @@ def _look_tables(EF, EI, S, has_gap):
 
 
 @njit(cache=True)
-def _swing(p, tgt, idle, wf2, wr, qo, co):
-    """手（最後の振り p・2＝まだ）がこの打点で振る時の (次の向き, 減点) を qo・co に → 数"""
+def _first_kept(h, ef, eir, S):
+    """その手の重い決め（重み flow.FIRST_KEEP_W 以上＝残したノーツ）の打点か（手ごとの曲の最初のノーツの減点を掛けない）"""
+    return eir[I_FIXANY] == 1 and eir[I_FH0 + h] == 1 and ef[F_FIXW] >= S[S_FIRSTKEEP]
+
+
+@njit(cache=True)
+def _swing(p, tgt, idle, wf2, wr, qo, co, fl):
+    """手（最後の振り p・2＝まだ）がこの打点で振る時の (次の向き, 減点) を qo・co に → 数。fl＝まだ振っていない手の最初の振りが振り上げの
+    減点（Style.w_first_lift・_costs と同じ決まり・0＝前と同じ答え）"""
     if p == 2:
         if tgt >= 0:
-            qo[0], co[0] = tgt, 0.0
+            qo[0], co[0] = tgt, (fl if tgt == 1 else 0.0)
             return 1
-        qo[0], co[0], qo[1], co[1] = 0, 0.0, 1, 0.0
+        qo[0], co[0], qo[1], co[1] = 0, 0.0, 1, fl
         return 2
     q = 1 - p
     qo[0] = q
@@ -309,6 +326,10 @@ def _costs(h, hs, hsec, ei, ef, eir, cyr, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W,
     qc0, qc1 = 0.0, 0.0
     if par < 0:
         qv0, qc0, qv1, qc1, nq = 0, 0.0, 1, S[S_FIRSTUP], 2
+        # 手ごとの曲の最初の振りが振り上げ側（Style.w_first_lift・0＝前と同じ答え）。その手の重い決め（重み flow.FIRST_KEEP_W 以上＝残した
+        # ノーツ・本物の譜面のノーツ）は動かさない（前の譜面・基準に寄せる弱い決めには効かせる）
+        if S[S_FIRSTLIFT] != 0.0 and S[S_FLH0 + h] != 0.0 and not _first_kept(h, ef, eir, S):
+            qc1 = qc1 + S[S_FIRSTLIFT]
     else:
         qv0, qc0, nq = 1 - par, 0.0, 1
         if dt >= S[S_RGAP]:
@@ -862,6 +883,7 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                     inl_ok = has_o and sec - osec < 0.35   # もう片方の手が直前に置いたマス（hitboxInline）
                     inl = S[S_INLINE] * (1.0 if sec - osec < 0.2 else 0.3) if inl_ok else 0.0
                     crs = has_o and sec - osec < 0.5   # もう片方の手の最近の位置をまたぐ
+                    fcross = S[S_FIRSTCROSS] if (hs[HQ] < 0 and not _first_kept(h, ef, eir, S)) else 0.0
                     # 両手を同時に外へ: もう片方の手が PAIR_S 秒以内に自分の外（左手は列 0・右手は列 3）にいて、この手も自分の外に置く
                     pair = has_o and sec - osec <= S[S_PAIRS]   # 組がある（割合を数える）
                     wx = -100
@@ -891,6 +913,8 @@ def _search(EF, EI, CY, JK, S, SO_C0, SO_X, SO_Y, SO_D, SO_N, G_W, G_WH, G_SAME,
                             tot += inl
                         if crs and ((x > ox) if h == 0 else (x < ox)):
                             tot += wcross
+                        if fcross != 0.0 and hs[HQ] < 0 and has_o and ((x > ox) if h == 0 else (x < ox)):
+                            tot += fcross   # 手ごとの曲の最初のノーツがもう片方の手（もう振った）の位置をまたぐ（Style.w_first_cross）
                         if has_wd and x == wx:
                             tot += WD
                         if opv != 0.0 and x == wx:
@@ -1208,6 +1232,8 @@ def _style_array(st):
     S[S_HOMEMIN] = st.home_min
     S[S_CONTB] = st.cont_bars
     S[S_MODOP] = F.MOD_W['open']
+    S[S_FIRSTKEEP] = F.FIRST_KEEP_W
+    S[S_FLH0], S[S_FLH0 + 1] = st.first_lift_hands
     return S
 
 

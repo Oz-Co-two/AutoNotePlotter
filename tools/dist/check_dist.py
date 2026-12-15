@@ -211,7 +211,8 @@ def main(argv=None):
     # 4. サーバー（LOCALAPPDATA は作業の場所＝本物の %LOCALAPPDATA% の設定・合言葉・二重起動の鍵に触らない・使う人の本物のアプリと鍵を分け合わない）
     la = sc / 'localappdata'
     la.mkdir(exist_ok=True)
-    srv_env = dict(env, PYTHONIOENCODING='utf-8', AUTOMAP_TOKEN=TOKEN, LOCALAPPDATA=str(la))
+    srv_env = dict(env, PYTHONIOENCODING='utf-8', AUTOMAP_TOKEN=TOKEN, LOCALAPPDATA=str(la),
+                   AUTOMAP_SEP_SHARED=str(la / 'StemSeparatorPack'))   # NLM と共通の部品の案内ファイルも作業の場所（本物の案内を見ない・書かない）
     srv_cmd = [str(py), str(dist / 'app' / 'server.py'), '--no-browser', '--out', str(out), '--cache', str(cache), '--port']
     t0 = time.time()
     pr = subprocess.Popen(srv_cmd + [str(a.port)], cwd=str(dist), env=srv_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -259,7 +260,7 @@ def main(argv=None):
         res.unlink(missing_ok=True)
         t0 = time.time()
         subprocess.Popen([str(dist / 'AutoNotePlotter.exe'), '--port', '8790', '--out', str(out), '--cache', str(cache), '--selftest', '--selftest-result', str(res)],
-                         cwd=str(sc), env=dict(env, LOCALAPPDATA=str(la)))
+                         cwd=str(sc), env=dict(env, LOCALAPPDATA=str(la), AUTOMAP_SEP_SHARED=str(la / 'StemSeparatorPack')))
         while time.time() - t0 < 240 and not res.exists():
             time.sleep(1)
         time.sleep(1)

@@ -136,12 +136,15 @@ When everything has a ✓, click “Start” (⑦ in the picture below).
 | No. | What it shows |
 |---|---|
 | ① | Work folder (free space, “Move work folder…”) |
-| ② | Stem separation component (installed, “Reinstall…”) |
+| ② | Stem separation component (installed, “Reinstall…”, “Remove component…”) |
 | ③ | Star rating component |
 | ④ | Pattern library (patterns from BeatLeader and ScoreSaber ranked maps, the reference pattern table; number of songs and build date) |
 | ⑤ | NLM location |
 | ⑥ | Screen language |
 | ⑦ | Start |
+
+- “Remove component…” removes the stem separation component (to free up space, or to install it again). After removing it, you cannot
+  import new songs until you install it again.
 
 > **Every time it starts**, the app checks that the work folder, the stem separation component, the star rating component and the
 > pattern library (including the reference pattern table) are all there.

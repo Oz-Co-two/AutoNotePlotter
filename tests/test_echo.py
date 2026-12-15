@@ -56,6 +56,43 @@ def test_unify_makes_odd_sets_even_by_doubling_a_roomy_hit():
         assert [h.hands for h in bar] == [h.hands for h in out if 0 <= h.beat < 4]
 
 
+def _sung_sets(sound, pats=((0, 1, 2, 3), (0, 0.5, 1, 2, 3))):
+    """1 小節目はドラムの打点・2 小節目はそれに歌の言葉（半拍）が 1 つ多い。sound＝1 小節目の同じ位置で何か鳴っているか"""
+    hs = [rhythm.Hit(4.0 * i + off, 1, 0, 0, 'vocal' if off % 1 else 'kick', 0.9) for i, pat in enumerate(pats) for off in pat]
+    on = lambda b, k: rhythm.Onset(b, b, k, 0.9, 60.0, 0.3)
+    ons = {'vocal': [on(h.beat, 'vocal') for h in hs if h.src == 'vocal'], 'kick': [on(h.beat, 'kick') for h in hs if h.src == 'kick'],
+           'other': [on(0.5, 'other')] if sound else []}
+    out, rep = echo.unify(hs, _mu(2), ons, keep=[(0.0, 4.0, 2)])
+    by = [tuple(round(h.beat - 4 * i, 3) for h in out if 4 * i <= h.beat < 4 * i + 4) for i in range(2)]
+    return by, out, rep
+
+
+def test_unify_keeps_clear_words_by_adding_them_to_every_set(monkeypatch):
+    """型（打点の少ないセット）に無いはっきりした歌の打点は、消さずに型へ足す＝どのセットにも打つ（リズムはそろったまま・2026-12-11）"""
+    by, out, rep = _sung_sets(sound=True)
+    assert by[0] == by[1] == (0, 0.5, 1, 2, 3) and rep['removed'] == 0 and rep['added'] == 1
+    for i in range(2):   # 片手の打点は偶数のまま（奇数だと手を入れ替えた反転を置けない）・どのセットも同じ所が両手
+        assert sum(h.hands == 1 for h in out if 4 * i <= h.beat < 4 * i + 4) % 2 == 0
+    assert [h.hands for h in out if h.beat < 4] == [h.hands for h in out if h.beat >= 4]
+    by, _, rep = _sung_sets(sound=False)            # 1 小節目のその位置で何も鳴っていない: 音の無い所には打たない（前と同じく型の写し）
+    assert by[0] == by[1] == (0, 1, 2, 3) and rep['removed'] == 1
+    by, _, _ = _sung_sets(sound=True, pats=((0, 2), (0, 0.5)))   # 打点どうしの間がどのセットより近くはならない所（0.5 拍）だけ足す
+    assert by[0] == by[1] and 0.5 in by[0]
+    monkeypatch.setattr(echo, 'KEEP_SUNG', False)   # 切ると前と同じ
+    by, _, rep = _sung_sets(sound=True)
+    assert by[0] == by[1] == (0, 1, 2, 3) and rep['removed'] == 1
+
+
+def test_sung_positions_stay_as_far_apart_as_the_sets_are():
+    """型に足す歌の位置は、セットの打点どうしの一番近い間より近くしない（静かな所・1/3 拍の所で詰まらない）"""
+    h = lambda p: rhythm.Hit(p / echo.GRID, 1, 0, 0, 'vocal', 0.9)
+    u0, u1 = {0: h(0), 96: h(96)}, {48: h(48), 144: h(144)}
+    yes = lambda *a: True
+    assert sorted(echo._sung([u0, u1], 0, yes, yes)) == []              # 間は 2 拍ずつ: 1 拍の所には足さない
+    assert sorted(echo._sung([u0, {48: h(48), 96: h(96), 144: h(144)}], 0, yes, yes)) == [48, 144]   # 1 拍ごとのセットがあれば足す
+    assert sorted(echo._sung([u0, {48: h(48), 96: h(96)}], 0, lambda x: False, yes)) == []           # 歌でない打点は足さない
+
+
 def test_unify_leaves_user_ranges_and_motif_hits():
     hs = _hits([(0, 1, 1.5, 3), (0, 1, 1.5, 2.5, 3)] * 2)
     out, rep = echo.unify(hs, _mu(4), {}, avoid=[(0.0, 16.0)])

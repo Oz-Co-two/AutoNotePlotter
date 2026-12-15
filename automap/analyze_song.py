@@ -204,6 +204,21 @@ def at_sec(at, sub, b, d):
     return None
 
 
+# ---- テンポの揺れ ----
+# テンポの揺れの知らせ（2026-12-07 利用者）: tempo.drift_pct（区間ごとのテンポの幅・％）がこれより大きい曲は、1 つの BPM では途中から
+# 合わなくなる＝NLM の画面のテンポの推定の窓と同じ境目（NLM の js/analysis/song-analysis.js の ana.t.drift）。ANP は曲全体を 1 つの BPM で
+# 作る（テンポの変化 tempoParts は扱えない）ので、取り込みで知らせる（app/importer.tempo_drift_note・止めない）。
+# 手元の 25 曲ではクリックに合わせず録ったダリアだけが 7.38・ほかは多くて 1.17（LOVE PHANTOM）
+DRIFT_WARN_PCT = 1.5
+
+
+def tempo_drift(an):
+    """曲の解析（analysis() の形・.nlmf の analysis）→ テンポの揺れの幅（drift_pct・％）。DRIFT_WARN_PCT より大きい時だけその値・ほかは None"""
+    t = an.get('tempo') if isinstance(an, dict) else None
+    p = t.get('drift_pct') if isinstance(t, dict) else None
+    return float(p) if _num(p) and p > DRIFT_WARN_PCT else None
+
+
 def analysis(path, bpm=None, lead_ms=None, music_beat=0.0, song_name=None):
     """テンポの推定と構成の解析 → NLM の .nlmf の analysis と同じ形 {v, tempo, structure, names, grid}（NLM の画面が保存する形に整える）。
     bpm・lead_ms が無ければ推定の値を NLM の「適用」と同じく丸めて使う（BPM 0.01・無音追加 1ms）"""

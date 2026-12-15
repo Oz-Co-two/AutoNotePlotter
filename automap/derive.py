@@ -309,8 +309,10 @@ def _flip_one(hs, before, cur, bef, members, sources, beat_of, tempo):
     return hs, False
 
 
-def keep_parity(hits, before, groups, tempo, skip=None):
+def keep_parity(hits, before, groups, tempo, skip=None, head=None):
     """そろえる組の回の中と、回と回の間の片手の打点の数の偶奇を、足す・間引く前（before）と同じに戻す → (打点, 直した所の数)。
+    head＝曲の頭の区切りの拍（parity_head・None＝見ない）: 曲の頭からそこまでの片手の数の偶奇も戻す（手ごとの曲の最初のノーツは振り下ろし＝
+    基準も派生も同じ向きから始まるので、頭の区切りでの両手の振りの向きのそろい方を基準と同じにする・2026-12-13）。
     手はそれぞれ振りの向きを交互にするので、両手の向きのそろい方は片手の打点のたびに入れ替わる（_motif_breath）。写す側の回は手本の回の
     置き方に決めるので、手本の入りから写す側の入りまでの片手の数の偶奇が基準と変わると、写す側の入りでそろい方が合わず、振りの順が崩れた
     （回が切れ目なく続く所・Rain の拍 268 → 276 → 284 や 175 では入りの前を抜けない＝NLM の振りの警告）。組の回の中はどの回も同じ所を・
@@ -338,7 +340,23 @@ def keep_parity(hits, before, groups, tempo, skip=None):
         bef = {round(h.beat, 4): h for h in before if _in(h, a, b) and plain(h)}
         hs, ok = _flip_one(hs, before, cur, bef, lambda x: [cur[x]], lambda x: [bef[x]], lambda x: x, tempo)
         n_fix += ok
+    if head is not None and odd(before, HEAD0, head) != odd(hs, HEAD0, head):   # 曲の頭から最初の組の回まで（印の無い打点を直す）
+        cur = {round(h.beat, 4): h for h in hs if _in(h, HEAD0, head) and plain(h)}
+        bef = {round(h.beat, 4): h for h in before if _in(h, HEAD0, head) and plain(h)}
+        hs, ok = _flip_one(hs, before, cur, bef, lambda x: [cur[x]], lambda x: [bef[x]], lambda x: x, tempo)
+        n_fix += ok
     return hs, n_fix
+
+
+HEAD0 = -1e6   # 曲の頭の区切りの始まり（parity_head の区間の頭＝どの打点より前）
+
+
+def parity_head(groups, sets=None):
+    """曲の頭の区切り＝最初の同じ音楽の区間の回・くり返しのセットの組の頭の一番前の拍（無ければ None）。派生は曲の頭から
+    ここまでの片手の打点の数の偶奇を基準と同じに戻す（keep_parity・keep_parity_sets の head）。前は戻さず、足す・間引くで偶奇が
+    変わると、流れの計算が手の最初の振りを振り上げにして合わせていた（手ごとの曲の最初のノーツは振り下ろし・__main__.FIRST_LIFT_W）"""
+    starts = [g['occ'][0][0] for g in groups or []] + ([a for a, _ in sets.spans()] if sets is not None else [])
+    return min(starts) if starts else None
 
 
 def _gaps_free(occ, need, tempo):
@@ -681,7 +699,7 @@ def _sets_grow(out, orig, L, groups, secs, tempo, avoid=()):
     return sorted(hs, key=lambda h: h.beat), n_add, n_rm
 
 
-def keep_parity_sets(hits, before, L, tempo, groups=None):
+def keep_parity_sets(hits, before, L, tempo, groups=None, head=None):
     """片手の打点の数の偶奇を、足す・間引く前（before）と同じに戻す: くり返しのセットの組の前の単位（前の単位の頭から後ろの単位の頭まで＝
     手を入れ替えた左右逆は、後ろの単位の頭で両手の振りの向きのそろい方が前の単位の頭と合わないと置けない）と、同じ音楽の区間の組 groups の
     手本の回・回と回の間（keep_parity が見る所＝セットの位置は keep_parity では直さないので、ここで直す）。直すのは集まりごと（同じ所の
@@ -689,13 +707,15 @@ def keep_parity_sets(hits, before, L, tempo, groups=None):
     中では偶数個の打点が変わる集まりだけ（ほかの偶奇を崩さない）→ (打点, 直した所の数)。groups＝None は L の組（SetLinks を作った時の組）。
     thin／thicken は倍率を合わせる回ごとに直してから量を測る（直す分も量に入れる＝前は後で直して打点が戻り、目安より 4% 多かった）。
     前は同じ音楽の区間の組の見る所を直さず（keep_parity はセットの位置を直さない）、手本の回の中にセットのある組で写す側の回の入りの
-    そろい方が合わず、写す側の置き方が手本と離れた（ハロの Hard 100 → 94%）"""
+    そろい方が合わず、写す側の置き方が手本と離れた（ハロの Hard 100 → 94%）。head＝曲の頭の区切り（keep_parity と同じ・曲の頭からの区間も見る所に）"""
     groups = L.groups if groups is None else groups
     hs = sorted(hits, key=lambda h: h.beat)
     n_fix = 0
     odd = lambda xs, a, b: sum(1 for h in xs if _in(h, a, b) and h.hands == 1) % 2
     occ = sorted(o for g in groups for o in g['occ'])
     regs = L.spans() + [g['occ'][0] for g in groups] + [(x, y) for (_, x), (y, _) in zip(occ, occ[1:]) if y > x + 1e-6]
+    if head is not None:
+        regs.append((HEAD0, head))
     grp = L.comp_all
     for _ in range(2):
         bad = [i for i, r in enumerate(regs) if odd(before, *r) != odd(hs, *r)]

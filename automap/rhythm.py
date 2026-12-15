@@ -22,7 +22,7 @@ import numpy as np
 
 from . import audio, namewords
 
-CACHE_VER = 6   # 5＝谷の浅い続きの歌の音符は半拍まで・楽器の鳴っていない物は前の音符にまとめる（2026-11-08）・6＝歌の打点に weak（谷の浅い続き）を残す（2026-11-15・vocal_pull が寄せ直す時に使う）
+CACHE_VER = 7   # 7＝重ねた歌の所の言葉も拾う（audio.vocal_notes の layered・2026-12-11）・5＝谷の浅い続きの歌の音符は半拍まで・楽器の鳴っていない物は前の音符にまとめる（2026-11-08）・6＝歌の打点に weak（谷の浅い続き）を残す（2026-11-15・vocal_pull が寄せ直す時に使う）
 
 
 def vocal_prior_ms(bpm):
@@ -57,6 +57,19 @@ def vocal_lag(raw, grids=(2, 4), min_coh=0.08):
         if abs(c) > best[0]:
             best = (abs(c), float(np.angle(c) / (2 * np.pi) / g))
     return best[1] if best[0] >= min_coh else 0.0
+
+
+# はっきりした歌の打点（2026-12-11・リズムの型 groove・続けて左右反転 echo が消さない打点）: 人の譜面 149 曲で、この 2 つが抜いた歌の打点のうち
+# 拍の頭・半拍のはっきりした物は人のノーツと 62〜74% 当たり（残した歌の打点の平均 69%・代わりに足した打点 45〜48%）、1/4 拍の位置の物は 24〜30%
+CLEAR_S = 0.6        # 強さの下限（くり返しのセット nest.VOC_KEEP と同じ）
+CLEAR_NEAR = 1 / 12  # 寄せる前の位置と寄せた拍の差の上限（拍・150 BPM で 33ms）
+
+
+def clear_vocals(ons):
+    """打点の候補 → はっきりした歌の打点の拍の集まり（round(拍×48)）: 強さ CLEAR_S 以上・谷の浅い続き（weak）でない・拍の頭か半拍・
+    目盛りのすぐ近く（CLEAR_NEAR）で歌っている物"""
+    return {round(o.beat * 48) for o in (ons or {}).get('vocal') or [] if not o.weak and o.s >= CLEAR_S
+            and abs(o.beat * 2 - round(o.beat * 2)) < 1e-6 and abs(o.raw - o.beat) <= CLEAR_NEAR}
 
 
 WEAK_DIP_DB = 3.0   # 前の音符と続いていて、区切りの谷がこれより浅い歌の音符＝位置があやふや（audio._dip）

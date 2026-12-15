@@ -28,6 +28,60 @@ os.environ['PYTHONIOENCODING'] = 'utf-8'
 # 言語の決め方を確かめるテスト（tests/test_i18n.py）は monkeypatch で外す
 os.environ['AUTOMAP_LANG'] = 'ja'
 
+
+@pytest.fixture(scope='session', autouse=True)
+def _sep_shared(tmp_path_factory):
+    """NLM と共通の部品の案内ファイル（app/setup.py の shared_dir・tools/sep_install.py の「両アプリ共通の約束」）の置き場を一時フォルダへ
+    （利用者の本物の %LOCALAPPDATA%\\StemSeparatorPack を読まない・書かない。テストが起こす子のプロセスにも届く）。
+    案内を書く・消すを確かめるテストは、自分の一時フォルダを monkeypatch.setenv で渡す"""
+    old = os.environ.get('AUTOMAP_SEP_SHARED')
+    os.environ['AUTOMAP_SEP_SHARED'] = str(tmp_path_factory.mktemp('sep-shared'))
+    yield
+    if old is None:
+        os.environ.pop('AUTOMAP_SEP_SHARED', None)
+    else:
+        os.environ['AUTOMAP_SEP_SHARED'] = old
+
+
+_HOLD = r'''
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('sep_install', sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+lk = m.PackLock(sys.argv[2])
+print('held' if lk.acquire(sys.argv[3], sys.argv[4]) else 'busy', flush=True)
+sys.stdin.readline()
+'''
+
+
+@pytest.fixture
+def pack_holder():
+    """ほかのプロセス（NLM の代わり）がパックの鍵（tools/sep_install.py の PackLock）を持つ → hold(置き場, what, app) で起こし、stop(pr) で止める
+    （止めると OS が鍵を外す）。テストの終わりに残りを止める"""
+    import subprocess
+    import sys
+    tool = Path(__file__).resolve().parents[1] / 'tools' / 'sep_install.py'
+    procs = []
+
+    def hold(d, what='separate', app='nlm'):
+        # venv の python.exe は本物の Python を子として起こす（止めても子が残り、鍵を持ち続ける）＝もとの Python を直に（標準の部品だけ使う）
+        py = getattr(sys, '_base_executable', None) or sys.executable
+        pr = subprocess.Popen([py, '-I', '-B', '-c', _HOLD, str(tool), str(d), what, app], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        procs.append(pr)
+        line = pr.stdout.readline().strip()
+        assert line == 'held', line
+        return pr
+
+    def stop(pr):
+        if pr.poll() is None:
+            pr.kill()
+        pr.wait(timeout=15)
+    hold.stop = stop
+    yield hold
+    for pr in procs:
+        stop(pr)
+
 DUR_KEY = 'automap/durations'
 SHORT = 0.5      # これより短いテストは重さ 0（同じ重さは並びの順のまま・長いテストの後ろに控える次の 1 件に使う）
 UNKNOWN = 1.0    # 控えに無いテスト（足したばかり）の見込み

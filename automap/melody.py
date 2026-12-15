@@ -121,7 +121,7 @@ def other_notes(stem_dir, bpm, lead_ms, cache_path=None):
         return []
     from . import audio
     out = []
-    for x in audio.vocal_notes(src):
+    for x in audio.vocal_notes(src, layered=False):   # 歌の決まり（重ねた歌の所）は使わない＝控え・箱の表と同じ拾い方のまま
         ln = (x['t1'] - x['t0']) * bpm / 60
         if ln >= OTHER_MIN_LEN:
             out.append({'beat': round(audio.sec_to_beat(x['t0'], bpm, lead_ms), 4), 'midi': round(x['midi'], 2), 'length': round(ln, 4), 's': round(x['s'], 3)})

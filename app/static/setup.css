@@ -54,6 +54,9 @@
 .suUpdTab tr.req td{color:var(--accent2);font-weight:600}
 .suMove{background:var(--panel2);border-radius:.6rem;padding:.4rem .8rem .5rem;margin:.4rem 0}
 .suMove .suNotice{background:var(--panel)}
+/* NLM と共通の部品（2026-12-13）: 消す・入れ替える前の確かめの欄（問いは左に）*/
+.suAsk .suActs{margin-top:.4rem}
+.suAsk .suAskQ{margin-right:auto}
 .su .ok{color:var(--green)}
 /* 6. 言語（2026-12-05・docs/アプリ仕様.md 27 節）: 一覧の今の言語は緑の字・インストールした後に聞く欄の問いは左に */
 .suLangTab{margin:.3rem 0}

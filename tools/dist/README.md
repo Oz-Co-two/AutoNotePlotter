@@ -331,6 +331,7 @@ setuptools 78.1.0 → 84.2.1 に上げた）。
 3. 見つかったら、直った版に上げる。音を分けるパックの部品は `tools/sep_install.py` の `LIBS`（と requirements-sep.txt）の版を直して
    `python tools/sep_install.py lock --write` で一覧を作り直し、CPU 版を実際にインストールして試しに分ける（`verify`）まで確かめる。
    torch の版を上げる時は、GPU 版（cu128・cu126）の置き場に同じ版があるか・インストール後の大きさ（`SIZES`）も測り直す。
+   **部品の一覧（FILES・WEIGHTS・MIN_VERSIONS ほか）は NLM（Non-Linear Mapper）と同じ日に同じ版へ上げる**（2026-12-13 から部品は NLM と共通の 1 つ＝違うと交互に「おすすめの更新」を出し合う・NLM の `separator/sep_install.py` も直し、`NLM_ROOT=<NLM の場所> pytest tests/test_sep_shared.py` で突き合わせる・リリースもそろえる・docs/開発メモ/配布と道具.md の「NLM と共通の部品」）。
    **torch 2.13 以上は Windows の cu128 が無い**（cu128 は 2.11 で終わり・cu126 は 2.14.x が最後）＝上げるには GPU 版の種類を cu130／cu132 に
    付け替え（ドライバー 580 以上）、入れてある cu128 を「分からない種類＝入れ直し必須」にしない直しが要る。上げる時は 2.14.1 を「おすすめ」だけに。
    曲の解析・流れの計算の答えに効く部品（numpy・scipy・librosa・scikit-learn・numba・llvmlite・threadpoolctl）は NLM の版にそろえる

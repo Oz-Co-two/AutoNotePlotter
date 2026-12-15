@@ -22,10 +22,36 @@
   tools/dist/build_embed.py の --version（確かめ用）は配布物の中のこのファイルの VERSION の行を書き換える＝その行の形（行の頭の VERSION ＝ 引用符で囲んだ版）を変えない。
 """
 
-VERSION = 'v2.0.0'
+VERSION = 'v2.1.0'
 
 CHANGES = [
-    ('v2.0.0', [   # 作っている途中（公開する時までに、利用者に関係する直しを 1 行ずつ）
+    ('v2.1.0', [   # 作っている途中（公開する時までに、利用者に関係する直しを 1 行ずつ・2026-12-14 に v2.0.1 から上げた）
+        ('声を重ねて歌う所（ハモり・重ね録り・合唱のサビなど）でも、歌に合わせてノーツを置くようにしました（前は歌を拾えず、ドラムの拍に'
+         '置いていました）。リズムをそろえる時も、はっきりした歌のノーツを消しません。今ある曲も次の作り直しで譜面が変わり、ノーツが増えて'
+         '難しくなる曲があります',
+         'Notes now follow the vocals where voices are layered (harmonies, overdubs, choruses sung by several voices); before, those vocals were missed '
+         'and the notes followed the drums instead. Evening out the rhythm no longer removes clear vocal notes either. Existing songs change '
+         'the next time you regenerate them, and some get more notes and become harder'),
+        ('左右の手それぞれの曲の最初のノーツを振り下ろしの向きにし、両手が交差した形で始まらないようにしました（振り上げから始まると'
+         '切り損ねやすかったため）。今ある曲は「全部作り直す」で直ります（「変えた所だけ作り直す」は前の譜面に合わせるので、前の始まり方が'
+         '残ることがあります）',
+         "Each hand's first note in a song now swings downward, and the hands no longer start crossed (starting with an upswing made the "
+         'first notes easy to miss). Existing songs get this with “Regenerate all” (“Regenerate changed parts only” follows the previous map, '
+         'so the old start may remain)'),
+        ('テンポが途中で揺れている曲を取り込んだ時に知らせるようにしました（ANP は 1 つの BPM で作るので、途中からノーツが音と合わなくなる'
+         'ことがあります・取り込みは止めません）',
+         "When an imported song's tempo drifts, the app now tells you (ANP builds a chart with a single BPM, so the notes can drift away "
+         'from the music partway through; the import still goes on)'),
+        ('古いソフトでタグを付けた MP3 の曲名・アーティストが文字化けしていたのを直しました（Shift_JIS のタグを読み直します）',
+         'Fixed garbled titles and artists of MP3 files tagged by older software (Japanese Shift_JIS tags are now read correctly)'),
+        ('曲を 4 つの音に分ける部品を、これから NLM（Non-Linear Mapper）と 1 つだけ置いて一緒に使えるように、ANP の側の準備を先に'
+         '入れました（NLM がこの仕組みに対応した版を出すと使えるようになります・今の NLM では何も変わりません）。準備の窓から部品を'
+         '消せるようにもしました',
+         'ANP now has its side ready for sharing the component that splits songs into four parts with NLM (Non-Linear Mapper) in the future, '
+         'with only one copy on your PC (it takes effect once NLM releases a version that supports it; nothing changes with the current NLM). '
+         'You can also remove the component from the setup window'),
+    ]),
+    ('v2.0.0', [   # 2026-12-09 に公開した（多言語対応・振りにくさの段・ドラムで両手・くり返しのセット・手本の箱）
         ('画面を英語にできるようにしました。最初の言語は Windows の表示言語で決まり（日本語の Windows は日本語・それ以外は英語）、'
          '「準備と設定」の「6. 言語」で切り替えられます。訳す人が作った言語パック（JSON のファイル 1 つ）をインストールすると、ほかの言語も選べます',
          'The screen can now be shown in English. The first language follows the Windows display language (Japanese on a Japanese Windows, '

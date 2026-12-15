@@ -1216,6 +1216,13 @@ HAND_TECH_K = 0.3   # 角度・移動の減点の左右の倍率の差（左手 
 # 桃源郷で 2 つ残った → 10（3 曲で横・ずれ 0・振りの交互の崩れ・NLM の振りの警告は増えない・2026-11-26）
 NO_SIDE_W = 10.0
 PAIR_SKEW_W = 8.0
+# 手ごとの曲の最初のノーツ（2026-12-13・flow.Style.w_first_lift・w_first_cross・docs/開発メモ/流れの計算.md）: 振り上げ側（↑↖↗）にしない・
+# もう片方の手（もう振った手）の位置をまたがない（手が交差した始まり）。利用者のリプレイで最初のノーツの振り上げは 15 回中 9 回が悪い切り・
+# 交差した始まりで青を赤で切ってやり直した。振り上げは前からある w_first_up（0.5）に足す。100＝派生の頭の偶奇（derive.parity_head）と組で
+# どの難易度でも振り下ろしになる強さ（20 では派生の 9 譜面に振り上げが残り、同じ振り・左右反転を崩さずに直るのは 100 だけ・14 曲）。
+# 残したノーツ（重い決め flow.FIRST_KEEP_W 以上）は動かさない。曲の頭だけ（手がまだ振っていない打点・長い休みの後は入れない）
+FIRST_LIFT_W = 100.0
+FIRST_CROSS_W = 10.0
 
 
 SINGLE_HEAD = '- 速さの上限のために片手にした両手同時（打点は変えない）: '
@@ -1299,7 +1306,54 @@ def _ease_lines(notes, a):
     rule = (f'横の振りを{"入れる（--allow-side）" if getattr(a, "allow_side", False) else "入れない（振りにくさ +3 の所は少し入る・型・決めの横は同じ振りの側の隣の斜めに）"}・'
             f'両手同時の 45°・135° のずれを{"許す（--allow-skew）" if getattr(a, "allow_skew", False) else "避ける（振りにくさ +2 から少し許す）"}')
     return ['', '## 切りやすさの決まり', '', f'- 決まり: {rule}（区間の指示「横の振り」「両手の向き」が勝つ）',
-            f'- この難易度の譜面: 横の振り {side}・両手同時の斜めのずれ {skew}（両手同時 {len(pairs)} 組の中・NLM で手で入れた所も数える）']
+            f'- この難易度の譜面: 横の振り {side}・両手同時の斜めのずれ {skew}（両手同時 {len(pairs)} 組の中・NLM で手で入れた所も数える）',
+            _first_line(notes)]
+
+
+FIRST_ARROW = {0: '↑', 1: '↓', 2: '←', 3: '→', 4: '↖', 5: '↗', 6: '↙', 7: '↘', 8: '・'}
+
+
+def first_notes(notes):
+    """手ごとの曲の最初のノーツ → {手: ノーツ}（赤青だけ・同じ拍に同じ手が重なる時は列の小さい方）"""
+    out = {}
+    for n in sorted((n for n in notes if n.get('c') in (0, 1)), key=lambda n: (n['beat'], n['x'], n['y'])):
+        out.setdefault(n['c'], n)
+    return out
+
+
+def first_bad(c, n, ox=None):
+    """手の最初のノーツの崩れやすい所（振り上げ＝↑↖↗・もう片方の手のその時の位置 ox（列・まだ振っていなければ None）をまたぐ）の字の並び"""
+    out = []
+    if n['d'] in (0, 4, 5):
+        out.append('振り上げ')
+    if ox is not None and ((n['x'] > ox) if c == 0 else (n['x'] < ox)):
+        out.append('手が交差')
+    return out
+
+
+def _first_lift_hands(at):
+    """寄せる相手の置き方 {拍: {手: (x, y, d)}} → flow.Style.first_lift_hands（手の最初の振りが振り上げ側の手は 0＝寄せる相手に合わせる）"""
+    out = [1.0, 1.0]
+    for c in (0, 1):
+        b = min((b for b, f in at.items() if c in f), default=None)
+        if b is not None and flow.parity_of(c, at[b][c][2]) == flow.B:
+            out[c] = 0.0
+    return tuple(out)
+
+
+def _first_line(notes):
+    """報告の行: 手ごとの曲の最初のノーツ（決まり＝振り下ろし側・手が交差しない・FIRST_LIFT_W・FIRST_CROSS_W）。NLM で手で入れて残した所も数える"""
+    fs = first_notes(notes)
+    parts = []
+    for c, nm in ((0, '左'), (1, '右')):
+        n = fs.get(c)
+        if n:
+            prev = [m for m in notes if m.get('c') == 1 - c and m['beat'] < n['beat'] - 1e-6]
+            bad = first_bad(c, n, max(prev, key=lambda m: m['beat'])['x'] if prev else None)
+            parts.append(f'{nm} {FIRST_ARROW.get(n["d"], "?")} 列 {n["x"]} 段 {n["y"]}（拍 {n["beat"]:g}）' + (f'＝{"・".join(bad)}' if bad else ''))
+    return '- 手ごとの曲の最初のノーツ（振り下ろし側・手が交差しない）: ' + ('・'.join(parts) if parts else '無し')
+
+
 # 前の小節の居場所（2026-11-26 利用者「サビなどの中のノーツ配置に一貫性が乏しい」→「前の小節に寄せる案は OK」・flow.Style.w_home・
 # docs/方針.md 6.36）: 同じまとまり（form の 4 小節のまとまり）の中の隣の小節は、同じ手の居場所（マスの重心）を前の小節に弱く寄せる
 # （前の小節のその手の振りが Style.home_min＝2 以上の時だけ）。6 曲 × 種 3 で隣の小節の段の相関 −0.05 → +0.18（人のランク譜面 +0.09・
@@ -3039,13 +3093,16 @@ def _derive_core(hits, dv, target, r, up, lo, avoid, it, secs, ons, bars, end, t
         v = derive.amount.measure(hits, tempo)
         info = {'target': v, 'before': v, 'after': v, 'k': 1.0, 'del': 0, 'conv': 0, 'add': 0, 'short': 0, 'dbl': 0, 'far': False,
                 'dbl_share': None}
+    # 曲の頭から最初の組の回・セットまでの片手の数の偶奇も基準と同じに（手ごとの曲の最初のノーツは振り下ろし・FIRST_LIFT_W）
+    head = derive.parity_head(dv['groups'], sl) if FIRST_LIFT_W else None
     if dv['groups'] and abs(r - 1) > 1e-6:
-        hits, pf = derive.keep_parity(hits, pre, dv['groups'], tempo, skip=sl.linked if sl is not None else None)
+        hits, pf = derive.keep_parity(hits, pre, dv['groups'], tempo, skip=sl.linked if sl is not None else None,
+                                      head=head if sl is None else None)
         if record:
             dv['parity_fix'] = pf
         info['after'] = derive.amount.measure(hits, tempo)
     if sl is not None and abs(r - 1) > 1e-6:
-        hits, sf = derive.keep_parity_sets(hits, pre, sl, tempo, dv["groups"])
+        hits, sf = derive.keep_parity_sets(hits, pre, sl, tempo, dv["groups"], head=head)
         if record:
             dv['set_parity_fix'] = sf
         info['after'] = derive.amount.measure(hits, tempo)
@@ -3721,6 +3778,7 @@ def _compose(a):
     fst.w_hand_tech = HAND_TECH_K   # 向きの曲がり・大きな移動も右手に（flow.Style.w_hand_tech）
     fst.w_no_side = 0.0 if getattr(a, 'allow_side', False) else NO_SIDE_W        # 横の振りを入れない（振りにくさ +3 で軽く・区間の指示 side が勝つ）
     fst.w_pair_skew = 0.0 if getattr(a, 'allow_skew', False) else PAIR_SKEW_W   # 両手同時の 45°・135° のずれを避ける（振りにくさ +2 から軽く・区間の指示 pair が勝つ）
+    fst.w_first_lift, fst.w_first_cross = FIRST_LIFT_W, FIRST_CROSS_W   # 手ごとの曲の最初のノーツは振り下ろし側・手が交差しない
     # 前の小節の居場所に寄せる（flow.Style.w_home・同じまとまりの中の隣の小節）・型を使い切る（flow.Style.cont_bars）。どこに効かせるかは
     # 前の版の報告の行で決める（_plan_of）
     hb, home_p, cont_p, bblk = None, None, None, None
@@ -3771,6 +3829,11 @@ def _compose(a):
             if ev.min_gap and ev.min_gap < fst.min_gap:
                 ev.min_gap = fst.min_gap
         n_anc = _prev_anchor(hits, events, dv['at'], [], a.anchor_w, 0.0)
+    # 手ごとの曲の最初の振り: 寄せる相手（前の譜面・派生の基準）の手の最初の振りが振り上げなら、その手は寄せる相手に合わせる（振り上げの減点を
+    # 掛けない）＝最初の振りの向きを変えると手の振りの順が全部ずれ、前の譜面・基準に寄せる所で振りの順のやり直し（NLM の振りの警告）・同じ振りの
+    # 崩れになる。直るのは「全部作り直す」（前の譜面に寄せない）か、基準を作り直した後の展開
+    if fst.w_first_lift and (anc.get('at') or (dv or {}).get('at')):
+        fst.first_lift_hands = _first_lift_hands(anc.get('at') or dv['at'])
     # 振りの順のやり直しの減点（基準・派生とも 1 か所で決める）。返り値＝自動の同じ振りの手本の回の入りでも両手の振りの向きのそろい方を
     # 合わせるか（_motif_breath の model_heads＝派生と、新しい作りの基準・2026-11-28・docs/方針.md 6.49）
     heads_too = _reset_rule(hits, events, fst, dv, bool(box0))
