@@ -20,6 +20,8 @@
 <link rel="stylesheet" href="/static/replays.css">
 <link rel="stylesheet" href="/static/replaypane.css">
 <link rel="stylesheet" href="/static/tail.css">
+<link rel="stylesheet" href="/static/tempo.css">
+<link rel="stylesheet" href="/static/winbar.css">
 <!-- 起動の見張り（2026-11-15 利用者「起動させたのだけど、画面が真っ暗なまま。前にも 1 回あった」）: 起動した瞬間に Windows の通信の番号が
   尽きていて（イベントの記録 Tcpip 4231）、画面の部品（JS）を読めず起動の処理が丸ごと動かなかった＝上の列だけの黒い画面のまま。
   key.js・main.js（とそれが読む部品）を読めなかった（script の error）・30 秒たっても main.js が動き始めない時は読み込み直す（このタブで 2 回まで・
@@ -60,6 +62,10 @@
 <script type="importmap">{"imports":{"three":"/static/preview3d/js/vendor/three/three.module.js","three/addons/":"/static/preview3d/js/vendor/three/addons/"}}</script>
 </head>
 <body>
+<!-- 窓のアプリで Windows のタイトルバーを消した時の ─ □ ×（js/winbar.js・winbar.css・窓の側は app/window_frame.py）。ブラウザでは出ない。
+  script は body の頭（どのモジュールより先＝起動の途中でも閉じられる）。winbar:begin〜end は起動の表示（desktop.py の winbar_html）も読む -->
+<!--winbar:begin--><div id="winBtns"><button type="button" tabindex="-1" data-win="min" title="最小化" data-i18n-t="win.min"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor"><path d="M0 5.5h10"/></svg></button><button type="button" tabindex="-1" data-win="max" title="最大化" data-i18n-t="win.max"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg></button><button type="button" tabindex="-1" data-win="restore" title="元に戻す" data-i18n-t="win.restore"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor"><rect x="0.5" y="2.5" width="7" height="7" rx="1"/><path d="M2.5 2.5v-1a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-1"/></svg></button><button type="button" tabindex="-1" data-win="close" title="閉じる" data-i18n-t="ui.close"><svg viewBox="0 0 10 10" width="10" height="10" fill="none" stroke="currentColor"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg></button></div><div id="winTop"></div><!--winbar:end-->
+<script src="/static/js/winbar.js"></script>
 <header id="top">
   <!-- 上の列（2026-11-09 利用者「曲の名前などが長くて 2 段になる」→ 1 段に）: まとまり（.grp）の中とボタンの字は折り返さない・狭い窓では
        まとまりごとに折り返す（app.css の #top の節）。字の長さで幅が変わる物（曲・量と難しさ・作り直しの進み具合）は決まった幅か上限で省略し、
@@ -87,7 +93,8 @@
 </header>
 <main id="main">
   <section id="tl">
-    <canvas id="ruler"></canvas>
+    <!-- 上の目盛りと、その左の見出しの列に出る「BPM …」（曲のテンポ・字と title は js/tempo.js の label・大きさは tempo.css） -->
+    <div id="rulerBox"><canvas id="ruler"></canvas><button id="bpmBtn" type="button" data-i18n-skip disabled></button></div>
     <div id="lanesWrap"><canvas id="lanes"></canvas></div>
     <!-- 下の帯「全体」と、その左の見出しの列にいつも出る「✂ 終わりを詰める」（字・title・押せるかは js/tail.js の sync・大きさは tail.css） -->
     <div id="ovwBox"><canvas id="ovw"></canvas><button id="tailBtn" type="button" disabled></button></div>

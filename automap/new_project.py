@@ -239,7 +239,7 @@ def _empty_diff(name):
 
 def build(audio, analysis, title=None, artist=None, diff='ExpertPlus', markers=None, rnd=random):
     """音源の場所と曲の解析（analyze_song.analysis の形）→ NLM が新しいプロジェクトで保存するのと同じ中身（dict）。
-    BPM・無音追加は analysis['grid']（構成を解析した時の目盛り）。markers が無ければ解析の区間から"""
+    BPM・無音追加・テンポの変化は analysis['grid']（構成を解析した時の目盛り）。markers が無ければ解析の区間から"""
     audio = Path(audio)
     if diff not in DIFFS:
         raise ValueError(T('srv.import.np.badDiff', '難易度の名前が違う: {diff}（{all}）', diff=diff, all=DIFFS))
@@ -258,7 +258,7 @@ def build(audio, analysis, title=None, artist=None, diff='ExpertPlus', markers=N
     diffs = {'hardstandard.dat': _empty_diff('HardStandard.dat')}   # NLM の新しいプロジェクトの既定＝Hard（initScratchDiff）
     diffs.setdefault(cur.lower(), _empty_diff(cur))
     proj = {
-        'format': 'nlmf', 'version': 2, 'savedAt': js_now(), 'bpm': bpm, 'tempoParts': [], 'current': cur, 'musicBeat': 0, 'musicSegs': None,
+        'format': 'nlmf', 'version': 2, 'savedAt': js_now(), 'bpm': bpm, 'tempoParts': [{'beat': b, 'bpm': v} for b, v in g.get('tp') or []], 'current': cur, 'musicBeat': 0, 'musicSegs': None,
         'songDeleted': False, 'noteRed': NOTE_RED, 'noteBlue': NOTE_BLUE, 'laserRed': NOTE_RED, 'laserBlue': NOTE_BLUE,
         'markers': [{'beat': m['beat'], 'name': m['name']} for m in markers], 'notesLanes': 1, 'lightLanes': 3,
         'info': {'_songName': title, '_songSubName': '', '_songAuthorName': artist, '_levelAuthorName': '', '_environmentName': '',

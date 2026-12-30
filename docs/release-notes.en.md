@@ -3,6 +3,52 @@
 English translation of [リリースノート.md](リリースノート.md) (the Japanese release notes). If they differ, the Japanese text is the
 original.
 
+## v2.2.0
+
+The way ANP chooses where to place notes has been reworked, and maps can now follow songs whose tempo changes partway through, such as live
+recordings. **Because the timing of notes is chosen differently, regenerating changes the map even for the same song.** From v2.1.1 you can
+update directly from the app's “Update” window (your work folder, settings and stem separation component are kept).
+
+### What changed
+
+- Reworked how the timing of notes is chosen. Clear hits of the vocals, drums and bass come first, and there are fewer notes where the sound
+  is weak. The number of notes and of two-handed notes stays about the same. Sections where you chose the source sound or the note amount
+  yourself keep their timing.
+- In songs with a swing (shuffle) feel, offbeat notes are now placed on thirds of a beat. ANP detects songs with swung drums automatically.
+  Songs without swing are not affected.
+- Maps can now follow the tempo of songs that change speed partway through (such as live recordings made without a click). When such a song
+  is found while importing, you choose between a steady tempo and following the changes by comparing clicks played over the song. Songs that
+  follow the changes show a “Tempo” track at the top of the timeline, so you can see where the BPM changes.
+- You can also check and change the tempo of songs you have already imported with the “BPM” button at the top left. Your directions, notes
+  edited by hand and lights are moved to the same places in the song and kept. You can go back to a steady tempo at any time.
+- In Expert and Expert+ maps with a greatly increased note count, the shortest allowed gap between swings of the same hand now gets shorter
+  to match. Before, increasing the note count of a slower song did not make it much harder. Easy to Hard, and maps whose note count is not
+  increased, are unchanged.
+- On PCs that do not use a graphics card (the CPU version of the stem separation component), you can now choose “Fast” for “Stem separation”
+  when importing a song. It is about 4 times faster. The stems are a little rougher, so the intensity of the map may change slightly. It
+  starts with “Standard”, the same as before.
+- Revised the Chinese translations (Simplified and Traditional; translated by [Akiraoo](https://github.com/Akiraoo)). Texts added in this
+  version are still shown in English.
+- Removed the Windows title bar and merged it into the app’s top bar. Minimize, maximize and close are at the right end, and you can drag an
+  empty area of the top bar to move the window. If you close the app maximized, it opens maximized next time.
+- Fixed buttons such as “Import” at the bottom of the import window being hidden on small screens.
+- Fixed the stem separation component failing to install or run on PCs where the `HF_HUB_CACHE` environment variable (a custom location for
+  AI models) is set.
+- Fixed the progress of importing, regenerating and other tasks appearing to stop after a single failed request inside the app.
+- Fixed a rare case where the guard against running the app twice did not work when the app was started right after closing it.
+
+### Good to know when updating
+
+- **Songs you made before will also get different notes the next time you regenerate them.** Updating alone changes nothing. The map from
+  before regenerating stays in the history, so you can always go back. To keep a part as it is, add “#keep” to the clip name in NLM before
+  regenerating.
+- The tempo of songs you have already imported does not change automatically. If a song drifts away from the music partway through, check it
+  with the “BPM” button.
+- Changing the tempo regenerates the whole base difficulty. The other difficulties are only moved to the same places in the song, so we
+  recommend expanding them again.
+- The first time you use “Fast”, the app downloads about 84 MB. The choice does not appear on PCs that use the GPU version.
+- If you are updating from v1.x, please also read “If you have been using an earlier version” under v2.0.0 below.
+
 ## v2.1.1
 
 You can now trim the silence off the end of a song, and Chinese has been added to the display languages. From v2.1.0 you can update

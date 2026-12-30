@@ -433,6 +433,9 @@ def test_run_env(tmp_path):
     full = si.run_env(tmp_path, {'PATH': 'p', 'PYTHONPATH': 'x', 'PYTHONHOME': 'y', 'PIP_CERT': 'z'})
     assert full['PATH'] == 'p' and 'PYTHONPATH' not in full and 'PYTHONHOME' not in full and 'PIP_CERT' not in full
     assert full['HF_HUB_OFFLINE'] == '1'
+    for base in (None, {'HF_HUB_CACHE': 'D:/models', 'HUGGINGFACE_HUB_CACHE': 'D:/old', 'HF_HOME': 'D:/hf'}):   # 利用者のモデルの置き場の指定に負けない
+        e = si.run_env(tmp_path, base)
+        assert Path(e['HF_HUB_CACHE']) == (tmp_path / 'hf' / 'hub').resolve() and si._snapshot(tmp_path).resolve().is_relative_to(e['HF_HUB_CACHE'])
     assert si.python_exe(tmp_path) == tmp_path / 'python' / 'python.exe'
     (tmp_path / 'python' / 'Scripts').mkdir(parents=True)
     (tmp_path / 'python' / 'Scripts' / 'python.exe').write_bytes(b'')     # 開発の PC の venv

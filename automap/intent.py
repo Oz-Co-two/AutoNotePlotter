@@ -879,7 +879,7 @@ def motif_families(it, hits):
     return out
 
 
-def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=(), sets=()):
+def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=(), sets=(), done_in=()):
     """全体の量のライン（compose は続けて左右反転・自動の同じ振りの後に呼ぶ）→ (打点, 報告の行 or None)。小節ごとに打点の数を倍率に近づける
     （足す時は強い音から・減らす時は弱い裏から・小節の頭は残す・量・元にする音・休みの区間は触らない＝前と同じ決まり）。
     2026-11-08 利用者「量のラインがあまり反映されていない」: 前は意思入れの中（自動のくり返しの前）で効かせていて、続けて左右反転のセットと
@@ -887,7 +887,8 @@ def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=(), sets=())
     くり返しの組（先頭が手本の窓の並び）: inner＝続けて左右反転のセット（先に）・outer＝自動の同じ振り・利用者の同じ振り。組の中でラインの値が
     同じ窓は、手本で決めた足し・抜き（内側の組の分も含む）を全部の窓の同じ位置に写す＝くり返しを崩さない。値が違う窓は、その窓だけで合わせる。
     sets＝くり返しのセットの続き（compose --rep-sets・一番先に）: ラインの値が窓どうしで違っても、一番大きく変わる窓で決めた足し・抜きを全部の
-    単位の同じ位置に（後ろの単位だけにラインを引くと前の単位も同じ所が減る＝左右逆を崩さない・2026-11-30・前は後ろの単位だけ間引いて外れた）"""
+    単位の同じ位置に（後ろの単位だけにラインを引くと前の単位も同じ所が減る＝左右逆を崩さない・2026-11-30・前は後ろの単位だけ間引いて外れた）。
+    done_in＝もうラインを効かせた区間＝触らない（打点の選び直し --repick の時の、利用者の指示で打点を決めた区間の打点）"""
     if not it['line'] or not len(bars):
         return hits, None
     hits = sorted(hits, key=lambda h: h.beat)
@@ -897,7 +898,7 @@ def apply_line(hits, it, bars, end_beat, ons, secs, inner=(), outer=(), sets=())
     # 触らない区間: 元にする音だけの区間・休み。量の区間にはラインも掛ける（2026-11-30 利用者「できるだけ指示どおり」: 前は量の区間をラインの外にしていて、
     # ラインが 1 より大きい所に量 +1 を付けると、ラインで増えていた分が無くなり、できた譜面のノーツが減った＝量 ±はラインに掛けた量に対する割合）
     fixed = [(r['b0'], r['b1']) for r in it['ranges']
-             if ('source' in (r.get('set') or {}) and 'amount' not in (r.get('set') or {})) or (r.get('set') or {}).get('rest')] + list(it.get('_rest') or [])
+             if ('source' in (r.get('set') or {}) and 'amount' not in (r.get('set') or {})) or (r.get('set') or {}).get('rest')] + list(it.get('_rest') or []) + list(done_in)
     blocked = lambda a, b: any(x < b - E and y > a + E for x, y in fixed)
     cand = sorted((o for kd in ('kick', 'snare', 'other', 'hihat', 'vocal') for o in ons.get(kd, []) if o.s >= 0.2), key=lambda o: o.beat)
     cb = [o.beat for o in cand]

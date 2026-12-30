@@ -111,6 +111,14 @@ def test_thicken_keeps_every_base_hit_and_adds_from_the_pool():
     assert sum(h.hands == 2 for h in out) > sum(h.hands == 2 for h in hs) and info['add'] > 0
 
 
+
+def test_fast_run_only_when_the_amount_grows_and_only_for_the_top_two():
+    f = derive.fast_run
+    assert [f(d, 1.5) for d in ('Easy', 'Normal', 'Hard', 'Expert', 'ExpertPlus')] == [1, 1, 1, 2, 3]
+    assert f('ExpertPlus', 1.0) == f('Expert', 0.8) == 1 and f('ExpertPlus', 1.05) == 3
+    assert {d for d, v in derive.HUMAN['fast'].items() if v < 0.21} == set(derive.FAST_RUN)   # 人の譜面の速い方から 1 割の根拠
+
+
 def test_thicken_reports_when_the_pool_runs_out():
     hs = [_hit(b) for b in range(4, 64)]
     secs = [rhythm.Section('サビ', 0.0, 64.0)]

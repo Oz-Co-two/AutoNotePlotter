@@ -65,6 +65,7 @@ from automap.library_use import amount_of
 # こちらで書いた印（cli._edited_since_written・_state_path・_sha・_save）は軽い automap/written.py から
 intent = lazy.Module('automap.intent')
 cli = lazy.Module('automap.__main__', light='automap.written')
+swing = lazy.Module('automap.swing')
 
 HIST_MAX = 30        # 曲ごとに残す版の数（「残す」印の版は数えない・消さない）
 N_CANDS = 3          # 1回に作る別の案の数（案 v の作り方は intent.variant_spec）
@@ -79,7 +80,8 @@ KEEP_ON_RESTORE = ('diff', 'expand', 'library', 'amount', 'njs', 'place')   # �
 SETTING_TEXT = {'library': 'ライブラリ', 'auto_rest': '自動の休み', 'amount': '量の目安', 'place': '振りにくさ'}
 KIND_TEXT = {'generate': '作り直した（全部）', 'only': '選んだ区間だけ作り直した', 'cand': '別の案を選んだ',
              'first': '控えを取り始めた時の版', 'nlm': 'NLM で直して保存した版', 'outside': 'アプリの外で作り直した版',
-             'manual': '手で控えた版', 'restore': '前の版に戻した'}
+             'manual': '手で控えた版', 'restore': '前の版に戻した', 'grid': '曲のテンポを替えた'}
+WHY_TEMPO = '曲のテンポを替える前'   # guard の why（app/tempogrid.py・why_text が訳す）
 VID = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{4}$')
 
 
@@ -94,11 +96,13 @@ def kind_text(kind):
     return {'generate': T('srv.ver.kind.generate', '作り直した（全部）'), 'only': T('srv.ver.kind.only', '選んだ区間だけ作り直した'),
             'cand': T('srv.ver.kind.cand', '別の案を選んだ'), 'first': T('srv.ver.kind.first', '控えを取り始めた時の版'),
             'nlm': T('srv.ver.kind.nlm', 'NLM で直して保存した版'), 'outside': T('srv.ver.kind.outside', 'アプリの外で作り直した版'),
-            'manual': T('srv.ver.kind.manual', '手で控えた版'), 'restore': T('srv.ver.kind.restore', '前の版に戻した')}.get(kind)
+            'manual': T('srv.ver.kind.manual', '手で控えた版'), 'restore': T('srv.ver.kind.restore', '前の版に戻した'),
+            'grid': T('srv.ver.kind.grid', '曲のテンポを替えた')}.get(kind)
 
 
 _T_GUARD = re.compile('^(' + '|'.join(map(re.escape, KIND_TEXT.values())) + ')(・NLM で直してあった)?（(.+)）$')
 _T_RESTORE = re.compile(r'^(.+) の版に戻した（基準の難易度だけ・ほかは今のまま）$')
+_T_RESTORE_GRID = re.compile(r'^(.+) の版に戻した（曲のテンポが違うので、ファイルごと）$')
 _T_CAND = re.compile(r'^別の案 (\d+)(?:（同じ振り「(.*)」の ([AB]) の形）)?(（ごく珍しい型まで）)? を選んだ(（区間を固定）)?$')
 _T_EXPAND = re.compile(r'^難易度を展開した（基準 (.+?)・作った (.*)）$')   # app/expand.py が控える版
 _W_RESTORE = re.compile(r'^(.+) の版に戻す前$')
@@ -110,7 +114,13 @@ def why_text(why):
     if m:
         return T('srv.ver.why.restore', '{at} の版に戻す前', at=m.group(1))
     return {'作り直す前': T('srv.ver.why.generate', '作り直す前'), '別の案を選ぶ前': T('srv.ver.why.cand', '別の案を選ぶ前'),
+            WHY_TEMPO: T('srv.ver.why.tempo', '曲のテンポを替える前'),
             '手で控えた': T('srv.ver.why.manual', '手で控えた'), '難易度を展開する前': T('srv.ver.why.expand', '難易度を展開する前')}.get(why, why)
+
+
+_GRID_TITLES = {   # app/tempogrid.py の TITLE（控えは日本語）
+    'テンポの揺れに合わせた': lambda: T('srv.ver.title.warp', 'テンポの揺れに合わせた'),
+    '一定のテンポに戻した': lambda: T('srv.ver.title.flat', '一定のテンポに戻した')}
 
 
 def title_text(e):
@@ -131,6 +141,11 @@ def title_text(e):
     m = _T_RESTORE.match(title)
     if m:
         return T('srv.ver.title.restore', '{at} の版に戻した（基準の難易度だけ・ほかは今のまま）', at=m.group(1))
+    m = _T_RESTORE_GRID.match(title)
+    if m:
+        return T('srv.ver.title.restoreGrid', '{at} の版に戻した（曲のテンポが違うので、ファイルごと）', at=m.group(1))
+    if title in _GRID_TITLES:
+        return _GRID_TITLES[title]()
     m = _T_CAND.match(title)
     if m:
         return T('srv.ver.title.cand', '別の案 {v}{form}{rare} を選んだ{fixed}', v=m.group(1),
@@ -205,11 +220,16 @@ def _work_diff(text, default=None):
         return default
 
 
+DEV_HEAD = make_mark.REPICK   # 開発者向けの細かい数の行（automap/repick.py の LINE）の頭＝要点には出さない（報告には残る）
+
+
 def _report_head(md):
     """報告（<結果>.report.md）の要点の数行"""
     out = []
     for line in (md or '').splitlines():
         s = line.strip()
+        if s.startswith('- ' + DEV_HEAD):
+            continue
         if s.startswith(('- 打点', '- **選んだ区間', '- 別の案', '- 「ここから」', '- 作り直したクリップ', '- 前の譜面に寄せ', '- そのまま残す')):
             out.append(re.sub(r'・計算 [\d.]+ 秒|・減点の合計 [\d.]+', '', s[2:].replace('**', '')).split('。')[0])
         m = re.match(r'\| (振りの交互の崩れ|NLM の振りの警告と同じ決まり（回）) \| ([^|]+) \|', s)
@@ -353,7 +373,8 @@ def list_versions(p):
     now = next((e['id'] for e in reversed(items) if _is(e, cur)), None)
     # diff＝版の基準の難易度（一覧に書く前の版は控えた作業ファイルの diff・無ければ Expert+＝server.file_diff と同じ決まり）
     out = [dict(e, current=e['id'] == now, diff=e.get('diff') or _work_diff(_read(_ver(p, e['id'], '.automap.json')), diffs.DEFAULT),
-                title=title_text(e)) for e in reversed(items)]   # title＝画面の字（今の言語・控えは日本語のまま）
+                title=title_text(e), head=[h for h in e.get('head') or [] if not h.startswith(DEV_HEAD)])   # head＝前に控えた版の要点からも開発者向けの行を外す
+           for e in reversed(items)]   # title＝画面の字（今の言語・控えは日本語のまま）
     return {'file': p.name, 'song': _song(p), 'versions': out, 'current': now, 'exists': p.exists(),
             'known': now is not None or not p.exists(), 'max': HIST_MAX, 'busy': C.busy(p.name)}
 
@@ -456,6 +477,8 @@ def restore(p, vid, work=False):
         if work and not wsrc.exists():
             raise FileNotFoundError(T('srv.ver.noWork', 'その版には意思入れの控えが無い（譜面だけ戻す）'))
         guard(p, f'{e["at"]} の版に戻す前')
+        if p.exists() and not _same_grid(p, src):   # 曲のテンポを替える前と後（app/tempogrid.py）
+            return _restore_grid(p, e, src, wsrc, work)
         same = _put_base(p, src, C.file_diff(src), e.get('as_written'))
         rp = _ver(p, vid, '.report.md')
         if rp.exists():
@@ -471,6 +494,51 @@ def restore(p, vid, work=False):
         drop_cands(p)
         return {'ok': True, 'version': e, 'restored': ne, 'merged': not same, 'work': C.load_work(p) if work else None}
 
+
+
+def _same_grid(a, b):
+    """2 つのファイルのテンポの変化（tempoParts）が同じか（読めなければ同じとみる＝今まで通り）。一定の曲どうしの BPM・無音追加の違い（NLM で
+    合わせ直した）は、拍の番号のまま今の目盛りに乗せる＝今まで通り"""
+    try:
+        return nlmf.tempo_of(nlmf.load(a)).key() == nlmf.tempo_of(nlmf.load(b)).key()
+    except (OSError, ValueError, KeyError, TypeError):
+        return True
+
+
+def _restore_grid(p, e, src, wsrc, work):
+    """目盛りの違う版に戻す: 拍の番号が違うので、基準の難易度だけを入れ替えられない → ファイルごと（全部の難易度・マーカー・曲の解析も）版の物に。
+    作業ファイルは版の物（work）か、今の物を版の目盛りに合わせ直した物（元の音源の同じ秒・workio.regrid）"""
+    import workio   # app/ の中
+    cur, ver = (workio.grid_of_proj(nlmf.load(f)) for f in (p, src))
+    now = C.load_work(p)
+    if work or (wsrc.exists() and _untouched(p, e, now)):   # 替えた直後（指示を変えていない）に戻す時は、合わせ直さずに替える前の物そのまま
+        w = _restored_work(p, wsrc)
+    else:
+        w = workio.regrid(dict(now, ranges=now.get('ranges') or [], line=now.get('line') or []), cur, ver)
+    shutil.copyfile(src, p)
+    _set_state(p, e.get('as_written'))
+    rp = _ver(p, e['id'], '.report.md')
+    if rp.exists():
+        shutil.copyfile(rp, _report_path(p))
+    else:
+        _report_path(p).unlink(missing_ok=True)   # 違う目盛りの報告は残さない（次の作り直しが拍の番号を読む）
+    C.save_work(p, w)
+    drop_cands(p)
+    return {'ok': True, 'version': e, 'restored': None, 'merged': False, 'work': C.load_work(p), 'grid': True}
+
+
+def _untouched(p, e, now):
+    """版 e のすぐ次がテンポを替えた版（kind 'grid'）で、今の指示がその時に動かした物のまま（後から足した・直した物が無い）か"""
+    items = _index(p)
+    i = next((k for k, x in enumerate(items) if x['id'] == e['id']), len(items)) + 1
+    if i >= len(items) or items[i].get('kind') != 'grid':
+        return False
+    try:
+        was = json.loads(_read(_ver(p, items[i]['id'], '.automap.json')) or '{}')
+    except ValueError:
+        return False
+    key = lambda w: json.dumps([w.get('ranges') or [], w.get('line') or [], w.get('auto_rest')], sort_keys=True)
+    return key(was) == key(now)
 
 
 def set_keep(p, vid, keep):
@@ -736,7 +804,9 @@ def make_short(t):
          'ドラムの段': T('srv.ver.mk.drumRows', 'ドラムの段'), 'ドラムの型で切り替え': T('srv.ver.mk.drumSwitch', 'ドラムの型で切り替え'),
          'メロディの組': T('srv.ver.mk.melodySelf', 'メロディの組'), '手本の箱': T('srv.ver.mk.box', '手本の箱'),
          '両手も量に': T('srv.ver.mk.dbl', '両手も量に'), '速い所の片手': T('srv.ver.mk.erun', '速い所の片手'),
-         '箱の型どおり': T('srv.ver.mk.follow', '箱の型どおり'), '下げ先': T('srv.ver.mk.inner', '下げ先')}
+         '箱の型どおり': T('srv.ver.mk.follow', '箱の型どおり'), '下げ先': T('srv.ver.mk.inner', '下げ先'),
+         '打点の選び直し': T('srv.ver.mk.repick', '打点の選び直し'), 'ハネた裏': T('srv.ver.mk.swing', 'ハネた裏'),
+         'テンポの変化': T('srv.ver.mk.tempo', 'テンポの変化')}
     return T('ui.sep', '・').join(W.get(x, x) for x in s.split('・'))
 
 
@@ -744,6 +814,35 @@ def make_why(why):
     """make_mark.changed の言い方（作り方が新しくなった・変わった）→ 画面の字（今の言語）"""
     return {'作り方が新しくなった': T('srv.ver.mk.new', '作り方が新しくなった'),
             '作り方が変わった': T('srv.ver.mk.changed', '作り方が変わった')}.get(why, why)
+
+
+_SWUNG = {}   # 分けた音のフォルダ → (打点の控えの更新時刻と大きさ・BPM・無音追加・テンポの目盛り, ハネた曲か)
+
+
+def swung(p):
+    """結果のファイル p の曲がハネた曲か（compose --swing が効く曲・automap/swing.judge_stems＝打点の控え onsets.json のドラムだけで見る＝作る側と
+    同じ決まり）。控えが無い・読めなければ False（知らせを出さない）"""
+    try:
+        proj = nlmf.load(p)
+        bpm = float(proj['bpm'])
+        off = ((proj.get('graph') or {}).get('song') or {}).get('offset') or 0
+        tp = nlmf.tempo_of(proj).key()
+        stems = Path(C.CACHE) / C.song_of(p)
+        st = (stems / 'onsets.json').stat()
+    except (OSError, ValueError, KeyError, AttributeError):
+        return False
+    key = (st.st_mtime_ns, st.st_size, bpm, off, tp)
+    if _SWUNG.get(str(stems), (None,))[0] != key:
+        _SWUNG[str(stems)] = (key, bool(swing.judge_stems(stems, bpm, round(-off * 1000) if off < 0 else 0, tp)))
+    return _SWUNG[str(stems)][1]
+
+
+def _tp(p):
+    """結果のファイルのテンポの目盛り（nlmf.TempoMap.key・一定の曲・読めない時は None）"""
+    try:
+        return nlmf.tempo_of(nlmf.load(p)).key()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def make_change(p):
@@ -755,7 +854,8 @@ def make_change(p):
     import library   # app/ の中（設定を読むだけ）
     md = _read(_report_path(p))
     was = make_mark.of_report(md)
-    now = make_mark.of_argv(library.melody_extra())
+    extra = library.melody_extra()
+    now = make_mark.of_argv(extra, swing='--swing' in extra and swung(p), tp=_tp(p))   # ハネた裏の字はハネた曲だけ（compose の印と同じ）
     why = make_mark.changed(was, now)
     if not why:
         return None

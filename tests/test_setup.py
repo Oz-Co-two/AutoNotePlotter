@@ -556,6 +556,11 @@ def test_remove_own_and_shared(R, monkeypatch):
         route({})
     own = S.tmp / 'w' / 'parts' / 'separate'
     _real_pack(si, own)
+    before = si.check(own)
+    light = si.light_dir(own)   # 音の分け方「速い」のモデル（app/seplight.py）はパックの中＝あっても無くても揃っている・一緒に消える
+    light.mkdir(parents=True)
+    (light / si.LIGHT_FILES[0]['file']).write_bytes(b'x')
+    assert si.check(own) == before and before['ok']
     config.update({'sep_dir': str(own), 'sep_variant': 'cpu', 'keep': 1}, S.ctx.CONFIG)
     si.write_pointer(S.sd, own, 'anp', 'cpu')
     S.ctx.JOBS['busy'] = {'id': 'busy', 'kind': 'import', 'state': 'running'}
@@ -564,7 +569,7 @@ def test_remove_own_and_shared(R, monkeypatch):
     del S.ctx.JOBS['busy']
     job = _wait(S.ctx.JOBS[route({})['id']])
     cfg = config.load(S.ctx.CONFIG)
-    assert job['state'] == 'done' and job['kind'] == 'sepremove' and not own.exists(), job['log']
+    assert job['state'] == 'done' and job['kind'] == 'sepremove' and not own.exists() and not light.exists(), job['log']
     assert cfg.get('sep_dir') is None and cfg.get('sep_variant') is None and cfg['keep'] == 1 and _ptr(S.sd) is None
     nlm = S.tmp / 'nlm'
     _real_pack(si, nlm)

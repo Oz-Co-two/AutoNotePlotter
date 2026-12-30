@@ -1,5 +1,8 @@
 // .nlmf（NLM の保存形式 version 2）→ preview3d の譜面（絶対拍）。NLM の editor-app.js の _ENC・decArr・flatFromSections と同じ読み方:
-// 物はタプル（項目の並びは _ENC）、正はクリップの中身（拍はクリップの頭から・見えるのは 0 以上 len 未満）。テンポは一定だけ扱う。
+// 物はタプル（項目の並びは _ENC）、正はクリップの中身（拍はクリップの頭から・見えるのは 0 以上 len 未満）。
+// 3D は拍を 1 つの BPM で秒にするので、テンポの変わる曲（tempoParts）は「曲の BPM で数えた拍」（曲頭からの秒 × BPM ÷ 60）に直して渡す
+// ＝時刻も同じ数え方で渡す（(元の音源の秒＋lead) × bpm ÷ 60）。ノーツの飛ぶ速さ・見え始める距離は曲の BPM から＝ゲームと同じ。
+import {tempoOf} from '../js/tempomap.js';
 const ENC = {
   notes: ['beat', 'x', 'y', 'c', 'd'],
   bombs: ['beat', 'x', 'y'],
@@ -35,7 +38,6 @@ function pickDiff(proj, want) {
 
 // opts: {diff: 難易度キーか名前, muted: 'hide'|'show'（ミュートしたレーンを隠すか・既定 hide＝NLM の 3D と同じ）}
 export function nlmfToMap(proj, opts = {}) {
-  if ((proj.tempoParts || []).length) console.warn('nlmf-map: テンポパートは扱わない（最初の BPM で通す）');
   const key = pickDiff(proj, opts.diff);
   const st = (proj.difficulties || {})[key] || {};
   const mute = new Set(opts.muted === 'show' ? [] : ((proj.laneStates || {}).mute || []));
@@ -56,6 +58,13 @@ export function nlmfToMap(proj, opts = {}) {
   if (!(st.sections || []).length) {   // クリップが無い古い形: フラットの配列を使う
     for (const [k, fk] of [['notes', 'notes'], ['bombs', 'bombs'], ['walls', 'walls'], ['arcs', 'arcs'], ['chains', 'chains'], ['lights', 'lightEvents']])
       out[k] = dec(st[fk], k);
+  }
+  const tm = tempoOf(proj);
+  if (!tm.flat) {
+    const f = b => tm.sec(b) * tm.bpm / 60;
+    for (const w of out.walls) w.dur = f(w.beat + (w.dur || 0)) - f(w.beat);
+    for (const k of ['notes', 'bombs', 'walls', 'lights']) for (const it of out[k]) it.beat = f(it.beat);
+    for (const k of ['arcs', 'chains']) for (const it of out[k]) { it.b = f(it.b); it.tb = f(it.tb); }
   }
   out.lights.sort((a, b) => a.beat - b.beat);
   const name = (st.name || key || '').replace(/Standard\.dat$/i, '').replace(/\.dat$/i, '');

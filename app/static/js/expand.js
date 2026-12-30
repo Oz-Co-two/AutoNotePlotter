@@ -16,7 +16,7 @@
 // 2026-11-09 の直し: 窓を開いてから派生の行が使えるまで（POST /api/expand/plan・2026-11-28 から数えない＝すぐ）は「準備中」・
 // 量を変えても欄が動かない（renderRows の上の説明）・★は作り終えた派生からサーバーが先に測る（進み具合の表の★・結果の表はすぐ）・
 // 展開し終えたら「閉じる」を強調（renderFoot）。
-import {$, api, S, on, emit, commit, saveWork, fmt, timeOf} from './store.js';
+import {$, api, askJob, S, on, emit, commit, saveWork, fmt, timeOf} from './store.js';
 import {showRange} from './timeline.js';
 import {seek} from './player.js';
 import {toughSteps, toughText, toughTip, toughTable, typesText, TOUGH_NOTE, libraryInfo} from './library.js';
@@ -559,7 +559,7 @@ async function follow(id, meta) {
   let j;
   try {
     for (;;) {
-      j = await api('GET', '/api/job?id=' + id);
+      j = await askJob(id);
       const sec = Math.round((Date.now() - RUN.t0) / 1000);
       if ($('xpRun')) { $('xpRun').innerHTML = j.state === 'running' ? runHTML(j, sec) : ''; const b = $('xpStop'); if (b) b.onclick = () => stop(id); }
       if ($('expandBtn')) $('expandBtn').textContent = j.state === 'running' ? tf('xp.btnBusy', '難易度を展開している… {n} 秒', {n: sec}) : t('xp.title', '難易度を展開');

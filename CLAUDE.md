@@ -61,6 +61,10 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - メモにある事: 振りの速さの上限・手の開き・案 k・除いた指示・振りにくさ・同じ振りの作り方（偶奇・アレンジの量）。
 - `automap/amount.py` — 量の目安に自動の打点を小節ごとに同じ倍率で合わせる（`--nps-target`）。増やした倍率に両手の数も合わせる（`add_doubles`）。
 - `automap/nlmf.py` — .nlmf の読み書き（クリップのノーツ・ノーツ系を消す・レーンに入れる・テンポ）。
+  - 決まり: 拍 ⇔ 秒の換算は `nlmf.TempoMap`（画面は store.js の `beatOf`・`timeOf`・`bpmAt`）を通す＝BPM で直に割る・掛ける行を足さない（テンポの変わる曲でずれる）。一定の曲の答えは 1 ビットも変えない。
+  - 決まり: 目盛りに頼る控えを足したら鍵は `nlmf.with_tp` を通す（一定の曲の鍵は変えない）。
+- `automap/regrid.py` — テンポの目盛りを替えた時、拍を持つ物を曲の同じ秒へ動かす。
+  - 決まり: .nlmf・作業ファイルに拍を持つ項目を足したらここにも足す・1 つも消さない。
 
 ### NLM とのやり取りの決まり
 → 詳しくは同じメモの「.nlmf の形」「NLM とのやり取りの決まり」（アプリで作る → NLM で仕上げる → また作り直す、をくり返す前提）
@@ -85,6 +89,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - メモにある事: 選び直した打点の両手（`rhythm.auto_hands`）・選び直しの強さの下限（`intent.AMOUNT`）。
 - 意思入れの重なり（store.js の `clashes`） — ふつうの指示どうし・同じ振りの回どうしは重ねない（同じ振りの回とふつうの指示はよい）。
   - 決まり: 指示の区間を作る・動かす所を足したら `clashes` で確かめる。
+  - 決まり: 前の譜面に寄せる所の打点は、選び直しで動かさず前の譜面から採る（`__main__._repick_prev`）。
 - 選んだ区間だけ作り直す（`--only`） — 外の作ったクリップは残し、流れの計算は区間の前後だけ（`automap/window.py`）。
   - 決まり: 報告から引き継ぐ物を足したら、区間だけ・「ここから」の報告にも曲の全部の分を書く（`_part_carry`）。
 - 作り方の印（`automap/make_mark.py`・報告の行 `- 作り方: `） — 前の版の報告と違えば前の譜面に寄せない。
@@ -107,6 +112,15 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
 - `tools/separate.py` — 音源分離（Demucs・別の環境 `.venv-sep`）。`read_audio` は sfread と同じ決まりの写し（MIT で本体を読み込めない・torch は main の中で読む）。
 - `automap/rhythm.py` — どこに打つか（まとまりごとの密度・両手同時）。打点の候補は onsets.json に控える。
   - 決まり: 打点の候補の決まりを変えたら `CACHE_VER` を上げる。控えが使えるかは `cache_ok` の 1 か所で決める。
+- `automap/repick.py` — 打点の選び直し（compose `--repick`・分けた音の強さと直した歌の音符を根拠に、前の選び方の数に合わせて選ぶ・控えは repick.json）。
+  - 決まり: 同じ手の間は BPM の目盛りと「頼んだ濃さ」（`Aim`・設定の数だけで決まる）で決める（`hand_gap`・`low_gap`）・ゆるめるのは Expert・Expert+ の量を増やした所だけ（`loosen`・`derive.FAST_RUN`）＝増やしていない基準と減らす派生は変えない。
+  - 決まり: 報告の行 `AIM_LINE` の頭の数の形を変えたら `aim_nps`（展開が読む）とテストも直す。
+  - 決まり: 指示で決まった区間（`LOCK`）と残したノーツは選び直さない・打点の強さか歌の音符の直しを変えたら `VER` を上げる・行列の掛け算（@）を使わない。
+  - 決まり: アプリの作り直しは必ず `--repick`・`--swing`（設定の `repick: false`・`swing: false` だけ切れる）・引数無しは前と 1 ビットも同じ。
+- `automap/swing.py` — ドラムがハネた曲だけ、裏を 1/3 拍に置く（compose `--swing`・判定は onsets.json だけで）。
+  - 決まり: compose の中の拍は「名前の拍」（1/3 拍＝.25・2/3 拍＝.75）＝.nlmf のノーツを読む・書く所を足したら `_notes_of`・`swing.to_real` を通す・報告の決めの表は本当の拍。
+- `automap/tempo_find.py` — テンポの揺れ・段差の推定（分けた音から・控えは tempo.json）。先に安い手がかり（`hint`）を見て、怪しい曲だけ推定する。
+  - 決まり: 推定の決まりを変えたら `VER` を上げ、手元の一定の曲で誤って付く数を数え直す。
 - 遊んでもらって分かったこと（歌のタイミング） — 歌の打点の遅れの差し引き・寄せ方（`vocal_lag`・`snap_vocals`・`merge_phantoms`・`vocal_pull`）。
   - 決まり: 歌の打点の拾い方・寄せ方を変えたら `tools/eval_vocal.py`（`--seg`・`--pull`）で前より悪くならないかを見る・歌を拍に寄せるのは compose の打点の候補（`_song_setup`）の直後の 1 回だけ（後の段は寄せた候補を読む）。
 - `automap/music.py` — 曲の中身（小節の頭・くり返しの記号・転調）。控えは music.json（鍵に歌の音符の指紋 `vocal_sig`）。
@@ -246,6 +260,9 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
 - `app/start.bat`・`app/stop.bat` — 起動と止め方。決まり: bat は行の終わりを CRLF に（LF だと cmd が日本語の行を読み違える）。
 - `app/instance_lock.py` — 同じ設定のアプリは 1 つだけ（二重起動の守り・窓のアプリと server.py の main が取る）。
   - 決まり: 並べて起こす道具は設定の写しを `AUTOMAP_CONFIG` で（抜け道 `AUTOMAP_MULTI=1` は使う人向けに出さない）・鍵が取れない時は守りなしで動く（起動を止めない）。
+- `app/window_frame.py`・`js/winbar.js`・`winbar.css` — 窓のアプリで Windows のタイトルバーを消し、上の列に ─ □ ×・つかんで動かす役目を持たせる（設定 `titlebar: "windows"` で前の枠）。
+  - 決まり: 失敗したら元のバーのまま開く・画面の返事（'here'）が無ければ Windows のバーへ戻す見張りを外さない・× は `SC_CLOSE` で `_on_closing` を通す・pywebview の js_api を足さない（伝言は送り主の場所を確かめる `PageLink`）。
+  - 決まり: 画面全体を覆う物・固定の帯は ─ □ ×（z-index 100002）より下に・上の列にボタンを足したら日英の 1920・1000 幅で段が増えないかを見る・直したら `tools/window_check.py`（見えないデスクトップの本物の窓）。
 - `app/songdata.py`・`app/songcache.py` — 曲のデータ（/api/song）とそのディスクの控え。
   - 決まり: 曲のデータを作る所で読むファイルを足したら `server.data_inputs` にも足す。
 - `automap/lazy.py`・`automap/written.py` — 重い部品（numpy・scipy・`automap.__main__`）を使う時まで読まない。
@@ -256,6 +273,8 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - 決まり: 設定を書くのは `config.update`（読んだ値から決める変更は関数で渡す＝load してから update しない）。同梱物・開発の場所を読む所は `config.app_root()`／`distributed()` を通す（`ROOT` で直に読むと配布物のふりをすり抜ける）。
 - `app/setup.py` — 準備と設定（揃っているかの確かめ・続きから入れ直す）。`app/relocate.py` — 作業フォルダの引っ越し。
   - 決まり: 音を分ける部品は NLM と 1 つだけ（使う順は `sep_state`＝sep_dir → 入れかけ → 開発の .venv-sep → 案内ファイル → 無し）・案内ファイルは必ず `read_pointer` を通す・sep_dir は自分で入れた置き場だけ・入れる・消す・分ける・引っ越す間はパックの鍵・案内の置き場は `AUTOMAP_SEP_SHARED`（テスト・確かめの道具は自分の場所へ向ける）・使う順・sep_dir・sep_pending の形を変えたら NLM の会話へ（NLM の `_anp_uses` がなぞる）。
+- `app/seplight.py` — 音の分け方の「速い」（CPU 版の部品の人だけが取り込みで選ぶ・htdemucs・初めて使う時にダウンロード）。
+  - 決まり: モデルは NLM と共通のパックの中（`sep_install.light_dir`・`LIGHT_*`）に置き、一覧（WEIGHTS）には入れない・確かめる・ダウンロードする・分ける間はパックの鍵・`downloads/` をフォルダごと消さない・だめな時に標準で始めない・GPU 版と開発の PC の引数は変えない。
 - `app/update.py`・`automap/version.py` — アプリの更新と版。
   - 決まり: 版は `automap/version.py` の VERSION だけ。公開したらすぐ次の番号に上げ、利用者に関係する直しはその時に CHANGES の頭へ 1 行。
   - 決まり: update.json・zip の名前と形・差し替えの引数は変えない（版をまたぐ約束）。URGENT・NG は足したら消さない。
@@ -267,6 +286,7 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - 決まり: 作業ファイルに項目を足したら store.js の `workBody`／`setWork` に通す（通さないと保存で消える）。譜面に関係ない項目は `versions.WORK_ONLY` にも・サーバーだけが書く項目は `server.SERVER_ONLY` に。
 - 画面 `app/static/js/` — store.js（状態・元に戻す・自動保存）・player.js（4 つの音）・timeline.js（帯）・inspector.js（指示の欄）・preview.js（3D）・main.js。
   - 決まり: 作業ファイルを変える操作は `commit` を通す・編集のボタンを足したら `LOCKABLE` に足す（ロックをすり抜けない）。
+  - 決まり: 作業（/api/job）を見張る所を足したら store.js の `askJob` を通す（1 回の失敗で見張りをやめない）。
   - 決まり: 色は app.css の :root の変数だけを使う（紫などを直に書かない）。
   - 決まり: 帯の表示の頭（`V.t0`）はデバイスのピクセルの目盛りにそろえ（`clampView`）、細い線は `devX` でデバイスのピクセルに直に描く。CSS の zoom は使わない（表示の大きさは `--u`・`UI.s`）。
   - 決まり: 帯を足すのは timeline.js の `addLane`・印を重ねるのは `addOverlay`。帯「作った譜面」のノーツの位置は `tl.chartNotesBox` を通す。
@@ -290,6 +310,8 @@ Beat Saber の譜面を、**AI（学習済みのモデル）に頼らず規則�
   - 決まり: 難易度の .dat の必須の項目は書き出しの時に足す（.nlmf の土台に欠けた物がある）。
 - `app/tail.py`＋`js/tail.js`・`js/tailcalc.js` — 曲の終わりを詰める窓（下の帯「全体」の左のボタン・NLM の写し）。
   - 決まり: 画面の時刻は元の音源の秒・区間は曲頭からの秒・4 つの音の volume は player.js の `volAt`、曲の終わりは `songEnd()` を通す。
+- `app/tempogrid.py`＋`js/tempo.js` — 曲のテンポを一定にするか揺れに合わせるか（取り込みの選びと「BPM」のボタンの窓）。
+  - 決まり: 自動では替えない（クリック音を聞いて利用者が選ぶ）・替えている間は作業ファイルを保存させない（作業の印 `moving`）・目盛りの違う版へ戻す時はファイルごと（`versions._restore_grid`）。
 - `app/replays.py` — 遊んだリプレイを BL のリプレイアプリで開く・左下の欄（`js/replaypane.js`）で再生位置をそろえる。
   - 決まり: `app/static/blreplay/`・`app/static/preview3d/` は写し＝手を入れない（blreplay の直しは `tools/blreplay_fetch.py` の PATCHES だけ）。
   - 決まり: リプレイの iframe は同じ番号で埋め込まない（別のオリジン `server.viewer_origin`・allow は `autoplay *`）・リプレイと 3D の JD はそろえない（利用者）。

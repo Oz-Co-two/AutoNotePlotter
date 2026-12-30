@@ -692,6 +692,7 @@ def run_env(dir, base=None):
     d = Path(dir).resolve()
     add = {
         'HF_HOME': str(d / 'hf'),             # 重みはパックの中（利用者のホームの .cache に置かない）
+        'HF_HUB_CACHE': str(d / 'hf' / 'hub'),   # 利用者の PC の HF_HUB_CACHE・HUGGINGFACE_HUB_CACHE（モデルの置き場の指定）に負けない（あると HF_HOME より勝ち、パックの重みが見つからない）
         'HF_HUB_OFFLINE': '1',                # 入れた後はネットに行かない
         'HF_HUB_DISABLE_TELEMETRY': '1',
         'HF_HUB_DISABLE_SYMLINKS_WARNING': '1',
@@ -1288,6 +1289,11 @@ def check(dir, ng=None):
 #   （読む時は read_pointer を必ず通す: 形・大きさ・ドライブ名から始まる絶対パス・そこに入れ終わったパックがあるか）。
 # - 鍵: パックの中の use.lock（PackLock）。入れる・消す・分ける間は持ち、もう片方は待つ（入れる・消すは断る）。OS の鍵なので、
 #   持ったまま落ちても OS が外す。前からの install.lock（PID・この鍵を知らない版の道具も書く）も「使っている」に数える（lock_holder）。
+# - 「速い」のモデル（htdemucs・下の LIGHT_*・2026-12-30）: CPU 版で「速い」を選んで初めて分ける時に、使っているパックの中（light_dir）へ足す。
+#   無くてもパックは揃っている＝一覧 WEIGHTS・check・installed.json・PACK_FORMAT・案内ファイルには入れない。パックの鍵（separate）を持ったまま、
+#   大きさと sha256 を毎回確かめ、足りない・壊れた物だけを取って分ける（どちらのアプリが置いた物でも同じ）。取りかけはパックの downloads/ の
+#   <file>.part＝消すのは自分の LIGHT_FILES の物だけ（ほかは部品の入れかけ）。refs/main は鍵を持ったまま LIGHT_REV に合わせる・ほかの版の
+#   snapshots/ は消さない。パックを消す時に hf/ ごと消える（remove・前の版の道具でも）。
 # 両アプリはこの節を同じに保つ（ANP はこの道具を写せば使える）。どちらのアプリのコードも読み込まない（標準の部品だけ）。
 
 SHARE_NAME = 'StemSeparatorPack'     # 案内ファイルのフォルダの名前（どちらのアプリの名前でもない）
@@ -1299,6 +1305,12 @@ LOCK_AT = 1 << 20                    # 鍵を掛ける所（中身より先の 1
 LOCK_INFO = 1024                     # 頭の持ち主の様子の大きさ（空白で埋める）
 LOCK_WHAT = ('install', 'remove', 'separate')
 _APP = re.compile(r'[a-z0-9][a-z0-9-]{0,19}')   # アプリの名前（nlm・anp・道具をコマンドで動かした時は tool）
+LIGHT_REPO = 'adefossez/HTDemucs'    # 「速い」のモデル（作者の公式の置き場・版を固定）
+LIGHT_REV = 'cbc8a9b1a87023b7fd74e7b3412e6321c0eab003'
+LIGHT_FILES = [
+    {'file': 'htdemucs.yaml', 'url': 'https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/htdemucs.yaml', 'size': 21, 'sha256': '239c445d0b14454d541ad8bd9bb271c9e536d267e8a4625208744cbb2e7bb66c'},
+    {'file': '955717e8.safetensors', 'url': 'https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/955717e8.safetensors', 'size': 84025440, 'sha256': 'd9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd'},
+]
 
 
 def shared_dir(base=None):
@@ -1339,6 +1351,11 @@ def pack_info(dir):
 def is_pack(dir):
     """dir（ドライブ名から始まる絶対パス）に入れ終わったパックがあるか（印とパックの Python）。check より軽い（大きさを読まない）"""
     return local_abs(str(dir)) and pack_info(dir) is not None and python_exe(dir).is_file()
+
+
+def light_dir(dir):
+    """パック dir の中の「速い」のモデル（LIGHT_FILES）の置き場。refs/main は light_dir(dir).parent.parent / 'refs' / 'main'"""
+    return Path(dir) / 'hf' / 'hub' / ('models--' + LIGHT_REPO.replace('/', '--')) / 'snapshots' / LIGHT_REV
 
 
 def _pointer_raw(sdir):

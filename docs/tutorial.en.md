@@ -4,13 +4,14 @@
 
 This tutorial walks you through Auto Note Plotter (ANP) step by step: import a song, decide a policy (intent), regenerate the map,
 export it so you can play it in Beat Saber, and fix it while watching your replays.
-The text matches v2.1.1 (some pictures are from earlier versions, so version numbers and ★ values may differ). If you updated from v1.x, also read
+The text matches v2.2.0 (some pictures are from earlier versions, so version numbers and ★ values may differ). If you updated from an earlier version, also read
 [“The first regeneration after updating” in chapter 12](#the-first-regeneration-after-updating).
 
 > **About the pictures**
 > The song in the pictures is a “Demo Song” made for this tutorial. (The pictures of importing, choosing a song and replays also show
 > the same demo song imported under other names, “Demo Song 2” and “Demo Song 3”.)
-> The pictures were taken in a browser. In the app, the window also has a frame (title bar). Pictures of the whole screen were taken in
+> The pictures of a song with tempo changes show “Demo Song Live”, the demo song remade so that its speed changes partway through.
+> The pictures were taken in a browser. In the app, the top bar also has minimize, maximize and close buttons at the right end. Pictures of the whole screen were taken in
 > a window 1920 pixels wide (display size 125%) and scaled down. In a narrower window, the top bar wraps onto two rows.
 > The pictures of installing, moving the work folder and updating the app show content made up for the explanation. The replays (player
 > “Player”) were also made up for the explanation, to match the demo song's map.
@@ -171,6 +172,9 @@ the right panel (double-click a border to reset it).
 Hover over a track name in the left column of the timeline (“Sections”, “Song structure”, “Generated map” and so on) to see what that
 track shows.
 Click the “Edit”, “Analysis” and “Compare” headings to fold or unfold all the tracks under them.
+The button like “BPM 120” at the top left of the timeline shows the song tempo. Click it to check whether the tempo changes partway
+through the song and to match it ([chapter 3](#songs-whose-tempo-changes)).
+In a song that follows the tempo changes, a “Tempo” track also appears at the top of “Edit”.
 
 ### Top bar
 
@@ -178,7 +182,7 @@ Click the “Edit”, “Analysis” and “Compare” headings to fold or unfol
 
 | No. | Button | What it does |
 |---|---|---|
-| ① | Version (v2.0.0) | The app version and updates ([chapter 12](#updating-the-app)) |
+| ① | Version (v2.2.0) | The app version and updates ([chapter 12](#updating-the-app)) |
 | ② | Song name | Opens the “Choose a song” window (Ctrl+O; “Choose a song” below) |
 | ③ | + Import song | Imports a new song ([chapter 3](#3-import-a-song)) |
 | ④ | Density & difficulty | The target density and tech level of this song (the target density and a tech level other than 0 are shown on the button, e.g. “Density & difficulty · tech +1”; [chapter 7](#7-change-the-density-and-difficulty)) |
@@ -193,6 +197,9 @@ Click the “Edit”, “Analysis” and “Compare” headings to fold or unfol
 | ⑬ | Export to Beat Saber | Exports the map in a form you can play in Beat Saber ([chapter 9](#9-export-to-beat-saber)) |
 | ⑭ | Setup | The setup window (settings, moving the work folder, screen language; [chapter 12](#12-settings-moving-the-work-folder-updates)) |
 | ⑮ | Quit | Quits the app |
+
+In the app, drag an empty part of the top bar to move the window. Double-click it to maximize the window, and again to restore it
+(─ □ × at the right end minimize, maximize and close the window).
 
 ### The 3D view
 
@@ -276,6 +283,12 @@ screen appears.
 | ⑤ | Cover image (an image in the same folder as the audio, None, Other image…, or paste a copied image) |
 | ⑥ | Import |
 
+> On a PC that uses the CPU version of the component, “**Stem separation**” (Standard / Fast) also appears above the cover image. “Fast”
+> separates about 4 times faster, but the stems are a little rougher, so the intensity of the map may change slightly. It starts with
+> “Standard”, and your choice is remembered for the next import. The first time you use “Fast”, the app downloads its model (about 84 MB;
+> it is kept in the same place as the component and is deleted together with the component by “Remove component…”). Separated
+> stems are reused, so to separate a song again the other way, import it under a different name in ②.
+
 When you click “Import”, the work starts and the window changes to the **basic settings**. Here you decide the **density and
 difficulty** (tech level and target density) of the first map.
 If you are not sure, keep the defaults (tech level “0 Normal”, target density “Auto”). You can change them later in the “Density &
@@ -306,7 +319,8 @@ When you click “Make with these settings”, the import goes through its steps
 | ④ | The basic settings you chose (target density and tech level. You can change them with “Change settings” until the first map starts) |
 | ⑤ | Show log / Cancel |
 
-A 4-minute song takes about 2 minutes with the GPU version and about 6 minutes with the CPU version (the song analysis runs at the same
+A 4-minute song takes about 2 minutes with the GPU version and about 6 minutes with the CPU version, or about 2 minutes
+with “Fast”. Older PCs take longer (the song analysis runs at the same
 time as stem separation; the confirmation screen also shows an estimate. The demo song took about 30 seconds).
 The import continues even if you close the window (the “+ Import song” button at the top shows the progress).
 When it finishes, the new map opens.
@@ -316,6 +330,57 @@ When it finishes, the new map opens.
 > When you import with the screen in English (or any language other than Japanese), section names are written in English (Intro,
 > Verse, Pre-chorus, Chorus, Interlude, Bridge, Outro). If you import with the Japanese screen, they are written in Japanese.
 
+### Songs whose tempo changes
+
+In songs played at a changing speed, such as live recordings, a map made with a single BPM (a steady tempo) can drift away from the
+music partway through.
+When you import such a song, the import window shows “The tempo changes partway through this song. Which should be used?”.
+Listen to the clicks played over the song and choose the one that matches it (this does not appear for songs with an almost steady
+tempo).
+
+![Choosing how to handle the tempo while importing](images/tutorial-en/09b-tempo-choice.png)
+
+| No. | What it shows / what it does |
+|---|---|
+| ① | Where in the song (time), and by how many milliseconds, the beat drifts from the song with a single BPM |
+| ② | A graph of the drift. The farther the orange line is from the middle, the larger the drift. Times are shown along the bottom, and the place that drifts most is marked with an orange dotted line and an orange time. Hover over the graph to see the time there; click to listen from there |
+| ③ | “Steady tempo” and “Follow the changes”. Click one to choose it. If you click while listening, the song keeps playing and only the clicks change |
+| ④ | “▶ Listen” and “Listen where it drifts most”. The higher click is the start of a bar. Use the slider on the right to move to another place |
+| ⑤ | “Song volume” and “Click volume”. Adjust these if the clicks are hard to hear |
+| ⑥ | Create the map with your choice (“Create following the tempo changes” or “Create with a steady tempo”) |
+
+- The first map is not made until you choose (other work, such as stem separation, continues).
+- If the tempo changes a lot, the intro and quiet parts may not fit. Listen in a few places before you choose.
+- If the app cannot follow the changes of a song, it shows a notice that the tempo of the song drifts, and makes the map with a
+  steady tempo.
+
+**Change it after importing**
+
+For songs you already imported, use the “BPM” button at the top left of the timeline. If the song has not been checked yet, click
+“Check for tempo changes”; it takes about 10 seconds.
+If the tempo of the song changes, you can listen and choose in the same way as when importing.
+
+![The “Song tempo” window opened with the BPM button](images/tutorial-en/05d-tempo-window.png)
+
+| No. | What it shows / what it does |
+|---|---|
+| ① | The current tempo (steady, or following the changes) |
+| ② | Where you listen and choose (the same as ① to ⑤ in the picture above) |
+| ③ | What happens if you change it |
+| ④ | Cancel, or “Follow the changes and regenerate” (“Go back to a steady tempo and regenerate” when going back) |
+
+- When you change it, all automatically generated notes of the base difficulty are regenerated. Your instructions, the density line,
+  markers and the parts you edited in NLM are kept and moved to the same places in the song.
+- For difficulties made with Create difficulties ([chapter 8](#8-make-other-difficulties-create-difficulties)), the notes are only
+  moved to the same places in the song. We recommend making them again with “Create difficulties” afterwards.
+- The map from before the change stays in “History” ([chapter 6](#go-back-to-an-earlier-version-history)), so you can always go back.
+- An orange button with “⚠” means the app has found that the tempo of the song changes, but you have not chosen yet.
+- In a song that follows the tempo changes, the button shows the BPM at the current position. A “Tempo” track also appears at the top
+  of “Edit” in the timeline (it does not appear for songs with a steady tempo). A vertical line marks where the tempo changes, and the
+  number is the BPM from that point. The higher the orange line, the faster the tempo.
+
+![The “Tempo” track shown for a song that follows the tempo changes](images/tutorial-en/05e-tempo-lane.png)
+
 ---
 
 ## 4. Watch and listen to the map
@@ -323,6 +388,8 @@ When it finishes, the new map opens.
 - Press ▶ at the top of the 3D view (or Space) to play. The map flows in the 3D view and you hear the hit sounds.
 - The “Vocals”, “Drums”, “Bass” and “Other” buttons turn each stem on or off. Hold Shift while clicking a button (or press Shift+1–4)
   to play only that stem (0 brings them all back). With drums only, you can hear whether the notes follow the drums.
+- Note timings are chosen from places where the vocals, drums or bass sound clearly. In songs with a swing (shuffle) feel, offbeat
+  notes are placed on thirds of a beat.
 - The notes appear on the “Generated map” track of the timeline. The “Sections” track shows the song structure, and the “Song
   structure” track shows where the same music repeats (same letter = same music).
   The gold “Sig” marks on the “Generated map” track are **signature moves**: places where a rare pattern is used only once.
@@ -666,6 +733,8 @@ number of notes and the ★).
   **doubles are increased by the same ratio**.
   When reducing, the number of doubles stays the same. To add or remove doubles in one section, use the “Doubles” section instruction.
 - If you raise it a lot, parts without enough hit timings to pick up do not reach the target.
+- If you raise it a lot in Expert or Expert+, the shortest allowed interval between swings of the same hand gets shorter to match (fast
+  streams appear; Easy to Hard do not change).
 - The density line (50–200%) and the section “Density” apply as ratios to the density matched to the target.
 
 ### How patterns are chosen
@@ -1129,9 +1198,11 @@ Click the version button to open the update window.
 
 ### The first regeneration after updating
 
-v2.0.0 changed how maps are made (reference pattern table, doubles on drums, repeat sets, avoiding hard-to-swing placements by
-default, and more).
-Songs made with v1.x show “The generation method has been updated” at the next regeneration, and **the whole song is regenerated even if
+v2.2.0 changed how note timings are chosen (clear hits of the vocals, drums and bass come first, and in songs with a swing feel, offbeat
+notes are placed on thirds of a beat).
+v2.0.0 also changed a lot in how maps are made (reference pattern table, doubles on drums, repeat sets, avoiding hard-to-swing
+placements by default, and more).
+Songs made with an earlier version show “The generation method has been updated” at the next regeneration, and **the whole song is regenerated even if
 you choose “Regenerate changed parts only”** ([chapter 6](#regenerate)).
 
 - The map from before the regeneration stays in “History”, so you can always go back.
@@ -1144,6 +1215,9 @@ you choose “Regenerate changed parts only”** ([chapter 6](#regenerate)).
   method, remove the “#fromhere” marker and regenerate all.
 - Derived difficulties stay with the old method when you only regenerate the base. Regenerating them with “Create difficulties” brings
   them in line ([chapter 8](#8-make-other-difficulties-create-difficulties)).
+
+If you updated from v1.x, the following also changes.
+
 - The “Library” window is now “Density & difficulty” ([chapter 7](#7-change-the-density-and-difficulty)). Earlier settings become as
   follows.
   - The target density is kept as it is.
@@ -1191,7 +1265,8 @@ Open the app again and the setup window appears. Click “Resume installation”
 Choose a drive with enough free space as the install location (the GPU version uses up to about 8 GB while installing).
 
 **Separating songs is slow**
-The CPU version takes longer than the GPU version (about 5 minutes for a 4-minute song). If you have an NVIDIA graphics card but the CPU
+The CPU version takes longer than the GPU version (about 5 minutes for a 4-minute song). Choosing “Fast” under
+“Stem separation” when you import brings this down to about 1 minute ([chapter 3](#3-import-a-song)). If you have an NVIDIA graphics card but the CPU
 version is recommended, update your graphics card driver, then choose the GPU version with “Reinstall…” in the setup window.
 
 **At startup, the screen stopped with only the top bar**
@@ -1203,8 +1278,8 @@ m4a, aac and wma need ffmpeg. Install ffmpeg with `winget install Gyan.FFmpeg` a
 mp3, ogg or similar before importing.
 
 **After updating, the map changed when I regenerated, even though I did not change any instructions**
-This is because v2.0.0 changed how maps are made. Songs made with the old method are regenerated entirely with the current method even
-if you choose “changed parts only”. You can go back to the earlier map from “History”
+This is because newer versions (such as v2.0.0 and v2.2.0) changed how maps are made. Songs made with the old method are regenerated
+entirely with the current method even if you choose “changed parts only”. You can go back to the earlier map from “History”
 ([“The first regeneration after updating” in chapter 12](#the-first-regeneration-after-updating)).
 
 **The “Library” button and the year and pattern frequency fields are gone**
@@ -1253,6 +1328,10 @@ from BeatSaver (versions deleted from BeatSaver cannot be opened).
 
 **“Open in NLM” cannot be pressed**
 Choose the location of NLM (`NonLinearMapper.exe`) in the setup window.
+
+**The notes drift away from the music partway through**
+The tempo may change partway through the song, as in live recordings. Use the “BPM” button at the top left of the timeline to check and
+regenerate the map following the tempo changes ([chapter 3](#songs-whose-tempo-changes)).
 
 **Section names or borders are wrong**
 Open the map in NLM, fix the markers (sections), save, and regenerate in the app.

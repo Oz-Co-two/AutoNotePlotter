@@ -21,6 +21,8 @@ CLAUDE.local.記録.md
 !tests/fixtures/*.nlmf
 .venv-sep/
 /cache/
+# 音を分ける部品・モデル（作業フォルダを決めていない開発の PC で置かれる所・配らない）
+/parts/
 # 審査の指摘の実物（Discord から集めた他人の文章・リポジトリに入れない）
 /samples/discord/
 

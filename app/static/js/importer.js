@@ -8,9 +8,10 @@
 // 作り直しと同じ引数で最初の譜面を作る。前の型のライブラリ（年・難易度・型の頻度）の欄は除いた（型の範囲は振りにくさの段で決まる）。
 // 取り込みの途中で窓を閉じても続く（ボタンに進み具合・設定を待っている時は目立つ形）。画面を開き直した時は動いている取り込みを
 // /api/jobs から拾い、決めていなければ基本設定、決めていれば進み具合を出し直す。
-import {$, api, S} from './store.js';
+import {$, api, ask, askJob, S} from './store.js';
 import {tunePanel, libraryInfo, BTN, amountShort, toughName} from './library.js';
 import {sepSpeed} from './setup.js';
+import {picker} from './tempo.js';
 import {t, tf, th} from './i18n.js';
 
 // 段の名前はサーバー（app/importer.py の step_name）と同じキーの同じ字（今の言語）＝/api/job の steps・bg・記録の「== 段の名前」と見分ける
@@ -28,6 +29,9 @@ let J = null;            // 最後に聞いた取り込みの様子（/api/job �
 let LIB = null, LIB_FOR = null;   // 基本設定の窓の欄（library.js の tunePanel）と、欄を読んだ取り込みの id
 let FAKE = null;         // #iwtest の作り物の取り込みの様子
 let timer = 0, nameTimer = 0;
+let TURN = 0;            // 見張り（poll）の番号＝後から始めた方だけが続ける（二重に走らせない）
+let LOST = false;        // 様子が分からなくなって見張りをやめた（次に窓を開く時に、動いている取り込みを探し直す）
+let SPEED = 'std';       // 音の分け方（'std'＝標準・'fast'＝速い）。選べるのは CPU 版の部品の人だけ（X.split＝サーバーの split_info・ほかの人は null）
 const escA = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const mmss = s => s == null ? '?' : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 // 基本設定の段の様子: 段がある・まだ決め直せる（最初の譜面の段より前）・まだ決めていない・待つ段で止まっている
@@ -38,9 +42,31 @@ const atWait = j => !!j && j.state === 'running' && (j.steps || [])[j.step] === 
 const setShort = s => s ? (s.short || '') : '';
 // テンポが揺れている曲（app/importer.py の tempo_drift_note・2026-12-07）: j.tempo_drift＝揺れの幅（％）。取り込みは止めずに、基本設定・進み具合の窓と
 // 終わりの報告に目立つ形で出す（字は記録の行と同じキー・同じ字）
-const driftText = pct => '⚠ ' + th('srv.import.tempoDrift', 'テンポが揺れている曲です（区間ごとのテンポの幅 {pct}%・ライブ録音やテンポの変わる曲の疑い）。ANP は 1 つの BPM で作るので、途中からノーツが音と合わなくなります。',
+const driftText = pct => '⚠ ' + th('srv.import.tempoDrift', 'テンポが揺れている曲です（区間ごとのテンポの幅 {pct}%・ライブ録音やテンポの変わる曲の疑い）。1 つの BPM で作るので、途中からノーツが音と合わなくなることがあります。',
   {pct: Number(pct).toFixed(1)});
 function driftView(id, j) { const el = $(id), p = j && j.tempo_drift; el.hidden = !p; el.innerHTML = p ? driftText(p) : ''; }
+// 揺れに合わせた拍が作れた曲（app/importer.py の look_tempo・2026-12-28）: j.tempo＝見つかった物・j.tempo_ask＝選ぶのを待っている。窓の一番上に
+// 聞き比べて選ぶ欄（tempo.js の picker）を出す。選ぶまで元のプロジェクトを作らずに待つ（音を分ける・解析・基本設定は進む）
+const TP = {id: null, pick: null, sent: false};
+function tempoView(j) {
+  const el = $('impTempo'), on = !!(j && j.state === 'running' && j.tempo_ask);
+  if (!on) { if (TP.pick) TP.pick.stop(); TP.pick = null; TP.id = null; TP.sent = false; el.hidden = true; el.innerHTML = ''; return; }
+  if (TP.id === job.id) return;   // もう出している（聞いている途中で描き直さない）
+  TP.id = job.id; TP.sent = false; el.hidden = false;
+  el.innerHTML = `<b class="impTempoHead">⚠ ${th('imp.tp.head', '途中でテンポが変わる曲です。どちらで作りますか？')}</b><div id="impTpPick"></div>
+    <div class="impFoot"><span class="sub" id="impTpMsg">${th('imp.tp.later', '後からでも、上の「BPM」のボタンで替えられます')}</span><button id="impTpOk" class="main"></button></div>`;
+  const name = k => { $('impTpOk').textContent = k === 'warp' ? t('imp.tp.warp', '揺れに合わせて作る') : t('imp.tp.flat', '一定のテンポで作る'); };
+  try { TP.pick = picker($('impTpPick'), j.tempo, {sel: 'warp', onChange: name}); name('warp'); }
+  catch (e) { TP.id = null; throw e; }   // 出せなかった時は次の回にもう一度
+  $('impTpOk').onclick = async () => {
+    if (TP.sent) return;
+    TP.sent = true; $('impTpOk').disabled = true; const to = TP.pick.get(); TP.pick.stop();
+    try { if (!job.fake) await api('POST', '/api/import/tempo', {id: job.id, to}); else { FAKE.tempo_ask = false; document.title = 'iwtest tempo=' + to; } }
+    catch (e) { TP.id = null; await poll(); if ($('impTpMsg')) msg('impTpMsg', e.message, true); return; }   // 選び直せるように欄を出し直してから知らせる
+    poll();
+  };
+  if ($('impDlg').style.display === 'flex') el.scrollIntoView({block: 'nearest'});
+}
 
 function build() {
   const d = document.createElement('div');
@@ -48,6 +74,7 @@ function build() {
   d.innerHTML = `<div class="dlg">
   <div class="dlgHead"><b>${th('imp.title', '曲を取り込む')}</b><span class="sub" id="impHeadSub"></span><button id="impClose">${th('ui.close', '閉じる')}</button></div>
   <div class="dlgBody">
+    <section id="impTempo" class="impTempo" hidden></section>
     <section id="impPick">
       <div class="impRow"><input id="impPath" spellcheck="false" placeholder="${th('imp.pathPh', '音源のファイルの場所（flac・wav・mp3・ogg・opus・aiff・m4a・aac・wma）')}">
         <button id="impBrowse" title="${th('imp.browseT', 'この PC のファイルの窓で選ぶ')}">${th('imp.browse', '選ぶ…')}</button><button id="impRead" title="${th('imp.readT', '書いた場所の音源を読む')}">${th('imp.read', '読む')}</button></div>
@@ -63,6 +90,10 @@ function build() {
         <label for="impBpm">BPM</label><div class="impNums"><input id="impBpm" inputmode="decimal" placeholder="${th('ui.auto', '自動')}">
           <label for="impLead">${th('imp.lead', '無音追加')}</label><input id="impLead" inputmode="numeric" placeholder="${th('ui.auto', '自動')}"> ms
           <span class="sub">${th('imp.numNote', '空なら曲の解析の推定（後から NLM で直せる）')}</span></div>
+        <label id="impSpeedL" hidden>${th('imp.speed', '音の分け方')}</label><div id="impSpeed" hidden>
+          <div class="tpCards" role="group" aria-labelledby="impSpeedL"><button type="button" class="tpCard" data-k="std"><b>${th('imp.speed.std', '標準')}</b><span>${th('imp.speed.stdSub', '4 分の曲で約 5 分')}</span></button>
+            <button type="button" class="tpCard" data-k="fast"><b>${th('imp.speed.fast', '速い')}</b><span>${th('imp.speed.fastSub', '4 分の曲で約 1 分')}</span></button></div>
+          <div class="sub">${th('imp.speed.note', '「速い」は約 4 倍速く分けます。音の分け方が少し粗くなり、譜面の強弱が少し変わることがあります。時間は目安で、古い PC ではもっとかかります。')} <span id="impSpeedDl"></span></div></div>
         <label>${th('imp.cover', 'カバー画像')}</label><div><div id="impCovers" class="impCovers"></div></div>
       </div>
       <div id="impExists"></div>
@@ -102,6 +133,7 @@ function build() {
   $('impStart').onclick = start;
   $('impName').oninput = () => { clearTimeout(nameTimer); nameTimer = setTimeout(checkName, 300); };
   $('impBpm').oninput = $('impLead').oninput = eta;
+  $('impSpeed').querySelectorAll('.tpCard').forEach(b => { b.onclick = () => { SPEED = b.dataset.k; eta(); }; });
   $('impLogBtn').onclick = () => { const l = $('impLog'); l.hidden = !l.hidden; $('impLogBtn').textContent = l.hidden ? t('imp.logShow', '記録を見る') : t('imp.logHide', '記録を隠す'); if (!l.hidden) l.scrollTop = l.scrollHeight; };
   $('impCancel').onclick = cancel;
   $('impRetry').onclick = retry;
@@ -128,8 +160,18 @@ function retry() {   // 失敗した・やめた後: 設定に戻る（済んだ
 }
 function open() {
   if (job && job.ended) { retry(); return; }
-  if (job) { if (needSet(J)) openSettings(); else { show('run'); runView(J); } poll(); return; }
+  if (job) { try { if (needSet(J)) openSettings(); else { show('run'); runView(J); } } finally { poll(); } return; }
   show(P ? 'confirm' : 'pick');
+  if (LOST) adopt().catch(() => {});
+}
+// サーバーで動いている取り込みがあれば見張る（画面を開き直した時・様子が分からなくなった後に窓を開いた時）
+async function adopt() {
+  const j = (await ask('/api/jobs', {ok: Array.isArray})).find(q => q.kind === 'import');
+  LOST = false;
+  if (!j || job) return;
+  job = {id: j.id, song: j.song}; J = j; badge(j);
+  if (needSet(j)) openSettings(true); else show('run');
+  poll();
 }
 function msg(id, text, bad) { const m = $(id); m.textContent = text || ''; m.classList.toggle('bad', !!bad); }
 
@@ -166,7 +208,8 @@ function fill() {
   $('impName').value = P.name; $('impTitle').value = P.title; $('impArtist').value = P.artist || '';
   $('impBpm').value = ''; $('impLead').value = '';
   CP.set(P.covers || [], (P.covers || [])[0] || null);
-  X = P.exists; exists();
+  X = P.exists; SPEED = X.split ? X.split.speed : 'std';   // 前の取り込みで選んだ方から
+  exists();
 }
 // ---- カバー画像の選び方（取り込みの窓と、Beat Saber に書き出す窓＝bsexport.js で使い回す・2026-11-09 利用者「書き出す窓から変えられるように」） ----
 // 候補の画像の札（選んでいる物に枠）・「なし」・「別の画像…」（この PC のファイルの窓＝/api/import/pick）・「貼り付け」（クリップボード・Ctrl+V は
@@ -298,7 +341,7 @@ function exists() {
   }
   if (X.stems) {
     const st = X.stems, diff = P && st.seconds && Math.abs(st.seconds - P.seconds) > 0.5;
-    box.push(`<div class="impWarn">${th('imp.stems', '分けた音がもうある（元の音源 {src}・{len}）→ 使い回す。', {src: st.source, len: mmss(st.seconds)})}${diff ? `<br><b>${th('imp.otherLen', '長さが違う＝別の曲かも（名前を変える）')}</b>` : ''}</div>`);
+    box.push(`<div class="impWarn">${th('imp.stems', '分けた音がもうある（元の音源 {src}・{len}）→ 使い回す。', {src: st.source, len: mmss(st.seconds)})}${st.model === 'htdemucs' ? `<br>${th('imp.stemsFast', '「速い」で分けた音です。「標準」で分け直すには、名前を変えて取り込みます。')}` : ''}${diff ? `<br><b>${th('imp.otherLen', '長さが違う＝別の曲かも（名前を変える）')}</b>` : ''}</div>`);
   }
   $('impExists').innerHTML = box.join('');
   if ($('impOpenOld')) $('impOpenOld').onclick = () => { close(); A.openSong(X.name); };
@@ -311,14 +354,21 @@ function eta() {
   if (!mk) { $('impBpm').value = ''; $('impLead').value = ''; }
   // 音を分ける段は部品の速さで（準備の窓の GPU 版・CPU 版の説明と同じ＝4 分の曲で約 1 分・約 5 分）。曲の解析は音を分けるのと同時に進む
   // （app/importer.py の _side_start。分けた音がもうある時は曲の解析だけの段）。最初の譜面は 30 秒ほど（段の説明 HINT と同じ）
+  const pick = !!X.split && !X.stems, fast = pick && SPEED === 'fast';   // 音の分け方を選ぶ欄: CPU 版の部品の人だけ・分けた音がもうある時は使い回すので出さない
+  $('impSpeed').hidden = $('impSpeedL').hidden = !pick;
+  $('impSpeed').querySelectorAll('.tpCard').forEach(b => { b.classList.toggle('on', b.dataset.k === SPEED); b.setAttribute('aria-pressed', b.dataset.k === SPEED); });
+  $('impSpeedDl').textContent = fast && !X.split.ready ? tf('imp.speed.dl', '「取り込む」を押すと、「速い」のモデル（約 {mb}MB）を初めに 1 回だけダウンロードします。', {mb: Math.round(X.split.bytes / 1e6)}) : '';
   const parts = [], sp = sepSpeed(), note = [], sep = t('ui.sep', '・');
   if (!sp) note.push(t('imp.eta.both', 'GPU 版 1 分・CPU 版 5 分'));   // 部品の種類が分からない（開発の PC 等）
   if (mk) note.push(t('imp.eta.anaToo', '曲の解析も同時に'));
-  if (!X.stems) parts.push(tf('imp.eta.sep', '音を分ける {time}{note}', {time: sp === 'gpu' ? t('imp.eta.1min', '1 分') : sp === 'cpu' ? t('imp.eta.5min', '5 分') : t('imp.eta.1to5', '1〜5 分'),
+  if (!X.stems) parts.push(tf('imp.eta.sep', '音を分ける {time}{note}', {time: sp === 'gpu' || fast ? t('imp.eta.1min', '1 分') : sp === 'cpu' ? t('imp.eta.5min', '5 分') : t('imp.eta.1to5', '1〜5 分'),
                                                                          note: note.length ? tf('imp.eta.note', '（{list}）', {list: note.join(sep)}) : ''}));
   else if (mk) parts.push(t('imp.eta.ana', '曲の解析 30 秒〜1 分'));
   parts.push(t('imp.eta.first', '最初の譜面 30 秒'));
-  $('impEta').textContent = tf('imp.eta', 'かかる時間の目安（4 分の曲）: {list}ほど', {list: parts.join(sep)});
+  // もう取り込んである名前の時は、押せない訳をボタンの横にも出す（低い窓では、上の赤い箱が送らないと見えない）
+  $('impEta').textContent = X.blocked ? tf('imp.blocked', '「{name}」はもう取り込んである（{files}）。上書きしないので、名前を変えるか一覧から開く。', {name: X.name, files: X.results.join(t('ui.sep', '・'))})
+    : tf('imp.eta', 'かかる時間の目安（4 分の曲）: {list}ほど', {list: parts.join(sep)});
+  $('impEta').classList.toggle('bad', !!X.blocked);
   $('impStart').disabled = !!X.blocked || !$('impName').value.trim();
 }
 
@@ -328,10 +378,11 @@ async function start() {
   $('impStart').disabled = true;
   const body = {path: P.path, name: $('impName').value.trim(), title: $('impTitle').value.trim(), artist: $('impArtist').value.trim(),
                 bpm: $('impBpm').value.trim(), lead: $('impLead').value.trim(), cover: CP.get(), remake: !!($('impRemake') && $('impRemake').checked)};
+  if (X.split && !X.stems) body.speed = SPEED;
   try {
     const r = await api('POST', '/api/import/start', body);
     job = {id: r.id, song: r.song};
-    J = {id: r.id, kind: 'import', song: r.song, state: 'running', steps: STEPS, step: 0, started: Date.now() / 1000, log: ''};   // 最初の答えまでの仮
+    J = {id: r.id, kind: 'import', song: r.song, state: 'running', steps: STEPS, step: 0, fast: body.speed === 'fast', started: Date.now() / 1000, log: ''};   // 最初の答えまでの仮
     badge(J); openSettings(true); poll();
   } catch (e) { A.status(e.message, true); $('impNameNote').textContent = e.message; $('impNameNote').classList.add('bad'); setTimeout(() => $('impNameNote').classList.remove('bad'), 4000); eta(); }
 }
@@ -379,7 +430,7 @@ async function decideSettings() {
 // 段ごとの説明（その段がまだ何も書いていない時に出す）
 const HINT = {[STEP.copy]: () => t('imp.hint.copy', 'NAS 等の上の音源は NLM が開いただけでは読めないので、分けた音のフォルダ（source）へ写している'),
               [STEP.sep]: () => tf('imp.hint.sep', '歌・ドラム・ベース・その他の音に分けている（{time}・曲の解析も同時に進める）',
-                                    {time: sepSpeed() === 'gpu' ? t('imp.hint.gpu', 'GPU 版で 1 分ほど') : sepSpeed() === 'cpu' ? t('imp.hint.cpu', 'CPU 版で 5 分ほど') : t('imp.hint.both', 'GPU 版で 1 分・CPU 版で 5 分ほど')}),
+                                    {time: J && J.fast ? t('imp.hint.fast', '「速い」で 1 分ほど') : sepSpeed() === 'gpu' ? t('imp.hint.gpu', 'GPU 版で 1 分ほど') : sepSpeed() === 'cpu' ? t('imp.hint.cpu', 'CPU 版で 5 分ほど') : t('imp.hint.both', 'GPU 版で 1 分・CPU 版で 5 分ほど')}),
               [STEP.ana]: () => t('imp.hint.ana', 'テンポの推定と構成の解析（30〜60 秒・音を分けるのと同時に進めている）'),
               [WAIT]: () => t('imp.hint.wait', '基本設定（量と難しさ）を待っている'), [STEP.first]: () => t('imp.hint.first', '曲の流れの表と打点から最初の譜面を作っている（30 秒ほど）')};
 // 今の段（記録の最後の「== 段の名前」より後ろ）の最後の行。音を分ける段は tools/separate.py の Progress が全体の割合と残りを 1 行で書き直す
@@ -408,15 +459,15 @@ function miniView(j) {   // 基本設定の窓の上の、段の進み具合（�
     : `<span class="sub impMiniLast">${escA(lastLine(j && j.log).slice(0, 120))}</span>`;
   $('impMini').innerHTML = `<div class="impMiniHead"><span>${th('imp.run.running', '{b}{song}{/b} を取り込んでいる', {song: job ? job.song : ''})}</span><span class="sub">${mmss(el)}</span>${note}</div>
     <ol class="impSteps mini">${stepsHTML(j)}</ol>`;
-  driftView('impSetDrift', j);
+  driftView('impSetDrift', j); tempoView(j);
 }
 function runView(j) {
   const st = j ? j.state : 'running';
   const el = j ? Math.round(j.took ?? (Date.now() / 1000 - j.started)) : 0;
   const sv = {song: job ? job.song : ''};
-  $('impRunHead').innerHTML = (st === 'running' ? th('imp.run.running', '{b}{song}{/b} を取り込んでいる', sv) : st === 'done' ? th('imp.run.done', '{b}{song}{/b} を取り込んでできた', sv)
+  $('impRunHead').innerHTML = '<span>' + (st === 'running' ? th('imp.run.running', '{b}{song}{/b} を取り込んでいる', sv) : st === 'done' ? th('imp.run.done', '{b}{song}{/b} を取り込んでできた', sv)
     : j && j.cancel ? th('imp.run.cancelled', '{b}{song}{/b} を取り込んでいたが、やめた', sv) : th('imp.run.failed', '{b}{song}{/b} を取り込んでいたが、失敗した', sv))
-    + `<span class="sub">${mmss(el)}</span>`;
+    + `</span><span class="sub">${mmss(el)}</span>`;
   driftView('impRunDrift', j);
   $('impSteps').innerHTML = stepsHTML(j);
   const last = j ? lastLine(j.log) : '';
@@ -434,37 +485,31 @@ function runView(j) {
   $('impRetry').hidden = st !== 'error';
   $('impOpen').hidden = st !== 'done';
   $('impRunNote').textContent = st === 'running' ? t('imp.runNote', '窓を閉じても取り込みは続く（上のボタンに進み具合）') : st === 'done' ? t('imp.listed', '曲の一覧に入れた') : '';
+  tempoView(j);
 }
 function badge(j) {   // 上のボタン: 取り込み中は進み具合・まだ決めていなければ「基本設定がまだ」・待つ段で止まっていれば目立つ形（赤く点滅）
   const b = $('importBtn');
-  const run = !!j && j.state === 'running', wait = run && needSet(j), stop = wait && atWait(j);
+  const run = !!j && j.state === 'running', wait = run && needSet(j), ask = run && !!j.tempo_ask, stop = ask || (wait && atWait(j));
   b.classList.toggle('impBusy', run && !stop);
   b.classList.toggle('impWait', stop);
   const n = run ? {at: j.step + 1, n: j.steps.length} : null;
-  b.textContent = !run ? t('imp.btn', '＋ 曲を取り込む') : stop ? tf('imp.btnWait', '基本設定を待っている {at}/{n}', n)
+  b.textContent = !run ? t('imp.btn', '＋ 曲を取り込む') : ask ? tf('imp.btnTempo', 'テンポを選んでください {at}/{n}', n) : stop ? tf('imp.btnWait', '基本設定を待っている {at}/{n}', n)
     : wait ? tf('imp.btnRunNoSet', '取り込み中 {at}/{n}…（基本設定がまだ）', n) : tf('imp.btnRun', '取り込み中 {at}/{n}…', n);
-  b.title = wait ? t('imp.btnWaitT', '押して最初の譜面の基本設定（量と難しさ）を決める') : run ? t('imp.btnRunT', '押して取り込みの進み具合を見る')
+  b.title = ask ? t('imp.btnTempoT', '押して、一定のテンポで作るか、テンポの揺れに合わせて作るかを選ぶ') : wait ? t('imp.btnWaitT', '押して最初の譜面の基本設定（量と難しさ）を決める') : run ? t('imp.btnRunT', '押して取り込みの進み具合を見る')
     : t('imp.btnT', '新しい曲を取り込む（音を分ける・曲の解析・最初の譜面）');
 }
-async function poll() {
+async function poll() {   // 取り込みの見張り（1 秒ごと）。どこから呼んでも走るのは 1 つだけ
   clearTimeout(timer);
   if (!job) return;
+  const my = ++TURN, jb = job, mine = () => my === TURN && job === jb;
   let j;
   if (job.fake) j = FAKE;
   else {
-    try { j = await api('GET', '/api/job?id=' + job.id); }
-    catch (e) { badge(null); job = null; J = null; A.status(t('imp.lost', '取り込みの様子が分からなくなった（サーバーを起動し直した？）'), true); return; }
+    try { j = await askJob(jb.id, {mine}); if (!j) return; }   // 1〜数回の失敗ではやめない（store.js の ask）
+    catch (e) { LOST = true; badge(null); job = null; J = null; A.status(t('imp.lost', '取り込みの様子が分からなくなった（サーバーを起動し直した？）'), true); return; }
   }
   J = j;
-  badge(j);
-  const shown = $('impDlg').style.display === 'flex';
-  if (shown && !$('impSet').hidden) {
-    if (canSet(j)) miniView(j);
-    else {   // 最初の譜面を作り始めた・終わった・失敗した → 進み具合へ
-      show('run'); runView(j);
-      if (j.state === 'running') A.status(tf('imp.tooLate', 'もう最初の譜面を作り始めたので、基本設定は変えられない（できた後で上の「{btn}」の窓で変える）', {btn: BTN}));
-    }
-  } else if (shown && !$('impRun').hidden) runView(j);
+  try { paint(j); } catch (e) { console.error(e); }   // 描く所でつまずいても見張りは続ける
   if (job.fake) return;
   if (j.state === 'running') { timer = setTimeout(poll, 1000); return; }
   if (j.state === 'done') {
@@ -478,15 +523,26 @@ async function poll() {
     if ($('impDlg').style.display !== 'flex') { show('run'); runView(j); }
   }
 }
+function paint(j) {   // 聞いた様子を、上のボタンと出ている窓に
+  badge(j);
+  const shown = $('impDlg').style.display === 'flex';
+  if (shown && !$('impSet').hidden) {
+    if (canSet(j)) miniView(j);
+    else {   // 最初の譜面を作り始めた・終わった・失敗した → 進み具合へ
+      show('run'); runView(j);
+      if (j.state === 'running') A.status(tf('imp.tooLate', 'もう最初の譜面を作り始めたので、基本設定は変えられない（できた後で上の「{btn}」の窓で変える）', {btn: BTN}));
+    }
+  } else if (shown && !$('impRun').hidden) runView(j);
+}
 async function finish(song, j, quiet) {
-  const report = j && j.report, drift = j && j.tempo_drift;
+  const report = j && j.report, drift = j && j.tempo_drift, left = j && j.tempo_left;
   job = null; J = null; P = null;
   try { await A.loadSongs(); await A.openSong(song); }
   catch (e) { A.status(tf('imp.openFail', '取り込んだ曲を開けなかった: {err}', {err: e.message}), true); return; }
   close();
   // テンポが揺れている曲は、取り込みの窓を閉じていても報告の窓を出して頭に知らせる（見落とさない）
-  if ((report && !quiet) || drift) A.showReport(tf('imp.reportTitle', '「{song}」を取り込んだ（最初の譜面）', {song}),
-    (drift ? `<div class="impWarn bad">${driftText(drift)}</div>` : '') + (report ? A.reportHTML(report) : ''));
+  if ((report && !quiet) || drift || left) A.showReport(tf('imp.reportTitle', '「{song}」を取り込んだ（最初の譜面）', {song}),
+    (drift ? `<div class="impWarn bad">${driftText(drift)}</div>` : '') + (left ? `<div class="impWarn">${th('srv.import.tempoLeft', '途中でテンポが変わる曲です。確かめずに、一定のテンポで作りました。上の「BPM」のボタンから、揺れに合わせて作り直せます。')}</div>` : '') + (report ? A.reportHTML(report) : ''));
 }
 async function cancel() {
   if (!job || job.fake || !confirm(tf('imp.cancelAsk', '「{song}」の取り込みをやめますか？（済んだ段の結果は残り、次に同じ名前で取り込むと使い回す）', {song: job.song}))) return;
@@ -496,12 +552,12 @@ async function cancel() {
 
 // 確かめ用（見えない Edge）: 本物の取り込みをせず、作り物の取り込みで基本設定の窓を出す。#iwtest＝曲の解析の途中・
 // #iwtest=wait＝解析が済んで待っている（上のボタンが目立つ形）・#iwtest=ok＝少し後に「この設定で作る」を押して進み具合へ・
-// #iwtest=bg＝音を分けている間に曲の解析も裏で動いている（段の印が 2 つ ●・題名に段ごとの印）・&drift=7.4＝テンポが揺れている曲の知らせ。
+// &tempo＝途中でテンポが変わる曲の選び（作り物・音は鳴らない）・#iwtest=bg＝音を分けている間に曲の解析も裏で動いている（段の印が 2 つ ●・題名に段ごとの印）・&drift=7.4＝テンポが揺れている曲の知らせ。
 // 初めの値・決めた物は題名に（--dump-dom で読む）。サーバーには何も送らない（ブラウザに覚える初めの値だけは書く）
 function fakeTest(kind) {
   const now = Date.now() / 1000, at = kind === 'wait' ? 3 : kind === 'bg' ? 0 : 1;
   const log = kind === 'bg' ? ['== ' + STEP.sep, '$ python.exe separate.py …', '分ける準備（部品とモデル htdemucs_ft を読み込む）',
-                               '曲の全体を 8 回計算して平均する（4 つのモデル・それぞれ 2 回ずらして）',
+                               '曲の全体を 8 回計算する（4 つのモデル・それぞれ 2 回ずらして平均）',
                                '\r音を分ける 37%・残り約 0:24（8 回の計算のうち 2 回済み・3 回目 96%）\r音を分ける 38%・残り約 0:23（8 回の計算のうち 3 回済み）']
     : ['== ' + STEP.sep, tf('srv.import.stemsReuse', '分けた音がもうある（使い回す）: {name}', {name: 'こだま'}), '== ' + STEP.ana, '$ python.exe -m automap.analyze_song …'];
   if (at === 3) log.push('== ' + STEP.proj, '元のプロジェクト: こだま.nlmf（マーカー 14）', '== ' + WAIT, '基本設定（量と難しさ）を待っている（取り込みの窓で「この設定で作る」）');
@@ -509,6 +565,8 @@ function fakeTest(kind) {
   if (kind === 'bg') FAKE.bg = {[STEP.ana]: 'running'};
   const dm = location.hash.match(/&drift=([\d.]+)/);   // &drift=7.4＝テンポが揺れている曲の知らせ（基本設定の窓・=ok の後の進み具合）
   if (dm) FAKE.tempo_drift = +dm[1];
+  if (location.hash.includes('&tempo')) Object.assign(FAKE, {tempo_ask: true, tempo: {verdict: 'parts', flat: {bpm: 129, lead_ms: 293}, warp: {bpm: 128.8, lead_ms: 23, n: 22, lo: 121.7, hi: 134.3},
+    off: Array.from({length: 31}, (_, i) => [i * 8 + 4, Math.round(120 * Math.sin(i / 4) + 60 * Math.sin(i / 1.7))]), worst: [44, 179], rough: false, clicks: null}});
   job = {id: FAKE.id, song: FAKE.song, fake: true}; J = FAKE;
   badge(FAKE);
   openSettings(true).then(() => {
@@ -526,11 +584,7 @@ export function init(app) {
   $('importBtn').onclick = open;
   // 画面を開き直した時: 動いている取り込みがあれば、決めていなければ基本設定、決めていれば進み具合を出し直す
   (async () => {
-    try {
-      const js = await api('GET', '/api/jobs');
-      const j = js.find(q => q.kind === 'import');
-      if (j) { job = {id: j.id, song: j.song}; J = j; badge(j); if (needSet(j)) openSettings(true); else { show('run'); runView(j); } poll(); }
-    } catch (e) {}
+    try { await adopt(); } catch (e) {}
     // 確かめ用（見えない Edge）: #import=<音源の場所> で、その音源を読んで確かめる窓を出す（取り込みはしない）
     const m = location.hash.match(/^#import=(.+)$/);
     if (m && !job) { show('pick'); $('impPath').value = decodeURIComponent(m[1]); read(); }

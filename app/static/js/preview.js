@@ -7,7 +7,7 @@ import {P, now as mediaNow, sounding} from './player.js';
 // キー・'ノーツ'・'拍'）は日本語のまま（前の覚えを読む）＝見せる字だけ訳す。確かめ（#jdtest・#njtest）の出力・console の字は日本語のまま。
 import {t, tf, th, esc} from './i18n.js';
 
-const PV = {impl: null, kind: '', nlm: null, toMap: null, raf: 0};
+const PV = {impl: null, kind: '', nlm: null, toMap: null, raf: 0, bpm: 120, lead: 0};
 
 export async function init() {
   const box = $('pv');
@@ -98,7 +98,7 @@ export async function init() {
   $('pvClk').onchange = e => { CLICK.on = e.target.checked; lsSet('automap-sndon', CLICK.on); if (CLICK.on) { audio(); buildList(); } };   // 入れた時も今の曲の表を作り直す
   new ResizeObserver(() => PV.impl && PV.impl.resize()).observe($('pvView'));
   on('chart', proj => setMap(proj)); on('chart', () => buildList());   // emit('chart', .nlmf の中身) で別の案を 3D に（無ければ結果のファイル）
-  const loop = () => { if (PV.impl && S.D) { PV.impl.setTime(beatOf(S.t), P.playing); clickTick(); } PV.raf = requestAnimationFrame(loop); };
+  const loop = () => { if (PV.impl && S.D) { PV.impl.setTime((S.t + PV.lead) * PV.bpm / 60, P.playing); clickTick(); } PV.raf = requestAnimationFrame(loop); };
   loop();
 }
 // 見え方の設定（3D の中の左上・#pvOv）の置き方: 窓が低くて縦 1 列に入らない時は 2 列に（wide・それでも入らなければ中を送る）。
@@ -258,7 +258,7 @@ export async function setMap(given) {
       const proj = given || await api('GET', '/api/nlmf?file=' + encodeURIComponent(S.file));
       const key = S.D.key || 'expertplusstandard.dat';
       const m = PV.toMap(proj, {diff: key});
-      PV.impl.setMap(m);
+      PV.impl.setMap(m); PV.bpm = m.bpm; PV.lead = Math.max(0, m.lead);   // 3D の拍＝曲の BPM で数えた拍（テンポの変わる曲・目盛りの違う履歴の版も・nlmf-map.js）
       // ファイルのオフセットで見せる（前に NJS を変えて狙いの JD にしていたのを外す・JD の欄に打った時はその JD のまま）
       if (!JD.typed && PV.impl.setNjsOffset) PV.impl.setNjsOffset(m.njsOffset || 0);
       JD.diff = DIFF_OF[key.replace(/standard\.dat$/i, '').toLowerCase()] || 'ExpertPlus';
@@ -269,7 +269,8 @@ export async function setMap(given) {
       return;
     } catch (e) { console.warn('3D: .nlmf を読めなかった', e); }
   }
-  PV.impl.setMap({bpm: S.D.bpm, notes: S.D.notes.map(([, x, y, c, d, b]) => ({b, x, y, c, d}))});
+  PV.bpm = S.D.bpm; PV.lead = S.D.lead;
+  PV.impl.setMap({bpm: S.D.bpm, notes: S.D.notes.map(([at, x, y, c, d, b]) => ({b: S.D.tp ? (at + S.D.lead) * S.D.bpm / 60 : b, x, y, c, d}))});
   njRender();
 }
 
@@ -501,7 +502,7 @@ class Lite {
       else { g.beginPath(); g.arc(0, 0, w * 0.14, 0, 7); g.fill(); }
       g.restore();
     }
-    g.globalAlpha = 1; g.fillStyle = 'rgba(255,255,255,0.6)'; g.font = '11px sans-serif'; g.fillText(tf('pv.lite.at', '{at}・拍 {beat}', {at: fmt(now - S.D.lead), beat: this.b.toFixed(1)}), 8, H - 8);
+    g.globalAlpha = 1; g.fillStyle = 'rgba(255,255,255,0.6)'; g.font = '11px sans-serif'; g.fillText(tf('pv.lite.at', '{at}・拍 {beat}', {at: fmt(now - S.D.lead), beat: beatOf(now - S.D.lead).toFixed(1)}), 8, H - 8);
   }
 }
 

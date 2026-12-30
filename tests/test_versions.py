@@ -506,6 +506,32 @@ def test_pending_tells_the_make_change(app, monkeypatch):
                                     'now': 'ドラムの両手・くり返しのセット・両手も量に', 'part': None, 'marker': None}
 
 
+def test_pending_tells_swing_only_for_swung_songs(app, monkeypatch):
+    """打点の選び直し（--repick）は今ある曲の全部に知らせる・ハネた裏（--swing）はハネた曲だけの字（swung＝打点の控え onsets.json のドラム）"""
+    import library
+    from automap import make_mark, nlmf
+    server, V, p = app
+    _gen(server, V, p, 'j1', 1)
+    rp = V._report_path(p)
+    old, new = ['--drum-map', '--rep-sets'], ['--drum-map', '--rep-sets', '--repick', '--swing']
+    monkeypatch.setattr(library, 'melody_extra', lambda: new)
+    mark = lambda argv, **k: rp.write_text(make_mark.line(make_mark.of_argv(argv, **k)) + '\n', encoding='utf-8')  # noqa: E731
+    mark(old)
+    assert V.pending(p)['make']['now'] == 'ドラムの両手・くり返しのセット・両手も量に・打点の選び直し'
+    mark(new)
+    assert not V.swung(p) and V.pending(p)['make'] is None   # 控えが無い＝ハネていないとみる
+    pr = nlmf.load(p)
+    off = ((pr.get('graph') or {}).get('song') or {}).get('offset') or 0
+    beats = list(range(200)) + [b + 2 / 3 for b in range(80)]
+    d = server.CACHE / server.song_of(p)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / 'onsets.json').write_text(json.dumps({'key': {'bpm': float(pr['bpm']), 'lead_ms': round(-off * 1000) if off < 0 else 0},
+                                               'onsets': {'kick': [{'raw': b, 's': 1.0} for b in beats]}}), encoding='utf-8')
+    assert V.swung(p) and V.pending(p)['make']['now'].endswith('・打点の選び直し・ハネた裏')
+    mark(new, swing=True)
+    assert V.pending(p)['make'] is None
+
+
 def test_only_generate_keeps_outside_directives_pending(app):
     """区間だけ作り直した版には、作り直した区間の中の指示だけを効いた物として控える＝外で変えた指示は未反映のまま・次の全部の作り直しで
     「変わった所」に入る（前は今の作業ファイルをそのまま控え、外の指示が前の譜面に寄せられて効かないままだった）"""
@@ -545,3 +571,24 @@ def test_job_view_is_running_until_hooks_are_done():
     v = server.job_view({'id': 'x', 'state': 'done', 'finishing': True, 'proc': 1, 'cmd': []})
     assert v['state'] == 'running' and 'finishing' not in v and 'proc' not in v and 'cmd' not in v
     assert server.job_view({'id': 'x', 'state': 'done'})['state'] == 'done'
+
+
+def test_history_head_hides_developer_lines(app):
+    """要点には、細かい数の行（打点の選び直し --repick・ハネた曲 --swing）を出さない: 新しく控える版も、前に控えた一覧も。報告そのものは変えない"""
+    from automap import repick
+    server, versions, p = app[:3]
+    dev = repick.LINE + '歌の音符の直し まとめた 3・頭を直した 2・足した 1・打点 400 → 410（足し 20・抜き 10・境の倍 5.91）・同じ手の最短 0.171 秒'
+    md = '\n'.join(['# x', '- 打点 410（両手同時 50）・種 1・計算 3.0 秒・減点の合計 12.0', dev, repick.SWING_LINE + '裏を 1/3 拍の目盛りに置いた。',
+                    '- 前の譜面に寄せた: 打点 300', '| 振りの交互の崩れ | 0 | 1 |'])
+    want = ['打点 410（両手同時 50）・種 1', '前の譜面に寄せた: 打点 300', '振りの交互の崩れ 0']
+    assert versions._report_head(md) == want
+    e = versions.snapshot(p, 'generate', report=md, dedupe=False)
+    ix = versions.hist_dir(p) / 'index.json'
+    items = json.loads(ix.read_text(encoding='utf-8'))
+    items[-1]['head'] = [want[0], dev[2:]] + want[1:]   # 前の版のアプリが控えた形
+    ix.write_text(json.dumps(items, ensure_ascii=False), encoding='utf-8')
+    got = next(v for v in versions.list_versions(p)['versions'] if v['id'] == e['id'])
+    assert got['head'] == want and versions._read(versions._ver(p, e['id'], '.report.md')) == md
+    js = (ROOT / 'app' / 'static' / 'js' / 'main.js').read_text(encoding='utf-8')   # 結果の窓も同じ字で見分ける
+    rx = js.split('const DEV_LINE = /^- (')[1].split(')/;')[0].split('|')
+    assert [f'- {x}' for x in rx] == [repick.LINE[:-2], repick.SWING_LINE[:-2]]

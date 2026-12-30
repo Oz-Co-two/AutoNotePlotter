@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from automap import library_setting, nlmf
+from automap import regrid as RG
 from automap.i18n import T
 from names import rel_parts  # noqa: E402  （app/names.py）
 
@@ -113,28 +114,20 @@ def same_grid(a, b):
     return all(abs(x['beat'] - y['beat']) < 1e-6 and abs(x['bpm'] - y['bpm']) < 1e-6 for x, y in zip(a['parts'], b['parts']))
 
 
-def beat_at(tm, t):
-    """曲頭（拍 0）からの秒 → 拍（nlmf.TempoMap.sec の逆）"""
-    bb, bpm, tt = 0.0, tm.bpm, 0.0
-    for q in tm.parts:
-        t_next = tt + (q['beat'] - bb) * 60 / bpm
-        if t_next >= t:
-            break
-        tt, bb, bpm = t_next, q['beat'], q['bpm']
-    return bb + (t - tt) * bpm / 60
-
-
 def regrid_beat(b, src, cur):
     """読み込む物の拍 → 今の曲の拍（元の音源の同じ秒）。1/4 拍の近く（0.06 拍以内）なら 1/4 拍にそろえる"""
     t = nlmf.TempoMap(src['bpm'], src['parts']).sec(b) - src['lead']
-    x = beat_at(nlmf.TempoMap(cur['bpm'], cur['parts']), t + cur['lead'])
+    x = nlmf.TempoMap(cur['bpm'], cur['parts']).beat(t + cur['lead'])
     q = round(x * 4) / 4
     return q if abs(q - x) < 0.06 else round(x, 3)
 
 
 def regrid(w, src, cur):
-    """作業ファイルの形の拍を全部、今の曲の目盛りへ"""
+    """作業ファイルの形の拍を全部、今の曲の目盛りへ。テンポの変化が違う時（目盛りを替える前と後）は、拍の頭の物を一番近い拍の頭へ
+    （automap/regrid.py の edge＝一定の目盛りは途中から音とずれていて、秒のままだと半端な拍になる）"""
     f = lambda b: regrid_beat(float(b), src, cur)
+    if src['parts'] != cur['parts']:
+        f = RG.Mapper(nlmf.TempoMap(src['bpm'], src['parts']), src['lead'], nlmf.TempoMap(cur['bpm'], cur['parts']), cur['lead']).edge
     w = dict(w)
     w['ranges'] = [dict(r, b0=f(r['b0']), b1=f(r['b1'])) for r in w['ranges']]
     w['line'] = [dict(k, b=f(k['b'])) for k in w['line']]

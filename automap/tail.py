@@ -126,7 +126,7 @@ def state(proj, dur):
         segs, off0 = segs_of(proj, dur)
     except bs.BsExportError:
         return {'ok': False, 'on': False, 'cut': False, 'end': num(dur), 'fade': 0, 'full': num(dur)}
-    if proj.get('tempoParts') or not segs or not bs.song_node(proj) or not same_time(segs, off0):
+    if not segs or not bs.song_node(proj) or not same_time(segs, off0):
         return {'ok': False, 'on': False, 'cut': False, 'end': num(dur), 'fade': 0, 'full': num(dur)}
     lead, fade, cut = max(0, -off0), fade_of(proj), is_trimmed(segs, off0, dur)
     full = end_of(full_segs(segs, off0, dur)) - lead

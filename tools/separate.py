@@ -52,8 +52,8 @@ TEXT = {
     'sep.split.prep': ('分ける準備（部品とモデル {model} を読み込む）', 'Preparing to separate (loading the components and the model {model})'),
     'sep.split.fail': ('{i}/{n} {out} 失敗: {err}', '{i}/{n} {out} failed: {err}'),
     'sep.split.models': ('{n} つのモデル', '{n} models'),
-    'sep.split.shifts': ('それぞれ {n} 回ずらして', 'each shifted {n} times'),
-    'sep.split.runs': ('曲の全体を {runs} 回計算して平均する（{how}）', 'Computing the whole song {runs} times and averaging ({how})'),
+    'sep.split.shifts': ('それぞれ {n} 回ずらして平均', 'each averaged over {n} shifts'),
+    'sep.split.runs': ('曲の全体を {runs} 回計算する（{how}）', 'Computing the whole song {runs} times ({how})'),
     'sep.split.once': ('曲の全体を 1 回計算する', 'Computing the whole song once'),
     'sep.split.few': ('残りわずか', 'almost done'),
     'sep.split.left': ('残り約 {t}', 'about {t} left'),
@@ -68,8 +68,8 @@ TEXT = {
     'sep.split.write': ('分けた音を書いている（歌・ドラム・ベース・その他）', 'Writing the separated stems (vocals, drums, bass, other)'),
     'sep.split.sep': ('・', ', '),
     'sep.split.hList': ('1行に「音源<TAB>出力のフォルダ」の一覧（まとめて分ける）', 'list with one "audio<TAB>output folder" per line (separate them all)'),
-    'sep.split.hModel': ('htdemucs_ft（4つのモデルの平均・既定）／htdemucs（速い）', 'htdemucs_ft (average of 4 models, default) / htdemucs (faster)'),
-    'sep.split.hShifts': ('少しずつずらして平均する回数（多いほど良く遅い）', 'number of shifted runs to average (more is better but slower)'),
+    'sep.split.hModel': ('htdemucs_ft（音ごとに専門のモデル・合わせて 4 つ・既定）／htdemucs（モデル 1 つ・速い）', 'htdemucs_ft (4 models, one specialized for each stem, default) / htdemucs (1 model, faster)'),
+    'sep.split.hShifts': ('少しずつずらして平均する回数（多いほど良く遅い・0＝ずらさず 1 回）', 'number of shifted runs to average (more is better but slower; 0 = one run without a shift)'),
 }
 _HOLE = re.compile(r'\{([A-Za-z0-9_]+)\}')
 
@@ -104,13 +104,15 @@ def main(argv=None):
     p.add_argument('--shifts', type=int, default=2, help=_t('sep.split.hShifts'))
     p.add_argument('--out')
     a = p.parse_args(argv)
+    load = a.model   # hf://htdemucs＝Hugging Face の置き場だけから読む（Demucs が前の置き場へ取りに行かない）。記録と separate.json には名前だけ
+    a.model = a.model.removeprefix('hf://')
     print(_t('sep.split.prep', model=a.model), flush=True)
     import torch
     from demucs.api import Separator
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     if a.list:
         jobs = [ln.split('\t') for ln in Path(a.list).read_text(encoding='utf-8').splitlines() if '\t' in ln]
-        sep = Separator(model=a.model, device=dev, shifts=a.shifts, progress=False)
+        sep = Separator(model=load, device=dev, shifts=a.shifts, progress=False)
         for i, (src, out) in enumerate(jobs):
             if (Path(out) / 'separate.json').exists():
                 continue
@@ -123,7 +125,7 @@ def main(argv=None):
     src = Path(a.audio)
     out = Path(a.out) if a.out else ROOT / 'cache' / src.stem
     prog = Progress(a.shifts)   # Demucs の棒（progress=True）は計算の回ごとに 0→100% をくり返すので使わない
-    sep = Separator(model=a.model, device=dev, shifts=a.shifts, progress=False, callback=prog)
+    sep = Separator(model=load, device=dev, shifts=a.shifts, progress=False, callback=prog)
     print(json.dumps(one(sep, src, out, a, dev, prog), ensure_ascii=False))
 
 
@@ -135,7 +137,8 @@ def _mmss(s):
 class Progress:
     """音を分ける計算の全体の進み具合を 1 行で（Demucs の Separator の callback・2026-11-11 利用者「何度も 100% になったり残りが何度も
     0 秒になるのがわかりにくい・全体の進み具合が見えればよい・個別の計算は括弧書きで、全体のうちの何個が終わったか」）。
-    htdemucs_ft は 4 つのモデルの平均で、モデルごとに shifts 回ずらして曲の全体を計算する（4 × 2＝8 回・CPU の shifts 1 は 4 回）。
+    htdemucs_ft は音ごとに専門のモデルが 1 つずつ（合わせて 4 つ・答えはその音のモデルの物だけを使う）で、モデルごとに shifts 回ずらして曲の全体を
+    計算し、ずらした分を平均する（4 × 2＝8 回・CPU の shifts 1 は 4 回・htdemucs の shifts 0 は 1 回）。
     Demucs の棒（tqdm）は 1 回ごとに 0→100% になり、そのたびに残りが 0 になっていた。
     → 「音を分ける 38%・残り約 0:35（8 回の計算のうち 3 回済み・4 回目 60%）」を \\r で同じ行に書き直す（取り込みの記録は行ごとに最後の
     物だけ残す＝app/importer.py の _collapse・画面は今の段の最後の行を出す＝importer.js の lastLine）。全体の割合＝(済んだ回＋今の回の

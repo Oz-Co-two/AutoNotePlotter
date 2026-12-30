@@ -220,7 +220,7 @@ function hover(tm) {
     out.push('  ' + tf('ck.hit3', '3振りの並びが出る割合 {p}', {p: pct(L.hit3)}));
     out.push('  ' + tf('ck.med', 'よくある度（並びが出る曲の割合の中央値）4振り {m4}{rq}・3振り {m3}', {m4: pct1(L.med4), rq: rq(ref && ref.med4), m3: pct1(L.med3)}));
     if (L.rare.length) out.push('  ' + tf('ck.rare', '人の譜面にほぼ無い並び（右手の形・列と段）: {list}', {list: L.rare.map(q => tf('ck.rareItem', '{time} {seq}（{n} 曲）',
-      {time: fmt(q.b * 60 / S.D.bpm - S.D.lead), seq: q.seq, n: q.songs})).join(t('ck.slash', '／'))}));
+      {time: fmt(timeOf(q.b)), seq: q.seq, n: q.songs})).join(t('ck.slash', '／'))}));
   }
   if (lib.note) out.push('  ' + lib.note);
   out.push('', t('ck.simHead', '■ 曲の中での似かた（3振りの並びの重なり）'));

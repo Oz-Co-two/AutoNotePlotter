@@ -300,7 +300,7 @@ export async function selfTest(arg) {
     P.on[1] = true; player.applyOn();
     key('Escape'); chk('Esc で閉じる・結果のファイルは変わらない', !DG.ctl && !(await get()).on);
     // 詰める
-    const px = () => { const c = $('ovw'), k = c.width / c.clientWidth, x = gut + (dur - 0.3) / dur * (c.clientWidth - gut - 8); return [...c.getContext('2d').getImageData(Math.round(x * k), Math.round(3 * k), 1, 1).data].slice(0, 3); };
+    const px = () => { const c = $('ovw'), k = c.width / c.clientWidth, x = gut + (dur - 0.3 + 3) / (dur + 6) * ($('lanes').clientWidth - gut - 8); return [...c.getContext('2d').getImageData(Math.round(x * k), Math.round(3 * k), 1, 1).data].slice(0, 3); };
     tl.showRange(0, dur, false); const px0 = px(), lanes = () => { const c = $('lanes'), k = c.width / c.clientWidth; return c.getContext('2d').getImageData(c.width - Math.round(30 * k), 0, Math.round(16 * k), c.height).data.reduce((a, v, i) => i % 4 === 3 ? a : a + v, 0); }, ln0 = lanes();
     await show(); set('tailSec', fmtSec(typed)); set('tailFadeSl', 1); key('Enter', 'Enter', $('tailSec')); chk('秒の欄の Enter は値の確定だけ（閉じない）', !!DG.ctl); key('Enter');
     chk('Enter で詰めて閉じる', await until(() => !DG.ctl, 8000));

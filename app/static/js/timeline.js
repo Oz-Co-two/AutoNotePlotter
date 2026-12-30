@@ -4,7 +4,7 @@
 // Alt で拍の頭・Shift で足す）。クリック＝そこへ移る。量のラインはキーフレーム（ダブルクリックで点・ドラッグで動かす・右クリックで切り替え／消す）。
 // 意思入れの帯は上下 2 段（上＝ふつうの指示・下＝同じ振りの回）。指示の端をドラッグ＝長さを変える・真ん中をドラッグ＝動かす（拍の頭にそろう・
 // Alt で小節の頭・同じ段のほかの指示には重ならない所で止まる・2026-11-23 利用者）。クリック＝直す。
-import {S, $, css, fmt, SIGN, beatOf, timeOf, BEATS, barIdx, barEndBeat, nearestBar, on, emit, commit, takeSnap, newId, UI, motifForms, formColor, formLabel, formRuns, formDiff, formDeleteItems, DIFF_TEXT, locked, lsGet, lsSet, undo,
+import {S, $, css, fmt, SIGN, beatOf, timeOf, bpmAt, tempo, BEATS, barIdx, barEndBeat, nearestBar, on, emit, commit, takeSnap, newId, UI, motifForms, formColor, formLabel, formRuns, formDiff, formDeleteItems, DIFF_TEXT, locked, lsGet, lsSet, undo,
         sourceText, layerOf, overlapIds, rangeText, setWork, rareText, droppedText, shortOf, shortText} from './store.js';
 import {P, STEM, seek, busyPlaying} from './player.js';
 import {t, tf} from './i18n.js';
@@ -35,7 +35,7 @@ const LINE_LO = 0.5, LINE_HI = 2.0;   // 量のラインの範囲（2026-11-08 �
 function lanes() {
   const D = S.D, L = [];
   const u = UI.s, group = (g, items) => { L.push({head: true, g, n: g, h: Math.round(20 * u)}); if (OPEN[g]) items.forEach(([n, h, f]) => L.push({g, n, h: Math.round(h * u), f})); };
-  group('編集', [['区間', 22, laneSec], ['流れの表', 22, laneBlocks], ['意思入れ', 40, laneIntent], ['量のライン', 96, laneLine], ['作った譜面', 72 + CHART_FOOT, laneChart]]);
+  group('編集', [...(D.tp && D.tp.length ? [['テンポ', 26, laneTempo]] : []), ['区間', 22, laneSec], ['流れの表', 22, laneBlocks], ['意思入れ', 40, laneIntent], ['量のライン', 96, laneLine], ['作った譜面', 72 + CHART_FOOT, laneChart]]);
   group('解析', [['くり返し伴奏', 16, laneLab('acc')], ['くり返し歌', 16, laneLab('mel')], ['調のずれ', 14, laneShift], ['ドラムの勢い', 26, laneDrumPow],
     ['途切れ', 14, laneBreak], ['歌の広がり', 22, laneBarV('width', -32, -6, '--voc')], ['楽器の多さ', 22, laneBarV('bands', 12, 23, '--oth')],
     ['旋律楽器', 18, laneLead], ['歌の高さ', 70, laneVoc], ['歌の大きさ', 28, laneEnv('vocals')], ['ドラム打点', 42, laneDrum],
@@ -52,6 +52,7 @@ function lanes() {
 // addOverlay・openGroup）。画面に描く時だけ laneName・groupName で訳す。言語は起動の間は変わらない（切り替えは読み込み直し）＝1 回だけ作って覚える
 let LANE_TIP_ = null;
 const LANE_TIP = () => LANE_TIP_ || (LANE_TIP_ = {
+  テンポ: t('tl.tip.tempo', '曲のテンポの変わり方（テンポの揺れに合わせた曲だけに出る）。数字＝その所からの BPM・縦の線＝変わる所・橙の線＝高いほど速い。替える・一定に戻すのは、上の「BPM」のボタン'),
   区間: t('tl.tip.sec', '区間（結果のファイルのマーカー＝NLM で直せる）。名前の後ろの ドラム・歌・ここから はマーカーの書き込み（ドラム・歌は名前をそれだけにするか、空白で区切る＝「ドラムソロ」は区間の名前）・※ は人のコメント（★・静 は名前から読み飛ばすが、2026-11-28 から効かない）'),
   流れの表: t('tl.tip.blocks', "曲の流れの表のまとまり: 記号（同じ記号＝同じ音楽のくり返し・' 付き＝似ているが少し違う）＋盛り上がりの段階 0〜3（明るいほど高い）。クリック＝そのまとまりを選ぶ・ダブルクリック＝同じ記号のまとまり（' 付きも）を全部選ぶ"),
   意思入れ: t('tl.tip.intent', '付けた指示の区間。上の段＝ふつうの指示（橙＝指示・青＝案だけ・灰＝休み／そのまま残す／除いた指示だけ・形の色＝同じ振りの回の中に付けた指示）・下の段＝同じ振りの回（形ごとの色）。ふつうの指示どうし・同じ振りどうしは重ねられない（赤い点線＝前に重ねて付けた指示）。クリック＝直す・端をドラッグ＝長さを変える・真ん中をドラッグ＝動かす（拍の頭にそろう・Alt で小節の頭）・右クリック＝直す／消す'),
@@ -74,6 +75,7 @@ const LANE_TIP = () => LANE_TIP_ || (LANE_TIP_ = {
 });
 let LANE_NAME_ = null;
 const LANE_NAME = () => LANE_NAME_ || (LANE_NAME_ = {
+  テンポ: t('tl.lane.tempo', 'テンポ'),
   区間: t('tl.lane.sec', '区間'), 流れの表: t('tl.lane.blocks', '流れの表'), 意思入れ: t('tl.lane.intent', '意思入れ'), 量のライン: t('tl.lane.line', '量のライン'),
   作った譜面: t('tl.lane.chart', '作った譜面'), くり返し伴奏: t('tl.lane.acc', 'くり返し伴奏'), くり返し歌: t('tl.lane.mel', 'くり返し歌'), 調のずれ: t('tl.lane.shift', '調のずれ'),
   ドラムの勢い: t('tl.lane.drumPow', 'ドラムの勢い'), 途切れ: t('tl.lane.break', '途切れ'), 歌の広がり: t('tl.lane.width', '歌の広がり'), 楽器の多さ: t('tl.lane.bands', '楽器の多さ'),
@@ -160,7 +162,7 @@ export function draw() {
 }
 function drawGrid(g, h, x0 = GUT) {
   const b0 = Math.ceil(beatOf(V.t0)), b1 = Math.floor(beatOf(V.t0 + V.span)), bars = new Set(BEATS());
-  const pxBeat = (W() - GUT) / V.span * 60 / S.D.bpm;
+  const pxBeat = (W() - GUT) / V.span * 60 / bpmAt((b0 + b1) / 2);
   const dpr = DPR(), q = pxSec(), lw = Math.max(1, Math.round(dpr));
   for (let b = b0; b <= b1; b++) {
     const bar = bars.has(b); if (!bar && pxBeat < 7) continue;
@@ -173,7 +175,7 @@ function drawGrid(g, h, x0 = GUT) {
 function drawRuler() {
   const [g, w, h] = setup($('ruler'));
   g.fillStyle = css('--panel'); g.fillRect(0, 0, w, h);
-  const B = BEATS(), pxBar = (W() - GUT) / V.span * 240 / S.D.bpm, every = pxBar > 60 ? 1 : pxBar > 30 ? 2 : pxBar > 14 ? 4 : 8;
+  const B = BEATS(), pxBar = (W() - GUT) / V.span * 240 / bpmAt(beatOf(V.t0 + V.span / 2)), every = pxBar > 60 ? 1 : pxBar > 30 ? 2 : pxBar > 14 ? 4 : 8;
   g.font = F(11); g.textBaseline = 'top';
   B.forEach((b, i) => {
     const x = X(timeOf(b)); if (x < GUT - 1 || x > w) return;
@@ -250,10 +252,13 @@ function tailShade(g, w, h) {
   if (X(c) >= GUT) { g.fillStyle = css('--cut'); g.fillRect(x0, 0, Math.max(1, Math.round(1.5 * dpr)), h * dpr); }
   g.restore();
 }
+// 下の「全体」の帯の位置: 上の帯を一番引いた時（clampView の −3 秒〜曲の終わり＋3 秒・幅も上の帯と同じ）と同じ所に来る＝再生の線・区間が上下でそろう
+// （2026-12-30 利用者「オレンジのラインがずれてる」・前は曲の頭〜終わりで、引いて見ると少しだけずれた）
+const ovX = tm => GUT + (tm + 3) / (S.D.dur + 6) * (W() - GUT - 8), ovT = x => (x - GUT) / (W() - GUT - 8) * (S.D.dur + 6) - 3;
 function drawOverview() {
   const [g, w, h] = setup($('ovw'));
   g.fillStyle = css('--panel'); g.fillRect(0, 0, w, h);
-  const dur = S.D.dur, OX = tm => GUT + tm / dur * (w - GUT - 8);
+  const OX = ovX;
   secs().forEach(s => { g.fillStyle = secCol(s.name) + '88'; g.fillRect(OX(s.t), h * 0.08, Math.max(1, OX(s.t1) - OX(s.t)), h * 0.3); });
   g.fillStyle = css('--textmute');
   S.D.notes.forEach(([tm, , , c]) => { g.fillStyle = c === 0 ? css('--red') : css('--blue'); g.fillRect(OX(tm), h * (c === 0 ? 0.44 : 0.6), 1, h * 0.13); });
@@ -281,6 +286,27 @@ export function secCol(n) { if (!(n in SECCOL)) SECCOL[n] = PAL[Object.keys(SECC
 function text(g, s, x, y, col, size = 11) { g.fillStyle = col; g.font = F(size); g.fillText(s, x, y); }
 // マーカーの人のコメント（頭が「※」か「//」＝automap/namewords.is_comment と同じ決まり・書き込みの字は songdata が rhythm.parse_marker で分けた物）
 const isComment = x => x.startsWith('※') || x.normalize('NFKC').trim().startsWith('//');
+// テンポの変わる曲だけの帯（2026-12-30 利用者「BPM が分かれている所が分からない」）: 変わる所の縦の線・その所からの BPM（入る所だけ）・速さの線
+function tempoSegs() {   // → [始まりの秒, 終わりの秒, BPM]…（store.js の TempoMap の区分・同じ BPM が続く所はまとめる・無音追加より前は曲の頭から）
+  const m = tempo(), out = [];
+  m.v.forEach((v, i) => { const a = timeOf(m.b[i]), b = i + 1 < m.b.length ? timeOf(m.b[i + 1]) : S.D.dur, l = out[out.length - 1];
+    if (b - a < 1e-6) return; if (l && l[2] === v) l[1] = b; else out.push([a, b, v]); });
+  return out;
+}
+const bpmText = v => (Math.round(v * 10) / 10).toString();
+function laneTempo(g, X, y, h, t0, t1) {
+  const L = tempoSegs(), lo = Math.min(...L.map(s => s[2])), hi = Math.max(...L.map(s => s[2]));
+  const Y = v => y + h - 3 - (hi > lo ? (v - lo) / (hi - lo) : 0.5) * (h - 6);
+  g.textBaseline = 'top'; let free = -1e9;   // free＝前の数字の右の端（重なる数字は出さない）
+  L.forEach(([a, b, v], i) => { if (b < t0 || a > t1) return; const x0 = X(a), x1 = X(b);
+    if (i % 2) { g.fillStyle = css('--grid'); g.fillRect(x0, y, x1 - x0, h); }
+    g.fillStyle = css('--accent2'); g.globalAlpha = 0.55; g.fillRect(x0, Y(v) - 1, x1 - x0, 2); g.globalAlpha = 1;
+    if (i) { g.fillStyle = css('--accent2'); g.fillRect(x0, y, 1, h); } });
+  L.forEach(([a, b, v]) => { if (b < t0 || a > t1) return; g.font = F(11); const s = bpmText(v), w = g.measureText(s).width, x = Math.max(X(a), GUT) + 4;
+    if (x < free || x + w + 2 > X(b)) return;
+    g.fillStyle = css('--panel'); g.fillRect(x - 2, y + h / 2 - 7 * UI.s, w + 4, 14 * UI.s); text(g, s, x, y + h / 2 - 6 * UI.s, css('--text'), 11); free = x + w + 5; });
+  g.textBaseline = 'alphabetic';
+}
 function laneSec(g, X, y, h) {
   secs().forEach(s => { const x0 = X(s.t), x1 = X(s.t1);
     g.fillStyle = secCol(s.name) + '40'; g.fillRect(x0, y, x1 - x0, h); g.fillStyle = secCol(s.name); g.fillRect(x0, y, 2, h);
@@ -289,7 +315,7 @@ function laneSec(g, X, y, h) {
 }
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 const labName = l => l < 0 ? '' : LETTERS[l % 52] + (l >= 52 ? Math.floor(l / 52) + 1 : '');
-const barT = i => S.D.mus.bars[i], barEnd = i => i + 1 < S.D.mus.bars.length ? S.D.mus.bars[i + 1] : S.D.mus.bars[i] + 240 / S.D.bpm;
+const barT = i => S.D.mus.bars[i], barEnd = i => i + 1 < S.D.mus.bars.length ? S.D.mus.bars[i + 1] : S.D.mus.bars[i] + 240 / bpmAt(BEATS()[i]);
 function laneLab(k) { return (g, X, y, h) => { g.textBaseline = 'middle';
   S.D.mus.lab[k].forEach((l, i) => { if (l < 0) return; const x0 = X(barT(i)), x1 = X(barEnd(i));
     g.fillStyle = 'hsl(' + ((l * 137.508) % 360) + ',55%,48%)'; g.fillRect(x0, y + 1, Math.max(1, x1 - x0 - 1), h - 2);
@@ -716,7 +742,7 @@ export function init() {
   window.addEventListener('mouseup', () => { scrub = false; });
   const ov = $('ovw');
   let ovDrag = false;
-  const ovMove = e => { const {x} = posIn(ov, e), w = ov.clientWidth; const tm = (x - GUT) / (w - GUT - 8) * S.D.dur; V.t0 = tm - V.span / 2; clampView(); draw(); };
+  const ovMove = e => { const tm = ovT(posIn(ov, e).x); V.t0 = tm - V.span / 2; clampView(); draw(); };
   ov.addEventListener('mousedown', e => { if (!S.D || posIn(ov, e).x < GUT) return; ovDrag = true; ovMove(e); });
   window.addEventListener('mousemove', e => { if (ovDrag) ovMove(e); });
   window.addEventListener('mouseup', () => { ovDrag = false; });

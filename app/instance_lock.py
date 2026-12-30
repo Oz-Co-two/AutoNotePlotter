@@ -13,7 +13,8 @@
   port（待ち始めたら）}。2 つ目の起動が読む（鍵は先の 1 バイトだけ＝頭は読める）。
 - 強制終了の直後は、プロセスが終わった（WaitForExit が戻った）後も鍵が数 ms 残る（測った・ふつうに終わった時はすぐ外れる）。
   持ち主がもう居ない・まだ中身を書いていない間は STALE_WAIT 秒まで取り直し、それでも取れなければ守りなしで動く（'off'）＝
-  「前に落ちた時の鍵が残って起動できない」は起きない。鍵の置き場を作れない・鍵の仕組みが無い時も 'off'（今までどおり動く）。
+  「前に落ちた時の鍵が残って起動できない」は起きない。前の持ち主が外してファイルを消す瞬間は開くのも断られるので、OPEN_WAIT 秒まで
+  開き直す。鍵の置き場を作れない・鍵の仕組みが無い時も 'off'（今までどおり動く）。
 - 抜け道（開発・テスト用・使う人向けの説明には出さない）: 環境変数 AUTOMAP_MULTI=1 で守りを切る（取らない・見ない）。
   確かめ用: AUTOMAP_SINGLE_QUIET=1 で 2 つ目の起動の知らせの窓を出さない（記録だけ・desktop.py）。
 標準の部品だけ（起動を遅くしない）。
@@ -46,6 +47,7 @@ QUIET_ENV = 'AUTOMAP_SINGLE_QUIET'   # =1 で 2 つ目の起動の知らせの�
 LOCK_AT = 1 << 20      # 鍵を掛ける所（中身より先＝ほかのプロセスが頭を読める）
 INFO_SIZE = 2048       # 中身の大きさ（空白で埋める＝書き直しても大きさが変わらない）
 STALE_WAIT = 5.0       # 持ち主が分からない・もう居ない時に取り直す長さ（秒）
+OPEN_WAIT = 1.0        # 鍵のファイルを開くのを断られた時（消えかけ・ほかが触っている瞬間）に開き直す長さ（秒）
 POLL = 0.2
 WIN = sys.platform == 'win32'
 
@@ -167,12 +169,25 @@ def read_info(path, tries=10):
     return None
 
 
+def _open(path):
+    """鍵のファイルを開く（無ければ作る）→ 口。前の持ち主が消している瞬間は PermissionError になり、すぐ直る（Windows）＝OPEN_WAIT 秒まで
+    開き直す。すぐ「守りなし」にすると、入れ替わりの瞬間に起動したアプリが鍵を持たずに動き、次の起動と 2 つ並ぶ"""
+    t0 = time.monotonic()
+    while True:
+        try:
+            return os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOINHERIT', 0), 0o600)
+        except PermissionError:
+            if time.monotonic() - t0 >= OPEN_WAIT:
+                raise
+        time.sleep(0.01)
+
+
 def try_lock(kind, cfg=None):
-    """1 回だけ試す → Claim（待たない）"""
+    """1 回だけ試す → Claim（鍵が空くのは待たない・ファイルを開き直すのだけ OPEN_WAIT 秒まで）"""
     path = lock_path(cfg)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOINHERIT', 0), 0o600)
+        fd = _open(path)
     except OSError as e:
         return Claim('off', why=f'鍵のファイルを開けない（{path}: {e}）')
     try:

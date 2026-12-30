@@ -14,6 +14,12 @@ sys.path.insert(0, str(ROOT / 'app'))
 from automap import config  # noqa: E402
 
 
+def _light(pack):
+    import setup
+    m = setup._sep_mod()
+    return m.light_dir(pack) / m.LIGHT_FILES[1]['file']
+
+
 def _work(tmp):
     """作り物の作業フォルダ: 結果のファイル 2 つ（アプリの書いたまま・NLM で直した）・分けた音・音を分ける部品"""
     import server   # noqa: F401  （cli の _state_path・_sha）
@@ -32,6 +38,9 @@ def _work(tmp):
             sp.write_text(json.dumps({'sha256': cli._sha(p)}), encoding='utf-8')
     (w / 'parts' / 'separate').mkdir(parents=True)
     (w / 'parts' / 'separate' / 'state.json').write_text(json.dumps({'dir': str(w / 'parts' / 'separate')}), encoding='utf-8')
+    light = _light(w / 'parts' / 'separate')   # 音の分け方「速い」のモデル（app/seplight.py）はパックの中＝一緒に動く
+    light.parent.mkdir(parents=True)
+    light.write_bytes(b'm')
     (w / 'cache' / '曲' / 'big.bin').write_bytes(b'\0' * 50000)
     return w, cli
 
@@ -63,6 +72,7 @@ def C(tmp_path, monkeypatch):
 
 
 def _check_moved(C, new):
+    assert _light(new / 'parts' / 'separate').read_bytes() == b'm'
     cli = C.cli
     assert not C.w.exists()
     a, b = new / 'out' / 'A.intent-s1.nlmf', new / 'out' / 'B.intent-s1.nlmf'
@@ -120,7 +130,7 @@ def _pack(C):
     d = C.w / 'parts' / 'separate'
     (d / 'python').mkdir(parents=True, exist_ok=True)
     (d / 'python' / 'python.exe').write_bytes(b'')
-    (d / 'hf' / 'hub').mkdir(parents=True)
+    (d / 'hf' / 'hub').mkdir(parents=True, exist_ok=True)
     (d / 'hf' / 'hub' / 'w.bin').write_bytes(b'w' * 100)
     si._write_json(d / 'installed.json', {'format': si.PACK_FORMAT, 'lock': si.LOCK_ID, 'variant': 'cpu'})
     si.write_pointer(setup.shared_dir(), d, 'nlm', 'cpu')

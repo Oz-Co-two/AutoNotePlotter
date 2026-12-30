@@ -295,7 +295,7 @@ def test_tempo_drift_note(tmp_path, pct, warn):
         r = importer.tempo_drift_note(job, path)
         if warn:
             assert r == job['tempo_drift'] == 7.4
-            assert job['log'].startswith('⚠ テンポが揺れている曲です（区間ごとのテンポの幅 7.4%') and 'ノーツが音と合わなくなります' in job['log']
+            assert job['log'].startswith('⚠ テンポが揺れている曲です（区間ごとのテンポの幅 7.4%') and 'ノーツが音と合わなくなることがあります' in job['log']
         else:
             assert r is None and 'tempo_drift' not in job and job['log'] == ''
     assert importer.tempo_drift_note({'log': ''}, tmp_path / '無い.json') is None

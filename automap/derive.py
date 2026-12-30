@@ -56,6 +56,15 @@ def min_gap(base, target):
     return round(MIN_GAP * max(1.0, human_rel(base, target, 'fast')), 3)
 
 
+FAST_RUN = {'Expert': 2, 'ExpertPlus': 3}   # 量を増やした派生で、1/4 拍（ハネた曲は 1/3 拍）を同じ手で続けてよい打数。人の譜面の速い方から 1 割が
+# 0.21 秒（repick.GAP）より短い 2 つだけ＝Easy〜Hard（0.28 秒〜）は増やしても許さない
+
+
+def fast_run(target, ratio):
+    """派生 target を基準の ratio 倍で作る時、足した打点の所で細かい目盛りを同じ手で続けてよい打数（1＝許さない・repick.loosen）"""
+    return FAST_RUN.get(diffs.name_of(target), 1) if ratio > 1 + 1e-6 else 1
+
+
 def swings(notes, tempo, slider_sec=SLIDER_SEC):
     """ノーツ → {拍（4 桁に丸め）: {手: (x, y, d)}}（赤青だけ。同じ色が slider_sec 秒以内に続く物＝スライダーの後ろ・重なりは1つの振り）"""
     by, last = {}, {}

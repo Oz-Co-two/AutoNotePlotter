@@ -131,6 +131,26 @@ def test_wait_until_ready(lad, monkeypatch):
     c.held.release()
 
 
+def test_open_refused_for_a_moment(lad, monkeypatch):
+    """前の持ち主がファイルを消している瞬間（開くのを断られる）は開き直して取る・ずっと断られる時は OPEN_WAIT で切って守りなし"""
+    real, left = os.open, [3]
+
+    def refuse(path, *a, **k):
+        if str(path).endswith('.lock') and left[0] > 0:
+            left[0] -= 1
+            raise PermissionError(13, 'Permission denied', str(path))
+        return real(path, *a, **k)
+    monkeypatch.setattr(IL.os, 'open', refuse)
+    c = IL.claim('browser')
+    assert c.state == 'mine' and left[0] == 0
+    c.held.release()
+    monkeypatch.setattr(IL, 'OPEN_WAIT', 0.1)
+    left[0] = 10 ** 9
+    t = time.monotonic()
+    c = IL.claim('browser')
+    assert c.state == 'off' and '開けない' in c.why and time.monotonic() - t < 5
+
+
 def _hold(lad, mode):
     p = subprocess.Popen([sys.executable, '-c', HOLD, str(ROOT / 'app'), str(lad / 'config.json'), mode],
                          stdout=subprocess.PIPE, text=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE='1'))

@@ -30,7 +30,7 @@ import re
 import time
 from pathlib import Path
 
-from automap import lazy
+from automap import lazy, nlmf
 from automap.i18n import T
 SC = lazy.Module('automap.section_check')   # numpy を読むので点検する時に読む（アプリの起動を速く・2026-11-09・automap/lazy.py）
 # 報告の決めの表の読み方は作る側と同じ物（compose が前の版の決めを引き継ぐ時にも読む）
@@ -56,13 +56,13 @@ def compute(ctx, file, notes=None, library=..., wait=6.0):
     from automap import library_setting as LS
     f, label = _filters(LS.place_tough(ctx.load_work(p)))   # library（前の曲のライブラリの設定）は 2026-11-28 から受けても使わない
     idx, state, err = SC.index_for(f, wait=float(wait))
-    bpm, lead = float(d['bpm']), float(d['lead'])
-    end = (float(d['dur']) + lead) * bpm / 60
+    bpm, lead, tm = float(d['bpm']), float(d['lead']), nlmf.tempo_key(d['bpm'], d.get('tp'))
+    end = tm.beat(float(d['dur']) + lead)
     secs = SC.sections_of(d['marks'], end)
     blocks = [(b[5], b[6], b[3]) for b in d.get('blocks') or []]
     ns = [(n[5], n[3], n[1], n[2], n[4]) for n in notes if len(n) >= 6]
-    res = SC.check(ns, secs, bpm, blocks, idx)
-    sec = lambda b: round(b * 60 / bpm - lead, 3)
+    res = SC.check(ns, secs, bpm, blocks, idx, tempo=tm)
+    sec = lambda b: round(tm.sec(b) - lead, 3)
     for s in res:
         s['t0'], s['t1'] = sec(s['b0']), sec(s['b1'])
     lib = {'state': state, 'filters': f, 'label': label, 'own': True, 'note': '', 'error': err}

@@ -417,13 +417,13 @@ def chart(src, diff=None):
     diff＝見る難易度（無ければファイルの基準の難易度＝file_diff）。答えに diff（名前）・key・base（基準）・diffs（ある難易度の一覧）・
     tail（曲の終わりを詰めてあるか＝automap/tail.state・元の音源の秒・分けた音の長さが分からなければ None）"""
     proj = nlmf.load(src)
-    bpm = float(proj['bpm'])
+    tempo = nlmf.tempo_of(proj)
     off = ((proj.get('graph') or {}).get('song') or {}).get('offset') or 0
     lead = -off if off < 0 else 0.0
     base = file_diff(src)
     d = diffs.name_of(diff) if diff else base
     dk = diff_key_in(proj, d, T('srv.server.mapFile', '譜面のファイル') if diff else T('srv.server.mapFileBase', '譜面のファイル（基準の難易度）'))
-    sec = lambda b: round(b * 60 / bpm - lead, 4)
+    sec = lambda b: round(tempo.sec(b) - lead, 4)
     notes = [[sec(n['beat']), n['x'], n['y'], n['c'], n['d'], round(n['beat'], 4)] for n in nlmf.clip_notes(proj, dk)]
     as_written = src.exists() and not cli._edited_since_written(src)
     cls, new_fmt, lane = nlmf.classify(proj, dk, as_written)
@@ -438,7 +438,7 @@ def chart(src, diff=None):
     holes, secs_ = [], song_seconds(src)
     if lane is not None and new_fmt:
         if secs_:   # 曲の終わり（作り直しと同じ＝分けた音の長さ＋無音追加を4拍にそろえる・曲の終わりを詰めてあっても元の長さのまま）
-            end = math.ceil((secs_ + lead) * bpm / 60 / 4) * 4
+            end = math.ceil(tempo.beat(secs_ + lead) / 4) * 4
         else:
             end = max((c['b1'] for c in clips if c['main']), default=0)
         holes = [[a, b, sec(a), sec(b)] for a, b in nlmf.coverage_holes(proj, dk, lane, end)]
@@ -649,7 +649,8 @@ def start_job(file, steps, kind='generate', after=None, **meta):
 def job_view(j):
     """画面へ返す作業の中身（コマンドの文字列・プロセスは返さない）。後始末の間は running（終わったと見て画面が履歴・未反映の
     意思入れを聞くと、まだ作った版が控えられていなかった）"""
-    v = {k: x for k, x in j.items() if k not in ('cmd', 'proc', 'finishing') and not k.startswith('_')}
+    # list＝作業の流れが項目を足している最中でも落ちない（落ちると答えが返らず、画面の見張りには通信の失敗に見える・2026-12-30）
+    v = {k: x for k, x in list(j.items()) if k not in ('cmd', 'proc', 'finishing') and not k.startswith('_')}
     if j.get('finishing'):
         v['state'] = 'running'
     return v
@@ -942,7 +943,7 @@ class H(BaseHTTPRequestHandler):
                 j = JOBS.get(q.get('id'))
                 return self._send(200, job_view(j)) if j else self._err(404, T('srv.server.noSuchJob', 'その作業は無い'))
             if path == '/api/jobs':   # 動いている作業（画面を開き直した時に続きを見る）
-                return self._send(200, [job_view(j) for j in JOBS.values() if j['state'] == 'running'])
+                return self._send(200, [job_view(j) for j in list(JOBS.values()) if j['state'] == 'running'])
             if path in GET_ROUTES:
                 return self._reply(GET_ROUTES[path](q))
             for pre, fn in PREFIX_GET.items():
@@ -962,7 +963,11 @@ class H(BaseHTTPRequestHandler):
         try:
             b = self._body()   # 先に本文を読む（場所の確かめで断る時も読み残さない）
             if path == '/api/work':
-                return self._send(200, save_work(out_file(q['file']), b))
+                p = out_file(q['file'])
+                if any(j['state'] == 'running' and j['file'] == p.name and j.get('moving') for j in JOBS.values()):
+                    # 曲のテンポの目盛りを替えている間（tempogrid.switch）: 画面の指示は前の拍の番号＝書くと、付け直した拍が消える
+                    return self._err(409, T('srv.tempo.moving', '曲のテンポを替えている間は、指示を保存できません'))
+                return self._send(200, save_work(p, b))
             return self._err(404, T('srv.server.notFound', 'ない'))
         except (ValueError, KeyError) as e:
             return self._err(400, e)
@@ -1025,6 +1030,7 @@ class ExclusiveServer(ThreadingHTTPServer):
     スキャン F1・ブラウザで使う形の make_server の既定がこれでなかった）"""
     allow_reuse_address = False
     daemon_threads = True
+    request_queue_size = 128   # 受ける前に並べる接続の数（既定は 5＝あふれると Windows は 0.5 秒ずつ待ってつなぎ直し、混むと切る＝画面の部品が読めない事があった・2026-12-30）
 
     def server_bind(self):
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
@@ -1156,9 +1162,10 @@ def connect():
     import shortfall  # noqa: E402  （量 + を付けたのに増やせなかった区間の案内・docs/意思入れ.md 10 節）
     import langpack   # noqa: E402  （言語・言語パック・docs/アプリ仕様.md 27 節）
     import tail as tail_app   # noqa: E402  （曲の終わりを詰める・docs/アプリ仕様.md 28 節・app/tail.py）
+    import tempogrid  # noqa: E402  （曲のテンポの目盛り＝一定か揺れに合わせるか・docs/アプリ仕様.md 29 節）
     me = sys.modules[__name__]
     for mod in (importer, versions, library, rating, check, workio, expand, setup, bsexport, update, njsbase, repeats, replays, shortfall, langpack,
-                tail_app):
+                tail_app, tempogrid):
         g, p = mod.routes(me)
         GET_ROUTES.update(g)
         POST_ROUTES.update(p)

@@ -102,17 +102,23 @@ _REL = {}                      # 直前の detect の流れの信頼
 
 # ---------- 特徴（升ごと） ----------
 
-def _cells_time(nc, bpm, lead):
-    return np.arange(nc) / G * 60.0 / bpm - lead
+def _cells(nc, tm, lead):
+    """升の頭の秒・升の長さの秒・打点の強さを見る幅（1/8 拍のコマの数）。長さと幅は、テンポの変わる曲（tm＝nlmf.TempoMap）だけ升ごとの配列"""
+    from automap import audio
+    b = np.arange(nc) / G
+    bpm = tm.bpm_at(b)
+    w = np.maximum(1, (60 / bpm / 8 * audio.FPS).astype(int)) if np.ndim(bpm) else max(1, int(60 / bpm / 8 * audio.FPS))
+    return tm.sec(b) - lead, 60.0 / bpm / G, w
 
 
 def _env_at(fl, tc, fps, w):
     from scipy.ndimage import maximum_filter1d
-    mx = maximum_filter1d(fl, 2 * w + 1)
     idx = np.round(tc * fps).astype(int)
     ok = (idx >= 0) & (idx < len(fl))
     v = np.zeros(len(tc), np.float32)
-    v[ok] = mx[idx[ok]]
+    for q in np.unique(w):   # 一定の曲は 1 つ
+        m = ok & (np.asarray(w) == q)
+        v[m] = maximum_filter1d(fl, 2 * int(q) + 1)[idx[m]]
     return v
 
 
@@ -154,10 +160,9 @@ def _chroma_cells(y, tc, cell_sec, lo=50, hi=2000):
     return X, pres
 
 
-def _flux_cells(y, tc, bpm, lo, hi):
+def _flux_cells(y, tc, w, lo, hi):
     from automap import audio
     mag = audio.stft_mag(y)
-    w = max(1, int(60 / bpm / 8 * audio.FPS))
     fl = audio.band_flux(mag, lo, hi)
     fl = fl / (np.percentile(fl, 99) + 1e-9)
     return _onset_env(_env_at(fl, tc, audio.FPS, w))
@@ -169,18 +174,18 @@ def _vocal_rows(O):
 
 
 def feat_key(st, ons):
-    """特徴の控えの鍵（版・BPM・無音追加・分けた音の更新時刻と大きさ＝rhythm.stems_src・使う歌の音符の指紋）"""
-    from automap import rhythm
+    """特徴の控えの鍵（版・BPM・無音追加・テンポの変わる曲だけ目盛り tp・分けた音の更新時刻と大きさ＝rhythm.stems_src・使う歌の音符の指紋）"""
+    from automap import nlmf, rhythm
     key = ons['key']
     rows = [[v.get('raw', v['beat']), v.get('length'), v.get('midi'), v.get('s', 1), bool(v.get('weak'))] for v in _vocal_rows(ons['onsets'])]
-    return {'ver': FEAT_VER, 'bpm': float(key['bpm']), 'lead_ms': key.get('lead_ms', 0), 'src': rhythm.stems_src(st),
-            'vocal': hashlib.sha1(json.dumps(rows).encode('ascii')).hexdigest()[:16]}
+    return nlmf.with_tp({'ver': FEAT_VER, 'bpm': float(key['bpm']), 'lead_ms': key.get('lead_ms', 0), 'src': rhythm.stems_src(st),
+                         'vocal': hashlib.sha1(json.dumps(rows).encode('ascii')).hexdigest()[:16]}, nlmf.tempo_key(key['bpm'], key.get('tp')))
 
 
 def _key_ok(old, now):
     """控えの鍵 old が今の鍵 now と同じか（分けた音は大きさが同じで時刻が rhythm.SRC_TOL_NS 以内＝写し・引っ越しでは作り直さない）"""
     from automap import rhythm
-    if not isinstance(old, dict) or any(old.get(k) != now[k] for k in ('ver', 'bpm', 'lead_ms', 'vocal')):
+    if not isinstance(old, dict) or any(old.get(k) != now.get(k) for k in ('ver', 'bpm', 'lead_ms', 'vocal', 'tp')):
         return False
     a, b = old.get('src'), now['src']
     return (isinstance(a, dict) and set(a) == set(b)
@@ -206,7 +211,7 @@ def _load_feat(cp, key):
 def features(stems, ons=None):
     """分けた音のフォルダ → {bpm, lead, nc, S: {流れ: 配列}, K: {流れ: 'c'|'o'}, P: {流れ: 鳴っているか}, vnotes}。
     分けた音のフォルダの rep_features.npz に控える（鍵は feat_key・書くのは一時ファイルから置き換え＝audio.write_npz）"""
-    from automap import audio
+    from automap import audio, nlmf
     st = Path(stems)
     if ons is None:
         ons = json.loads((st / 'onsets.json').read_text(encoding='utf-8'))
@@ -221,13 +226,12 @@ def features(stems, ons=None):
     O = ons['onsets']
     yd = audio.load_mono(st / 'drums.flac')
     dur = len(yd) / audio.SR
-    nb = int((dur + lead) * bpm / 60) + 2
+    tm = nlmf.tempo_key(bpm, key.get('tp'))   # テンポの変わる曲の目盛りは onsets.json の鍵から
+    nb = int(tm.beat(dur + lead)) + 2
     nc = nb * G
-    tc = _cells_time(nc, bpm, lead)
-    cell_sec = 60.0 / bpm / G
+    tc, cell_sec, w = _cells(nc, tm, lead)
     S, P, K = {}, {}, {}
     mag = audio.stft_mag(yd)
-    w = max(1, int(60 / bpm / 8 * audio.FPS))
     for nm, lo, hi in (('dk', 30, 150), ('ds', 180, 2500), ('dh', 6000, 11000)):
         fl = audio.band_flux(mag, lo, hi)
         fl = fl / (np.percentile(fl, 99) + 1e-9)
@@ -237,13 +241,13 @@ def features(stems, ons=None):
     yo = audio.load_mono(st / 'other.flac')
     S['oc'], P['oc'] = _chroma_cells(yo, tc, cell_sec)
     K['oc'] = 'c'
-    S['oo'] = _flux_cells(yo, tc, bpm, 150, 8000)
+    S['oo'] = _flux_cells(yo, tc, w, 150, 8000)
     K['oo'] = 'o'
     del yo
     yb = audio.load_mono(st / 'bass.flac')
     S['bc'], P['bc'] = _chroma_cells(yb, tc, cell_sec, 30, 400)
     K['bc'] = 'c'
-    S['bo'] = _flux_cells(yb, tc, bpm, 30, 400)
+    S['bo'] = _flux_cells(yb, tc, w, 30, 400)
     K['bo'] = 'o'
     del yb
     # 歌: 音符の音名（升を覆う長さ×強さ）・立ち上がり

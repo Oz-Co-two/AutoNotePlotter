@@ -41,7 +41,7 @@ from pathlib import Path
 
 import bsexport   # noqa: E402  （app/ の中・Beat Saber のフォルダの候補・書き出しの記録）
 from names import plain   # noqa: E402
-from automap import bsor, config
+from automap import bsor, config, nlmf
 from automap.i18n import T   # 画面に出す文は呼ぶ時に訳す（キーの頭は srv.rl.）
 
 DIFF_RANK = {'Easy': 1, 'Normal': 3, 'Hard': 5, 'Expert': 7, 'ExpertPlus': 9}
@@ -800,18 +800,20 @@ def rebuild(ctx, rep, folder):
     ent = next((bm for s in sets if s.get('_beatmapCharacteristicName') == mode for bm in s.get('_difficultyBeatmaps') or []
                 if bm.get('_difficulty') == diff), None) or next(
         (bm for s in sets for bm in s.get('_difficultyBeatmaps') or [] if bm.get('_difficulty') == diff), None)
-    lights = {}
-    if ent and ent.get('_beatmapFilename') in files:   # ライトは今の書き出しの同じ難易度から借りる
+    lights, tempo_ev = {}, []
+    if ent and ent.get('_beatmapFilename') in files:   # ライトとテンポの変化は今の書き出しの同じ難易度から借りる
         try:
             old = json.loads(files[ent['_beatmapFilename']].decode('utf-8-sig'))
             lights = {k: old[k] for k in ('basicBeatmapEvents', 'colorBoostBeatmapEvents', 'lightColorEventBoxGroups',
                                           'lightRotationEventBoxGroups', 'lightTranslationEventBoxGroups') if k in old}
+            tempo_ev = [e for e in old.get('bpmEvents') or [] if isinstance(e, dict) and float(e.get('m') or 0) > 0]
         except ValueError:
             pass
+    tempo = nlmf.TempoMap(bpm, [{'beat': e.get('b') or 0, 'bpm': e['m']} for e in tempo_ev])
     notes, bombs, seen = [], [], set()
     for n in sorted(rep['notes'], key=lambda n: n['spawn']):
         st, x, y, c, d = bsor.note_params(n['id'])
-        b = round(n['spawn'] * bpm / 60, 4)
+        b = round(tempo.beat(n['spawn']), 4)
         key = (b, x, y, c if n['type'] != bsor.BOMB else -1)
         if key in seen:
             continue
@@ -820,7 +822,7 @@ def rebuild(ctx, rep, folder):
             bombs.append({'b': b, 'x': x, 'y': y})
         elif st not in bsor.CHAIN_LINKS:
             notes.append({'b': b, 'x': x, 'y': y, 'c': c, 'd': d, 'a': 0})
-    dat = {'version': '3.2.0', 'bpmEvents': [], 'rotationEvents': [], 'colorNotes': notes, 'bombNotes': bombs, 'obstacles': [],
+    dat = {'version': '3.2.0', 'bpmEvents': tempo_ev, 'rotationEvents': [], 'colorNotes': notes, 'bombNotes': bombs, 'obstacles': [],
            'sliders': [], 'burstSliders': [], 'waypoints': [], 'basicBeatmapEvents': [], 'colorBoostBeatmapEvents': [],
            'lightColorEventBoxGroups': [], 'lightRotationEventBoxGroups': [], 'lightTranslationEventBoxGroups': [],
            'basicEventTypesWithKeywords': {}, 'useNormalEventsAsCompatibleEvents': True, **lights}

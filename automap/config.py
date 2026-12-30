@@ -11,9 +11,11 @@
 項目（どれも省略できる）:
 - work_dir: 作業の場所（out/＝結果のファイル・cache/＝分けた音。無ければリポジトリの out/・cache/＝開発の PC）
 - sep_dir・sep_variant: 音を分ける部品（PyTorch＋Demucs）を入れた場所と種類（tools/sep_install.py・無ければ開発の .venv-sep）
+- sep_speed: 音の分け方（CPU 版の部品の人だけ・'fast'＝速い・無い＝標準・app/seplight.py）
 - setup_done: 初回の設定画面を終えた
 - update_check・update_skip・update_ng（アプリの更新・控えた急ぎと NG・app/update.py）・bs_levels・bs_playlists・mapper_name・bs_playlist_last（Beat Saber への書き出し）
 - nlm_exe・nlm_rating_exe・library_db・library_root・custom_levels・library_own・njs_auto・njs_offset・expand_step_pct（それぞれのモジュール）
+- titlebar: 窓のアプリの枠（'windows'＝Windows のタイトルバーのまま・無い＝消して上の列に ─ □ × を出す・app/window_frame.py・画面には出さない）
 - lang: 画面の言語（言語の記号・無い・'auto'＝OS の表示言語・automap/i18n.py）。利用者の言語パックの置き場は lang_dir()
 """
 import itertools

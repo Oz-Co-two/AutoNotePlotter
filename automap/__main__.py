@@ -59,7 +59,7 @@ import time
 from pathlib import Path
 
 from automap.i18n import T   # 画面に出る文（作り直しの止まった訳・進み具合の行。報告の行は訳さない・docs/開発メモ/多言語.md）
-from . import audio, drummap, echo, flow, form, groove, handoff, intent, kime, loops, make_mark, music, namewords, nest, nlmf, repeat, rhythm, stats, style, tail, theme, window
+from . import audio, drummap, echo, flow, form, groove, handoff, intent, kime, loops, make_mark, music, namewords, nest, nlmf, repeat, repick, rhythm, stats, style, swing, tail, theme, window
 
 ROOT = Path(__file__).resolve().parent.parent
 CLIP_COLOR = '#e0a040'
@@ -211,6 +211,26 @@ def _keep_plan(proj, dkey, as_written, end, cut=None, only=None, keep=()):
             'prev_notes': [n for n in nlmf.clip_notes(proj, dkey, include_muted=True) if n['clip'] in rm and not kept_by(n['beat'])]}
 
 
+def _in_name(a, it):
+    """意思入れの表の拍を名前の拍に（ハネた曲の作り直しの中だけ・ほかはそのまま）"""
+    return swing.table(it) if getattr(a, '_swing', None) else it
+
+
+def _notes_of(proj, dkey, sw=None, **kw):
+    """難易度のノーツ（nlmf.clip_notes）。sw＝ハネた曲（swing.Swing）なら拍を名前の拍に直して返す"""
+    ns = nlmf.clip_notes(proj, dkey, **kw)
+    return swing.to_name(ns) if sw else ns
+
+
+def _plan_in_name(plan, sw):
+    """_keep_plan の答えのうち打点を選ぶ段が見る物（打たない範囲・残したノーツ・前の譜面のノーツ）を名前の拍に。.nlmf へ書く物
+    （exclude・carry・split・holes）は本当の拍のまま。ハネた曲でなければそのまま返す"""
+    if not (plan and sw):
+        return plan
+    return dict(plan, blocked=swing.spans(plan['blocked']), keep=swing.spans(plan['keep']), only=swing.spans([plan['only']])[0] if plan['only'] else plan['only'],
+                kept_notes=swing.to_name(plan['kept_notes']), prev_notes=swing.to_name(plan['prev_notes']))
+
+
 def _kept_hits(notes, secs, tempo, after=None):
     """残したノーツ → 流れの計算に入れる打点（kept＝出力には入れない・fix＝その置き方に決める）。同じ色が 0.07 秒以内に続く物
     （スライダーの後ろ・重なり）は1つの振り"""
@@ -233,16 +253,15 @@ def _kept_hits(notes, secs, tempo, after=None):
 
 
 def _song_setup(proj, stems):
-    """プロジェクトと分けた音 → (BPM, 無音追加 ms, 曲の終わりの拍, 打点の候補, 寄せの情報)"""
+    """プロジェクトと分けた音 → (BPM, 無音追加 ms, 曲の終わりの拍, 打点の候補, 寄せの情報)。テンポの変わる曲（tempoParts）の BPM は曲の主な BPM"""
     bpm = float(proj['bpm'])
-    if proj.get('tempoParts'):
-        sys.exit(T('srv.song.tempoParts', 'テンポパートのある曲はまだ扱えない'))
+    tempo = nlmf.tempo_of(proj)
     off = ((proj.get('graph') or {}).get('song') or {}).get('offset') or 0
     lead = round(-off * 1000) if off < 0 else 0
     import json
     secs = json.loads((Path(stems) / 'separate.json').read_text(encoding='utf-8'))['seconds']
-    end = (secs + lead / 1000) * bpm / 60
-    ons, info = rhythm.analyze(stems, bpm, lead)
+    end = tempo.beat(secs + lead / 1000)
+    ons, info = rhythm.analyze(stems, bpm, lead, tempo=tempo)
     return bpm, lead, end, ons, info
 
 
@@ -783,7 +802,7 @@ def _prev_plan(a, plan, it, mu, end, only, tempo):
     cli = bool(getattr(a, 'variant', 0) or getattr(a, 'rare', False))
     if cli and not only:
         return {'why': '曲の全部の案（--variant・--rare）'}
-    prev = intent.load(a.prev_intent)
+    prev = _in_name(a, intent.load(a.prev_intent))
     cur = it or {'ranges': [], 'line': [], 'auto_rest': {'on': False, 'b': None}}
     free, glob, what = intent.changed_ranges(prev, cur, (mu or {}).get('bars') or (), end)
     if glob:
@@ -806,9 +825,12 @@ def _prev_plan(a, plan, it, mu, end, only, tempo):
 
 
 SYNC_MAX = 0.03   # 寄せる所の打点を前の譜面にそろえる時の、違う打点の割合の上限（越えたら前の譜面が古い＝そろえない）
+# 打点の選び直し（--repick）の時の上限: 選び直しは曲の全部の数を見て境を決めるので、組・指示が少し変わるだけで離れた所の選び方も動く（指示を変えない
+# 作り直しで BURN の打点が 59 違い、そろえずに 4 割が変わった）。作り方の印が同じ前の譜面にだけ寄せる＝前の譜面の打点をそのまま使ってよい
+REPICK_SYNC = 0.4
 
 
-def _prev_sync(hits, anc, ons, margin):
+def _prev_sync(hits, anc, ons, margin, repicked=False):
     """前の譜面に寄せる前に打点をそろえる → 打点。anc に何をしたかを書く（sync_cut・sync_add・fix）。
     ① 寄せる所（自由に作る所の前後 margin 拍の外）の打点を前の譜面の打点にそろえる: 同じ振りの入りの前で抜いた・足した打点
     （_motif_breath）は 1回目の計算の後に決まるので、そろえないと途中の計算で打点の数が前の譜面と奇数だけ違い、振りの向きの位相を
@@ -822,7 +844,8 @@ def _prev_sync(hits, anc, ons, margin):
     振りの数が変わり、その後ろの振りの向きの位相が入れ替わった（2026-11-10）。
     ⓪ 区間の指示で選び直した打点（hit.picked）が前の譜面に無い区間は、自由に作る所に足す（anc['healed']・2026-11-23）: 前の作りが指示の
     打点を同じ振りの入りの前・偶奇合わせで抜いていた（偽顔の拍 78〜80）。そのままだと指示を変えない作り直しのたびに①で抜き直し、直っても
-    指示を付け直すまで譜面に出なかった。前の譜面が指示どおりなら何もしない（同じ指示なら同じ打点を選ぶ）"""
+    指示を付け直すまで譜面に出なかった。前の譜面が指示どおりなら何もしない（同じ指示なら同じ打点を選ぶ）。
+    repicked＝打点の選び直し（--repick）の時: ①の違いの上限は REPICK_SYNC・自動の同じ振りの組の打点の両手も前の譜面に合わせる"""
     at = anc['at']
     spans = intent.merge_spans([(x - margin, y + margin) for x, y in anc['free']])
     inside = lambda b: any(x - 1e-6 <= b < y - 1e-6 for x, y in spans)
@@ -832,7 +855,7 @@ def _prev_sync(hits, anc, ons, margin):
         anc['healed'] = miss
         anc.setdefault('what', []).append('前の譜面で指示の打点が抜けていた区間 ' + '・'.join(f'{x:g}〜{y:g}' for x, y in miss))
         spans = intent.merge_spans([(x - margin, y + margin) for x, y in anc['free']])
-    fixed = lambda h: getattr(h, 'kept', False) or getattr(h, 'motif', None)
+    fixed = lambda h: getattr(h, 'kept', False) or (getattr(h, 'motif', None) and not (repicked and h.motif.get('auto')))
     # くり返しのセット（--rep-sets・2026-11-30）: 自動の同じ振りの組の打点も、前の譜面に無ければ抜く（組がすき間なく続く所の写す側の入りで、
     # 前の版が手本の回の終わりをどの回でも抜いた＝_motif_breath の grp_cut・寄せる所では抜き直せず、写す側の回が置けずに守りが印を外して曲の
     # 2 割が動いた）。利用者の同じ振りは今まで通り抜かない
@@ -851,7 +874,7 @@ def _prev_sync(hits, anc, ons, margin):
     nc = lambda b: not any(x - 1e-6 <= b < y - 1e-6 for x, y in rg)
     n_diff = (sum(1 for h in drop if nc(h.beat)) + sum(1 for b in add_b if nc(b)) + sum(1 for h in hand if nc(h.beat))) if rg else \
         len(drop) + len(add_b) + len(hand)
-    if n_diff > max(4, SYNC_MAX * n_anch):
+    if n_diff > max(4, (REPICK_SYNC if repicked else SYNC_MAX) * n_anch):
         anc['sync_skip'] = len(drop) + len(add_b) + len(hand)
     else:
         for h in hand:
@@ -3017,7 +3040,7 @@ def _derive_hits(a, proj, bkey, auto, it, secs, ons, mu, tempo, end, plan, dv):
     派生の難易度の NLM で直して残したクリップ・消した所（plan の blocked）の打点は先に抜く（残したノーツは後で決めたノーツとして入る）。
     同じ音楽の区間の組（dv['groups']）の回の打点には自動の同じ振りの印（足す・間引くはどの回も同じ所・置き方は手本の回に写す）"""
     from . import derive
-    base_notes = nlmf.clip_notes(proj, bkey, include_muted=True)
+    base_notes = _notes_of(proj, bkey, dv.get('swing'), include_muted=True)
     if not base_notes:
         sys.exit(T('compose.baseEmpty', '基準の難易度 {diff} にノーツが無い', diff=dv['base']))
     at = derive.swings(base_notes, tempo)
@@ -3242,7 +3265,7 @@ def _derive_nest(proj, dv, auto, it, secs, ons, bars, end, tempo, at, target, me
     from . import derive, diffs
     w = {d: r for d, r in dv['with'].items() if r < 1 - 1e-6}
     up, lo = derive.nest_pick(proj, dv['base'], target, w)
-    beats = lambda d: set(derive.swings(nlmf.clip_notes(proj, diffs.key(d), include_muted=True), tempo)) if d else None
+    beats = lambda d: set(derive.swings(_notes_of(proj, diffs.key(d), dv.get('swing'), include_muted=True), tempo)) if d else None
     if up in w:
         if up not in memo:
             memo[up] = _derive_predict(proj, dv, auto, it, secs, ons, bars, end, tempo, at, up, w[up], memo)
@@ -3255,7 +3278,7 @@ def _derive_predict(proj, dv, auto, it, secs, ons, bars, end, tempo, at, d, r, m
     打点を抜き、d の入れ子の相手で間引いた打点の拍＋d の残したノーツの振りの拍"""
     from . import derive, diffs
     k = diffs.key(d)
-    pl = _keep_plan(proj, k, dv['as_written'], dv['end_clip']) if k in proj['difficulties'] else None
+    pl = _plan_in_name(_keep_plan(proj, k, dv['as_written'], dv['end_clip']), dv.get('swing')) if k in proj['difficulties'] else None
     gs = dv.get('groups') or []
     hits = derive.mark_groups(derive.base_hits(at, auto, secs, ons, it), gs)   # 同じ組を同じ決まりで（d の compose の _derive_hits と同じ）
     if pl:
@@ -3308,6 +3331,54 @@ def _derive_group_line(dv, final, tempo):
     if dv.get('groups_dropped'):
         line += '。基準で手本と違うので外した回: ' + '・'.join(f'{n} 拍 {b:g}（打点 {r:.0%}・置き方 {p:.0%} 同じ）' for n, b, r, p in dv['groups_dropped'])
     return [line]
+
+
+def _aim_of(a, dkey, dv, it, auto, hits0, out):
+    """頼んだ濃さ（repick.Aim）: 基準＝量の目安（無ければ自動の濃さ auto）×量のライン・派生＝基準の濃さ（基準が頼んだ濃さがあればそちら）×割合。
+    選び直さない作り（--repick 無し）は None＝前と同じ"""
+    from . import derive, diffs
+    if not a._repick:
+        return None
+    if dv:
+        base = max(dv['info']['before'], repick.aim_nps(_base_report(a, out)) or 0.0)
+        have = set(dv['at']) - _fast_beats(dv['at'], dv['tempo'])   # 基準がもう同じ手で速く続けている所は、派生でも許す
+        return repick.Aim(base * dv['ratio'], base, derive.fast_run(dv['target'], dv['ratio']), have=have)
+    line = (it or {}).get('line') or []
+    return repick.Aim(getattr(a, 'nps_target', None) or auto, auto, derive.FAST_RUN.get(diffs.name_of(dkey), 1),
+                      (lambda b: intent._line_k(line, b)) if line else None, {round(h.beat, 4) for h in hits0})
+
+
+def _fast_beats(at, tempo):
+    """振り at（derive.swings の形）のうち、同じ手が基準の間（repick.GAP）より近く続く後ろの振りの拍"""
+    out = set()
+    for c in (0, 1):
+        bs = [b for b, h in at.items() if c in h]
+        out |= {y for x, y in zip(bs, bs[1:]) if tempo.sec(y) - tempo.sec(x) < repick.GAP - 1e-6}
+    return out
+
+
+def _aim_line(aim, final, tempo, bpm, a):
+    """報告の行「同じ手の間の狙い」: 量を増やした譜面だけ（増やしていない基準・減らす派生は行も足さない）。頭の数は展開が読む（repick.aim_nps）"""
+    from . import derive
+    tough, flat = _tough_level(a) or 0, not getattr(a, '_tp', None)
+    ends = [n['beat'] for n in final]
+    if aim is None or not ends or not any(aim.grew(b) or aim.low(b) < repick.GAP_MIN for b in ends):
+        return []
+    n = len(_fast_beats(derive.swings(final, tempo), tempo))
+    lo, step, name = min(map(aim.low, ends)), repick.fine_step(bpm, a._swing), '1/3 拍' if a._swing else '1/4 拍'
+    top = max(aim.nps * aim.line(b) for b in ends)
+    if aim.run < 2 or tough <= -1:
+        why = f'{name}の同じ手は増やしても許さない（{"振りにくさ −1 以下" if tough <= -1 else "Easy〜Hard"}は速い連打を作らない）'
+    else:
+        why = f'下限 {lo:.3f} 秒' + ('' if lo >= repick.GAP_MIN else f'（濃いので {repick.GAP_MIN:g} 秒から下げた）') + '・'
+        if step >= (repick.GAP_MIN if tough >= 2 else repick.GAP) - 1e-6:
+            why += f'{name}（{step:.3f} 秒）は元から許す'
+        elif flat and step < lo - 1e-6:
+            why += f'{name}は {step:.3f} 秒で下限より短いので同じ手では打たない'
+        else:
+            why += f'足した打点の所は {name}（{step:.3f} 秒）まで同じ手で許した（続けて {aim.run} 打まで）'
+    return [f'{repick.AIM_LINE}頼んだ量 1秒 {aim.nps:.2f}' + (f'（量のラインの一番濃い所 {top:.2f}）' if top > aim.nps + 1e-6 else '')
+            + f'・{why}。{repick.GAP:g} 秒より短い間で同じ手が続いた所 {n}']
 
 
 def _derive_lines(dv, final, tempo, proj, plan, n_anc, a, lib):
@@ -3387,6 +3458,74 @@ def _trial_switches(a):
     return ('- 試しの切り替え: ' + '・'.join(on)) if on else None
 
 
+def _repick_of(a, proj, dv, out, bpm, lead, ons, info, tempo):
+    """打点の選び直し（--repick・automap/repick.py）と、ハネた曲の 1/3 拍（--swing・automap/swing.py）が効くか → (ハネた曲か, ハネの判定の数, Repick か
+    None, 直した歌の打点か None)。ハネた曲は --swing だけでも選び直す（1/3 拍は選び直しと一体）。派生は基準のノーツから間引く・足す＝選び直さない。基準がその作り方の時だけ
+    名前の拍・同じ手の間を合わせる（前の版の基準＝1/4 拍の譜面を 1/3 拍の目盛りで間引く・足すと混ざる）。
+    a._swing・a._repick＝作り方の印（make_mark）と流れの計算が読む"""
+    a._swing = a._repick = False
+    want, k = getattr(a, 'swing', None), getattr(a, 'repick', None)
+    if dv:
+        mark = make_mark.of_report(_base_report(a, out))
+        a._repick = make_mark.has(mark, 'repick') and bool(k)
+        if want and swing.has_thirds(nlmf.clip_notes(proj, dv['bkey'], include_muted=True), mark):
+            a._swing = a._repick = swing.judge(ons)[0] or want == 'on'
+        return a._swing, None, None, repick.fixed_vocal(a.stems, bpm, lead, ons, info, tempo) if a._swing else None
+    ok, n = swing.judge(ons) if want else (False, None)
+    a._swing = bool(ok or want == 'on')
+    a._repick = bool(a._swing or k)
+    if not a._repick:
+        return False, None, None, None
+    k = None if k in (None, 'auto') else float(k)
+    rp = repick.Repick(repick.measure(a.stems, bpm, lead, tempo), bpm, lead, tempo, a._swing, k, _tough_level(a) or 0)
+    return a._swing, n if a._swing else None, rp, repick.fixed_vocal(a.stems, bpm, lead, ons, info, tempo)
+
+
+def _repick_prev(hits, anc, margin):
+    """前の譜面に寄せる作り直し: 自由に作る所（前後 margin 拍も）の外の打点を、前の譜面の打点と片手・両手に（残したノーツ・利用者の同じ振りと、
+    指示で選び直した打点は触らない）"""
+    at = anc.get('at')
+    if not at:
+        return hits
+    spans = intent.merge_spans([(x - margin, y + margin) for x, y in anc['free']])
+    inside = lambda b: any(x - 1e-6 <= b < y - 1e-6 for x, y in spans)
+    mine = lambda h: (getattr(h, 'kept', False) or getattr(h, 'picked', None) or inside(h.beat)
+                      or (getattr(h, 'motif', None) and not h.motif.get('auto')))
+    out = [h for h in hits if mine(h) or round(h.beat, 4) in at]
+    for h in out:
+        if not mine(h):
+            h.hands = len(at[round(h.beat, 4)])
+    have = {round(h.beat, 4) for h in out}
+    for b in sorted(at):
+        if b not in have and not inside(b) and hits:
+            nx = min(hits, key=lambda h: (abs(h.beat - b), h.beat))
+            out.append(rhythm.Hit(b, len(at[b]), nx.sec_i, nx.phr_i, 'lead', 0.3))
+    return sorted(out, key=lambda h: h.beat)
+
+
+def _repick_want(rp, hits, lock, amt):
+    """選び直した後のノーツの数と両手の目標（lock の外）: 前の選び方の打点 hits と同じ → {'notes', 'both': 両手の拍,
+    'old': 前の選び方の打点の強さ}。ハネた曲の数は量の目安がある
+    時だけ（無ければ境の倍 1）・両手は自動の両手の数（利用者が良いと言った 2 曲の作り）"""
+    out = [h for h in hits if not any(x - 1e-6 <= h.beat < y - 1e-6 for x, y in lock)]
+    return {'notes': None if rp.third and not amt else sum(h.hands for h in out),
+            'both': None if rp.third else [h.beat for h in out if h.hands == 2], 'old': {round(h.beat, 4): h.s for h in out}}
+
+
+def _repick_first(a, rp, hits, ons, secs, mu, blocks, lock, amt):
+    """打点の選び直しの 1 回目: 直した歌の音符（ons）で自動の打点とリズムの型を作り直し、根拠で選び直す → 打点。lock の中は前の選び方の打点 hits の
+    まま。ノーツと両手の数の目標は hits の数（_repick_want）"""
+    new = rhythm.choose_hits(ons, secs, plan=form.plan(blocks))
+    rp.start(new, secs, form.plan(blocks), mu['bars'])
+    if getattr(a, 'groove', True):
+        new, _ = groove.regularize(new, mu, secs, ons)
+    inn = lambda h: any(x - 1e-6 <= h.beat < y - 1e-6 for x, y in lock)
+    if lock:   # 指示の区間は前の選び方の打点（両隣の打点と詰まる物は repick が外す）
+        new = sorted([h for h in new if not inn(h)] + [h for h in hits if inn(h)], key=lambda h: h.beat)
+    new = rp.apply(new, secs, lock=lock, want=_repick_want(rp, hits, lock, amt))
+    return form.apply_breaks(new, mu)
+
+
 def cmd_compose(a):
     try:
         return _compose(a)
@@ -3433,15 +3572,6 @@ def _compose(a):
         if not regen:
             sys.exit(T('compose.onlyNeedsFile', '選んだ区間だけ作り直すのは、結果のファイルがある時だけ（--fresh とは一緒に使えない）'))
     as_written = regen and not _edited_since_written(out)       # こちらで書いたまま（前の形式のファイルの判定に使う）
-    # 作り方の印（automap/make_mark.py・2026-11-28）: 前の版の報告と作り方（--drum-map・--melody-box 等）が違えば、曲の全体の設定を変えた時と
-    # 同じに前の譜面に寄せない（混ざった譜面にしない・NLM で直した所・固定・そのまま残す・「ここから」は今まで通り残す）
-    make_now = make_mark.of_args(a)
-    make_was = make_mark.of_report(_prev_md(a, out, None)) if regen and not dv else None
-    make_why = make_mark.changed(make_was, make_now) if make_was is not None else None
-    if getattr(a, 'rep_sets_anchor', False):   # 比べ用（--rep-sets-anchor）: 作り方の印の違いでは寄せをやめない（くり返しの所だけ自由に＝_sets_free）
-        make_why = None
-    if make_why and getattr(a, 'prev_intent', None) and not getattr(a, 'no_anchor', None):
-        a.no_anchor = f'{make_why}: {make_mark.short(make_was)} → {make_mark.short(make_now)}'
     proj, src, note = _open_project(a, out)
     if src != Path(a.input):   # 結果のファイルを土台にした時、解析の帯の目盛りが今の無音追加と違えば（取り消し等で古い帯に戻った）入力の帯を使う
         base = nlmf.load(a.input)
@@ -3467,13 +3597,36 @@ def _compose(a):
         bpm, lead, end, ons, info = _song_setup(proj, a.stems)
         # 曲の流れの表（まとまり・くり返しの記号・盛り上がりの段階・途切れ）
         ons_d = json.loads((Path(a.stems) / 'onsets.json').read_text(encoding='utf-8'))['onsets']
-        mu = music.analyze(a.stems, ons_d, bpm, lead, int(end))
+        mu = music.analyze(a.stems, ons_d, bpm, lead, int(end), tempo=tempo)
+        sw, swn, rp, fixed = _repick_of(a, proj, dv, out, bpm, lead, ons, info, tempo)   # sw＝ハネた曲か（--swing）・rp＝打点の選び直し（repick.Repick・
+        # --repick か --swing が効く曲の基準だけ・無ければ None＝下はどれも前と同じ）・fixed＝直した歌の打点（rp がある時とハネた曲の派生）
+        if rp:   # 曲の個性・手本の箱の歌の高さも、直した歌の音符から（曲の中身 mu は元の歌のまま＝アプリの帯・区間の指示と同じ小節・まとまり）
+            ons_d = dict(ons_d, vocal=[dict(o.__dict__) for o in fixed])
+    # 作り方の印（automap/make_mark.py・2026-11-28）: 前の版の報告と作り方（--drum-map・--melody-box 等）が違えば、曲の全体の設定を変えた時と
+    # 同じに前の譜面に寄せない（混ざった譜面にしない・NLM で直した所・固定・そのまま残す・「ここから」は今まで通り残す）
+    a._tp = tempo.key()   # テンポの変わる曲の目盛り（一定の曲は None）
+    make_now = make_mark.of_args(a)
+    make_was = make_mark.of_report(_prev_md(a, out, None)) if regen and not dv else None
+    make_why = make_mark.changed(make_was, make_now) if make_was is not None else None
+    if getattr(a, 'rep_sets_anchor', False):   # 比べ用（--rep-sets-anchor）: 作り方の印の違いでは寄せをやめない（くり返しの所だけ自由に＝_sets_free）
+        make_why = None
+    if make_why and getattr(a, 'prev_intent', None) and not getattr(a, 'no_anchor', None):
+        a.no_anchor = f'{make_why}: {make_mark.short(make_was)} → {make_mark.short(make_now)}'
     if a.intent:
-        it = intent.load(a.intent)
+        it = _in_name(a, intent.load(a.intent))
+    tempo_real, only_real = tempo, only   # .nlmf の拍（本当の拍）で読み書きする所。ハネた曲ではここから下の拍はどれも名前の拍（1/3 拍＝.25・2/3 拍＝.75）
+    ons_new = dict(ons, vocal=fixed) if fixed else None   # 選び直す元（歌は直した音符・目盛りは本当の拍）
+    if sw:
+        tempo, only = swing.Tempo(tempo), swing.spans([only])[0] if only else only
+        prev_notes = swing.to_name(prev_notes) if prev_notes is not None else None
     vs_on, vs_off = intent.vsnap_ranges(it)
     vpull = None
     if vs_on or getattr(a, 'vocal_pull', True):   # 歌を拍に寄せる（迷った歌の打点をキック・スネアの鳴る目盛りへ・rhythm.vocal_pull・docs/方針.md 6.34）
-        ons, vpull = rhythm.vocal_pull(ons, bpm, vs_on, auto=getattr(a, 'vocal_pull', True), skip=vs_off)
+        ons, vpull = rhythm.vocal_pull(ons, bpm, vs_on, auto=getattr(a, 'vocal_pull', True), skip=vs_off, tempo=tempo_real)
+        if ons_new:
+            ons_new, _ = rhythm.vocal_pull(ons_new, bpm, vs_on, auto=getattr(a, 'vocal_pull', True), skip=vs_off, tempo=tempo_real)
+    if sw:
+        ons = repick.onsets_swung(ons_new, bpm, tempo_real)
     groove_rep, repeat_groups, echo_rep = None, None, None
     blocks = form.build(mu, proj.get('markers') or [], int(end))
     secs = form.sections(blocks, proj.get('markers') or [], end)
@@ -3491,75 +3644,112 @@ def _compose(a):
             dv['drum_moves'] = derive.parse_drum(_base_report(a, out))   # 基準の入れ替えた組（無い＝前の版の基準＝上乗せの決め方）
             drum_rep = {'kind': drum_kind[0], 'count': drum_kind[1], 'why': drum_kind[2], 'derive': True}
     a._drum_kind = drum_kind   # 両手も増やす（--dbl-scale）が両手の種類の所から選ぶ
+    hits_auto, aim = hits, None
     hits, amt, amt_scale = _fit_amount(a, hits, ons, secs, mu['bars'], end, tempo, [
         (br['beat'], br['beat'] + br['len']) for br in mu['breaks'] if br['kind'] == 'all' or br['len'] >= 1.0])
-    irep = None
-    if a.intent:   # 意思入れ（区間の指示・全体の量のライン）
-        n_auto = len(hits)
-        hits, irep = intent.apply(hits, ons, secs, it, mu['bars'], int(end), scale=amt_scale, line=False, plan=form.plan(blocks))
-    avoid = _user_avoid(it)   # 利用者の意思入れの区間（自動のくり返しを重ねない）
-    pg = _prev_groups(a, out, it, mu, end, only) if regen and not dv else None   # 前の版のくり返しの組（作業中・棚上げの 2）
-    rgroups = []
-    if getattr(a, 'auto_repeat', True):
-        if pg and pg['groups'] is not None and not getattr(a, 'rep_sets_anchor', False):   # 比べ用の --rep-sets-anchor は組をまっさらに作る
-            rgroups, pg['dropped'] = repeat.carry(pg['groups'], pg['touch'], mu)
-            # 指示が無くなった小節は、分かれた組を元の形に戻す（2026-11-10 利用者・まっさらに作った組がその組の続きなら伸ばす）
-            rgroups, pg['grown'] = repeat.regrow(rgroups, repeat.find(mu, avoid), pg['touch'], avoid, mu)
-        else:
-            rgroups = repeat.find(mu, avoid)
-    if getattr(a, 'echo', True) and not dv:   # 続けて左右反転のセットのリズムをそろえる（automap/echo.py・自動の同じ振りの前＝手本の区間の続きも写る・
-        # 手本の境目と写す側にはかけない）
-        hits, echo_rep = echo.unify(hits, mu, ons, avoid, [g['occ'] for g in rgroups], keep=pg['chains'] if pg else None,
-                                    touch=pg['touch'] if pg else (), grow=repeat.gone(pg['touch'], avoid) if pg else ())
-    if REP_SETS and not dv and getattr(a, 'auto_repeat', True):   # くり返しのセット（--rep-sets・上の説明）: 見つけて打点をそろえる（同じ音楽の区間の写しの前＝
-        # 手本の回の中のセットは写す側の回にも出る）
-        hits = _sets_before(a, hits, rgroups, secs, list(avoid or []) + list(intent.hit_ranges(it, intent.HANDS_KEYS) or []), pg=pg)
-    if getattr(a, 'auto_repeat', True):   # 同じ音楽の区間は譜面ごとくり返す（automap/repeat.py・利用者の意思入れの区間とは重ねない）
-        hits, repeat_groups = repeat.apply(hits, rgroups, secs)
-        if _SETS.get('plans'):   # 写しで変わった区間ごとの両手の数を、そろえる前の写しに戻す
-            hits = _sets_comp(hits, repeat_groups, secs)
-        _group_tough(hits, repeat_groups, it)   # 組の回にかかる振りにくさの差は組の全部の回に
-        if REP_SETS and not dv:   # くり返しのセットの左右逆の組も、前の単位と後ろの単位の同じ所に同じ段
-            _sets_tough(hits, repeat_groups, it)
-    if drum_kind and not dv and getattr(a, 'drum_map', False):   # ドラムの種類で両手（試し・automap/drummap.py）: 写しの後に、両手の数を変えずにその種類の鳴っている所へ入れ替える
-        # （同じ振りの組の回・続けて左右反転のセットはどれも一緒に・意思入れの区間は動かさない）
-        # 動かさないのは両手を決める指示・休み・そのまま残す・同じ振りの区間だけ（intent.HANDS_KEYS・元にする音・量で選び直した区間も
-        # 両手を自動で決める＝入れ替える・2026-11-28）。置き方・型・速さ・決め・コメントの区間でも入れ替える
-        hits, drum_rep = drummap.apply(hits, ons, mu['bars'], Path(a.stems).name, a.seed, secs=secs, avoid=intent.hit_ranges(it, intent.HANDS_KEYS),
-                                       kind=drum_kind, chains=nest.chains(_SETS.get('plans') or []) + ((echo_rep or {}).get('chains') or []))
-    if a.intent and it['line']:   # 全体の量のライン: 自動のくり返しの後（前は意思入れの中で、くり返しが写し直して戻った）・くり返しの回は同じ位置で
-        inner = [[(s + j * U, s + (j + 1) * U) for j in range(k)] for s, U, k in ((echo_rep or {}).get('chains') or [])]
-        # くり返しのセットの続き（左右逆の組の前と後ろの単位）も同じ位置で足し抜き（2026-11-30・後ろの単位だけにラインを引くと後ろの単位だけ
-        # 間引いて左右逆が外れた＝ラインの値が違っても一番大きく変わる単位で決めて全部の単位へ・intent.apply_line の sets）。
-        # 切った続きは全部の単位を合う部分の長さで（単位の終わりの切った長さはほかの打点と同じに小節ごと）・長い物を先に
-        sets_w = ([[(c[0] + j * c[1], c[0] + j * c[1] + c[1] - (c[3] if len(c) > 3 else 0.0)) for j in range(int(c[2]))]
-                   for c in nest.chains(_SETS.get('plans') or [])] if REP_SETS and not dv else [])
-        outer = [list(g['occ']) for g in (repeat_groups or [])] + intent.motif_families(it, hits)
-        hits, lrow = intent.apply_line(hits, it, mu['bars'], int(end), ons, secs, inner, outer, sets=sets_w)
-        if lrow:
-            irep.append(lrow)
+    lock, was = (), None
+    if not dv:   # 頼んだ濃さ（同じ手の間の下限・ゆるめる所。派生は基準の濃さが分かってから）
+        from . import amount
+        aim = _aim_of(a, dkey, None, it, amount.measure(hits_auto, tempo), hits_auto, out)
+    if rp:   # 打点の選び直しの 1 回目（この後のくり返し・型はここで選んだ打点から・ノーツの数は選び直す前＝量の目安があればそれに合わせた数）
+        lock = intent.hit_ranges(it, repick.LOCK) + intent.rest_spans(it)
+        hits_fit = [copy.copy(h) for h in hits]
+        rp.aim(aim.low)
+        hits_new = _repick_first(a, rp, hits, ons_new, secs, mu, blocks, lock, amt)
+    # 選び直す時は、下の段をまず前の選び方の打点で通し（'was'）、できた打点を ① 選び直した後の数と両手の目安 ② 利用者の指示で打点を決めた区間の打点
+    # （指示・量のラインが前と同じに効く）に使ってから、選び直した打点で通す。選び直さない時は 1 回だけ（前と同じ）
+    for turn in (('was', 'new') if rp else ('new',)):
+        if was:
+            was['done'] = hits   # 前の選び方で最後まで通した打点
+            hits = hits_new
+            _rep_sets_switch(a)
+            (it or {}).pop('_rest', None)
+        irep = None
+        if a.intent:   # 意思入れ（区間の指示・全体の量のライン）
+            n_auto = len(hits)
+            hits, irep = intent.apply(hits, ons, secs, it, mu['bars'], int(end), scale=amt_scale, line=False, plan=form.plan(blocks))
+        avoid = _user_avoid(it)   # 利用者の意思入れの区間（自動のくり返しを重ねない）
+        pg = _prev_groups(a, out, it, mu, end, only) if regen and not dv else None   # 前の版のくり返しの組（作業中・棚上げの 2）
+        rgroups = []
+        if getattr(a, 'auto_repeat', True):
+            if pg and pg['groups'] is not None and not getattr(a, 'rep_sets_anchor', False):   # 比べ用の --rep-sets-anchor は組をまっさらに作る
+                rgroups, pg['dropped'] = repeat.carry(pg['groups'], pg['touch'], mu)
+                # 指示が無くなった小節は、分かれた組を元の形に戻す（2026-11-10 利用者・まっさらに作った組がその組の続きなら伸ばす）
+                rgroups, pg['grown'] = repeat.regrow(rgroups, repeat.find(mu, avoid), pg['touch'], avoid, mu)
+            else:
+                rgroups = repeat.find(mu, avoid)
+        if getattr(a, 'echo', True) and not dv:   # 続けて左右反転のセットのリズムをそろえる（automap/echo.py・自動の同じ振りの前＝手本の区間の続きも写る・
+            # 手本の境目と写す側にはかけない）
+            hits, echo_rep = echo.unify(hits, mu, ons, avoid, [g['occ'] for g in rgroups], keep=pg['chains'] if pg else None,
+                                        touch=pg['touch'] if pg else (), grow=repeat.gone(pg['touch'], avoid) if pg else ())
+        if REP_SETS and not dv and getattr(a, 'auto_repeat', True):   # くり返しのセット（--rep-sets・上の説明）: 見つけて打点をそろえる（同じ音楽の区間の写しの前＝
+            # 手本の回の中のセットは写す側の回にも出る）
+            hits = _sets_before(a, hits, rgroups, secs, list(avoid or []) + list(intent.hit_ranges(it, intent.HANDS_KEYS) or []), pg=pg)
+        if getattr(a, 'auto_repeat', True):   # 同じ音楽の区間は譜面ごとくり返す（automap/repeat.py・利用者の意思入れの区間とは重ねない）
+            hits, repeat_groups = repeat.apply(hits, rgroups, secs)
+            if _SETS.get('plans'):   # 写しで変わった区間ごとの両手の数を、そろえる前の写しに戻す
+                hits = _sets_comp(hits, repeat_groups, secs)
+            _group_tough(hits, repeat_groups, it)   # 組の回にかかる振りにくさの差は組の全部の回に
+            if REP_SETS and not dv:   # くり返しのセットの左右逆の組も、前の単位と後ろの単位の同じ所に同じ段
+                _sets_tough(hits, repeat_groups, it)
+        if drum_kind and not dv and getattr(a, 'drum_map', False):   # ドラムの種類で両手（試し・automap/drummap.py）: 写しの後に、両手の数を変えずにその種類の鳴っている所へ入れ替える
+            # （同じ振りの組の回・続けて左右反転のセットはどれも一緒に・意思入れの区間は動かさない）
+            # 動かさないのは両手を決める指示・休み・そのまま残す・同じ振りの区間だけ（intent.HANDS_KEYS・元にする音・量で選び直した区間も
+            # 両手を自動で決める＝入れ替える・2026-11-28）。置き方・型・速さ・決め・コメントの区間でも入れ替える
+            hits, drum_rep = drummap.apply(hits, ons, mu['bars'], Path(a.stems).name, a.seed, secs=secs, avoid=intent.hit_ranges(it, intent.HANDS_KEYS),
+                                           kind=drum_kind, chains=nest.chains(_SETS.get('plans') or []) + ((echo_rep or {}).get('chains') or []))
+        if rp and was:   # 打点の選び直しの 2 回目（くり返しの写しの後・利用者の指示で打点を決めた区間は触らない）
+            units = lambda cs: [[(c[0] + j * c[1], c[0] + (j + 1) * c[1]) for j in range(int(c[2]))] for c in cs]
+            copies = [list(g['occ']) for g in (repeat_groups or [])] + units(nest.chains(_SETS.get('plans') or []))
+            fam = copies + units((echo_rep or {}).get('chains') or [])
+            lock = intent.hit_ranges(it, repick.LOCK) + intent.rest_spans(it)   # 自動の休みも（意思入れの段が決めた）
+            inn = lambda h: any(x - 1e-6 <= h.beat < y - 1e-6 for x, y in lock)
+            hits = sorted([h for h in hits if not inn(h)] + [h for h in was['done'] if inn(h)], key=lambda h: h.beat)
+            want = _repick_want(rp, was['hits'], lock, amt)
+            if amt:   # 量の目安がある曲: 最後の段なので目安の数そのものに（前の選び方では、くり返しの段が足し引きして 1 割ほど外れた）
+                want['notes'] = _repick_want(rp, hits_fit, lock, amt)['notes']
+            hits = rp.apply(hits, secs, fam, copies, lock, want, last=True)
+        if turn == 'was':
+            was = {'hits': [copy.copy(h) for h in hits]}   # 量のラインの前（数と両手の目安）
+        if a.intent and it['line']:   # 全体の量のライン: 自動のくり返しの後（前は意思入れの中で、くり返しが写し直して戻った）・くり返しの回は同じ位置で
+            inner = [[(s + j * U, s + (j + 1) * U) for j in range(k)] for s, U, k in ((echo_rep or {}).get('chains') or [])]
+            # くり返しのセットの続き（左右逆の組の前と後ろの単位）も同じ位置で足し抜き（2026-11-30・後ろの単位だけにラインを引くと後ろの単位だけ
+            # 間引いて左右逆が外れた＝ラインの値が違っても一番大きく変わる単位で決めて全部の単位へ・intent.apply_line の sets）。
+            # 切った続きは全部の単位を合う部分の長さで（単位の終わりの切った長さはほかの打点と同じに小節ごと）・長い物を先に
+            sets_w = ([[(c[0] + j * c[1], c[0] + j * c[1] + c[1] - (c[3] if len(c) > 3 else 0.0)) for j in range(int(c[2]))]
+                       for c in nest.chains(_SETS.get('plans') or [])] if REP_SETS and not dv else [])
+            outer = [list(g['occ']) for g in (repeat_groups or [])] + intent.motif_families(it, hits)
+            hits, lrow = intent.apply_line(hits, it, mu['bars'], int(end), ons, secs, inner, outer, sets=sets_w, done_in=lock if was and 'done' in was else ())
+            if lrow:
+                irep.append(lrow)
     hits = [h for h in hits if tempo.sec(h.beat) >= 1.6]   # 曲の頭が早すぎない（譜面チェックの hotStart は 1.5 秒）
     cut = rhythm.regen_from(proj.get('markers')) if (src != Path(a.input) or regen) and not dv else None   # 「ここから」: 結果のファイルの前の部分を残す（派生では使わない）
+    cut_real = cut
     keep, init = None, None
     if cut is not None:
         keep = nlmf.items_before(proj, dkey, cut)
         kept_notes = [{'beat': t[0], 'x': t[1], 'y': t[2], 'c': t[3], 'd': t[4]} for t in keep['notes']]
+        if sw:
+            cut, kept_notes = swing.name(cut), swing.to_name(kept_notes)
         init = flow.init_from(kept_notes, tempo)
         hits = [h for h in hits if h.beat >= cut - 1e-6]
     end_clip = math.ceil(end / 4) * 4
     keeps = intent.keep_ranges(it) if not dv else []   # 意思入れの「そのまま残す」（前の譜面のノーツを NLM の「固定」と同じに残す・基準だけ）
-    plan = _keep_plan(proj, dkey, as_written, end_clip, cut, only, keeps) if (regen or dv) else None
+    plan = _plan_in_name(_keep_plan(proj, dkey, as_written, end_clip, cut_real, only_real, [(swing.real(x), swing.real(y)) for x, y in keeps] if sw else keeps),
+                         sw) if (regen or dv) else None
     # 曲の終わりを詰めてある（NLM かアプリの「終わりを詰める」・automap/tail.py）: 切る所の 2 秒前より後ろには新しく打たない（後で書き出しから
     # 落ちるノーツを作らない）。落とすのは打点だけ＝曲の終わりの拍 end・クリップを敷く範囲（_cover_clips・coverage_holes）は元の長さのまま
     # （縮めると、後で元の長さに戻した時に足りない所が「NLM で消した所」とみなされて二度と打たれない）。残したノーツ（NLM で直した所・固定）は
     # そのまま。打たない範囲として plan の blocked に足す＝後の段（入りの前に足す・偶奇合わせ・派生の足し）もここには足さない
-    tl_lim = tail.hit_limit(proj, end * 60 / bpm - lead / 1000)
+    tl_lim = tail.hit_limit(proj, tempo_real.sec(end) - lead / 1000)
+    if sw and tl_lim is not None:
+        tl_lim = swing.name(tl_lim)
     tl_blk = [(tl_lim + 1e-6, max(end_clip, tl_lim) + 64.0)] if tl_lim is not None else []
     if plan and tl_blk:
         plan = dict(plan, blocked=plan['blocked'] + tl_blk, prev_notes=[n for n in plan['prev_notes'] if n['beat'] <= tl_lim + 1e-6])
     if dv:   # 派生: 打点を基準の譜面から（下は間引く・上は足す）。派生の難易度の NLM で直した所は下の決まりで残る
         dv['lane'] = _derive_lane(proj, dv['bkey'], plan)
-        dv.update({'as_written': as_written, 'end_clip': end_clip, 'with': _derive_with(a), 'tail_blk': tl_blk})   # 一緒に作る派生の見込みに使う
+        dv.update({'as_written': as_written, 'end_clip': end_clip, 'with': _derive_with(a), 'tail_blk': tl_blk, 'swing': sw})   # 一緒に作る派生の見込みに使う
         dv.update(out=out, used_groups=repeat_groups)   # 同じ音楽の区間の組（基準の報告が読めない時はこの作り直しで選び直した組）
         hits = _derive_hits(a, proj, dv['bkey'], hits, it, secs, ons, mu, tempo, end, plan, dv)
     if plan:   # NLM で直した所（残したクリップ・消した所）には打たない・残したノーツから 1/8 拍未満にも打たない。残したノーツは決めたノーツとして流れへ
@@ -3578,6 +3768,8 @@ def _compose(a):
         hits = sorted(hits + kh, key=lambda h: h.beat)
     elif tl_blk:   # 初めて作る（結果のファイルが無い・--fresh）: 入力の元のプロジェクトが詰めてある時
         hits = [h for h in hits if h.beat <= tl_lim + 1e-6]
+    if rp and plan:   # 打点の選び直し: 前の譜面に寄せる所は、型を選ぶ前に前の譜面の打点に戻す（後の _prev_sync は型を選んだ後＝型が変わって動いた）
+        hits = _repick_prev(hits, _prev_plan(a, plan, it, mu, end, only, tempo), kime.ANCHOR_MARGIN)
     prow, tilt, feats = {}, None, None
     vranges, vrep = _variant_ranges(it, getattr(a, 'variant', 0), only), None   # 「案 k」（「珍しい型まで」は 2026-11-28 に除いた）
     lot = None   # くじで型を選ぶ（試し・--pick lottery・automap/lottery.py）
@@ -3626,7 +3818,7 @@ def _compose(a):
         from . import library_db, melody as mel_m
         try:
             # 歌の次の手がかり: その他の楽器の高さ（表に有る時だけ取る・分けた音のフォルダの other_notes.json に控える）・ドラムの種類と強さ（打点の候補）
-            m_other = (mel_m.other_notes(a.stems, bpm, lead, Path(a.stems) / 'other_notes.json')
+            m_other = (mel_m.other_notes(a.stems, bpm, lead, Path(a.stems) / 'other_notes.json', tempo_real)
                        if 'o' in mel_m.CUES and mel_m.load(a.melody_box).get('idx', {}).get('o') else None)
             m_avoid = _box_avoid(it)   # 箱を引く小節は、打点を変える利用者の指示の無い最初の小節（melody.draw_bars）
             bgd0 = bgd
@@ -3644,7 +3836,7 @@ def _compose(a):
                 return mel_m.apply(bgd0, blocks, mu, ons_d.get('vocal') or [], hits, lib,
                                    lot['level'] if lot else len(library_db.RARITY) - 1, lot['seed'] if lot else tseed,
                                    a.melody_box, step=k, bpm=bpm, other=m_other, ons=ons_d, avoid=m_avoid,
-                                   tough=m_tough, tough0=t_song or 0, prefer=m_pref, lift=lot.get('lift', 0) if lot else 0)
+                                   tough=m_tough, tough0=t_song or 0, prefer=m_pref, lift=lot.get('lift', 0) if lot else 0, tempo=tempo_real)
             bgd, mel_rep, m_over, m_rar = box_k(0)
             box0 = {i: (bgd[i], th, mel_rep['bar'][i]) for i, th in m_over.items()}   # 箱の型にした小節（後で替えられたかを見る）
             vbox = _VariantBox(box_k)
@@ -3720,7 +3912,7 @@ def _compose(a):
         anc['regroup'] = (list(pg.get('dropped') or []) + list(pg.get('grown') or []) + split
                           + list((_SETS.get('carry') or {}).get('spans') or []) + list(pg.get('regroup') or []))   # 前の版の数えない所も
     if anc.get('at'):
-        hits = _prev_sync(hits, anc, ons, kime.ANCHOR_MARGIN)
+        hits = _prev_sync(hits, anc, ons, kime.ANCHOR_MARGIN, bool(rp))
     prev_k, prev_src = _prev_kimes(a, out) if (regen and lib.get('once') and not dv) else (None, None)   # 前の版の決め（報告を書き換える前に読む）
     motif_theme = {}   # 同じ振り（意思入れ）: グループの手本の区間のテーマ
     form_theme, form_rep = {}, []   # 同じ振りの形ごとのテーマ（(グループ, 'A'|'B') → テーマ）・報告の行の元
@@ -3791,7 +3983,7 @@ def _compose(a):
     fst = flow.Style(beam=a.beam, seed=a.seed, noise=0.05, col_cost=(1.5, 0.3, 0.05, 0.0), w_same_hand=1.0, min_gap=0.15, w_center=2.0,
                      w_target={k: 0.0 for k in ('row', 'dir', 'center', 'still', 'alt', 'col')}, w_pitch=0.35 if prow else 0.0)
     fst.w_left_fast = LEFT_FAST_W   # 片手だけの速い続きは右手に（flow.Style.w_left_fast・2026-11-03）
-    fst.w_fast_set = SPEED_W   # 振りの速さの上限 −1 の区間は交互にできる所で必ず交互に（その指示の無い打点は変わらない）
+    fst.w_fast_set = repick.FAST_W if a._repick else SPEED_W   # 振りの速さの上限 −1 の区間は交互にできる所で必ず交互に（その指示の無い打点は変わらない）
     fst.w_reset = W_RESET   # 長い間の後の振りの順のやり直し（NLM の振りの警告になる）は重く（派生の derive.W_RESET と同じ）
     fst.w_hand_tech = HAND_TECH_K   # 向きの曲がり・大きな移動も右手に（flow.Style.w_hand_tech）
     fst.w_no_side = 0.0 if getattr(a, 'allow_side', False) else NO_SIDE_W        # 横の振りを入れない（振りにくさ +3 で軽く・区間の指示 side が勝つ）
@@ -3892,18 +4084,29 @@ def _compose(a):
                         e_.echo = None
     elif REP_SETS and dv:   # 派生: 基準の表の組のうち基準で左右逆になった組に同じ印（_sets_derive_marks）
         _SETS['marked'] = _sets_derive_marks(events, dv.get('at'), _base_report(a, out) or '')
-    win = {'pre': [{'beat': t[0], 'x': t[1], 'y': t[2], 'c': t[3], 'd': t[4]} for t in keep['notes']] if keep else [], 'spans': []} \
+    win = {'pre': kept_notes if keep else [], 'spans': []} \
         if (only and plan and not window.full_wanted()) else None
+
+    near_tried = set()   # 同じ手が近い所を直そうとして減らなかった組（repick.generate）
+
+    if dv:
+        dv['tempo'] = tempo
+        aim = _aim_of(a, dkey, dv, it, None, (), out)
+    loose = aim.loose(events) if aim else ()   # 増やした所だけ 1/4 拍まで
 
     def flow_gen():
         if hb is not None:
             _mark_bars(events, hits, hb, home_p, bblk, cont_p)
         _mark_tough(events, hits, tough)
-        if win is None:
-            return flow.generate(events, fst, init=init)
-        g, c, sp = window.generate(events, hits, fst, only, tempo, init=init, pre=win['pre'], bars=hb if home_p is not None else None)
-        win['spans'].append(sp)
-        return g, c
+
+        def run(evs):
+            if win is None:
+                return flow.generate(evs, fst, init=init)
+            g, c, sp = window.generate(evs, hits, fst, only, tempo, init=init, pre=win['pre'], bars=hb if home_p is not None else None)
+            win['spans'].append(sp)
+            return g, c
+        return repick.generate(run, events, bpm if tempo_real.flat else tempo.bpm_at, sw, fst.min_gap, near_tried,
+                               loose=loose, low=aim.low) if a._repick else run(events)   # 同じ手が近づきすぎないように（repick.hand_gap）
     t0 = time.time()
     gen, cost = flow_gen()
     if _SETS.get('marked'):   # くり返しのセットの見直し（nest.check）: 印を外す単位 → 外す前に新しいセットの頭の型を引き直す（_sets_retry）・
@@ -4037,21 +4240,22 @@ def _compose(a):
     kept_b = {round(h.beat, 4) for h in hits if getattr(h, 'kept', False)}
     gen = [n for n in gen if round(n['beat'], 4) not in kept_b]
     hits = [h for h in hits if not getattr(h, 'kept', False)]
+    gen_real = swing.to_real(gen) if sw else gen   # .nlmf に書く拍（ハネた曲は名前の拍を本当の拍に）
     if plan:   # 作ったままのクリップだけ入れ替える（残したクリップ・消した所はそのまま）
         nlmf.remove_clips(proj, dkey, plan['remove'])
-        clips = _cover_clips(proj, gen, end_clip, exclude=plan['exclude'], extra=plan['carry']) + plan['split']
+        clips = _cover_clips(proj, gen_real, end_clip, exclude=plan['exclude'], extra=plan['carry']) + plan['split']
         lane = dv['lane'] if dv else plan['lane']   # 派生は基準の作ったクリップと同じレーン（レーンを足すと全部の難易度の番号がずれる）
         if lane is None:   # 作ったクリップが1つも無い（全部消した等）＝一番上に新しいレーン
             nlmf.put_note_lane(proj, {dkey: clips})
         else:
             nlmf.put_clips(proj, dkey, clips, lane)
     else:
-        _put_new_lane(proj, dkey, gen, keep, end_clip)
+        _put_new_lane(proj, dkey, gen_real, keep, end_clip)
     if not dv:   # 派生は書き出すフォルダ名・サブタイトルに触らない（基準の作り直しが付けた物のまま）
         # 書き出すフォルダ名もサブタイトルも触らない（前の既定の「意思入れ」「試作5」は空に）。前は -i を足していて、書き出した後に
         # 作り直すと次の書き出しが別のフォルダになり Beat Saber に同じ曲が 2 つ出た（2026-11-09）。取り込みの最初の作り直しも同じ（前は -5・「試作5」）
         _clear_old_subtitle(proj)
-    njs_line = _set_njs(proj, dkey, tempo, base=getattr(a, 'njs_base', None), base_formula=getattr(a, 'njs_base_formula', None),
+    njs_line = _set_njs(proj, dkey, tempo_real, base=getattr(a, 'njs_base', None), base_formula=getattr(a, 'njs_base_formula', None),
                         dv=dv)   # NJS（★・BPM・難易度から・3D で決めた基準の NJS があれば基準はその値・NLM で決めた値は上書きしない）
     if not dv and njs_line:   # 基準: ほかの難易度（アプリが NJS を書いた物）の見え始める距離も整える（前の版で作った派生はオフセット 0 のまま）
         jd_more = _fix_jd_others(proj, dkey)
@@ -4062,7 +4266,7 @@ def _compose(a):
         if diffs.mark_default(proj, dkey):
             print(T('compose.exportMark', '書き出す印: {diff} に付けた（まだ決めていなかった）', diff=diffs.TEXT[diffs.name_of(dkey)]))
     _save(proj, out)
-    final = nlmf.clip_notes(proj, dkey, include_muted=True)   # 残したクリップも入れた、この難易度の譜面
+    final = _notes_of(proj, dkey, sw, include_muted=True)   # 残したクリップも入れた、この難易度の譜面
     kept_sp = ([(-1e9, cut)] if cut is not None else []) + (list(plan['blocked']) if plan else [])   # 作り直さなかった所（残したノーツ）
     # 区間だけ・「ここから」: 作り直さなかった所の続けて左右反転・短い往復は前の版の報告から書き写す（次の作り直しが曲の全部の引き継ぎとして読む）
     part = _part_of(only, cut) if not dv else None
@@ -4098,6 +4302,8 @@ def _compose(a):
              *filter(None, [_PART_LINE if pc and pc['ok'] else '']),   # 区間だけ・「ここから」の報告が曲の全部の続け・往復を持つ印
              *filter(None, [rhythm.pull_text(vpull) and '- ' + rhythm.pull_text(vpull)]),   # 歌を拍に寄せた（寄せる区間が無ければ行も足さない）
              *filter(None, [groove.report_line(groove_rep)]),   # リズムの型（--no-groove なら行も足さない）
+             *_aim_line(aim, final if (dv or plan) else gen, tempo, proj['bpm'], a),   # 頼んだ濃さと同じ手の間（増やした譜面だけ）
+             *repick.report_lines(rp, final if (dv or plan) else gen, swn),   # 打点の選び直し・ハネた曲（効いた曲だけ・ほかは行も足さない）
              *filter(None, [trial_line]),   # 試しの切り替え（どれも既定なら行も足さない）
              *filter(None, [drummap.report_line(drum_rep)]),   # ドラムの種類で両手（--drum-map の時だけ・無ければ行も足さない）
              *filter(None, [_drum_moves_line(drum_rep) if not dv else _drum_derive_line(dv)]),   # 入れ替えた組（派生が読む）・派生の入れ替え
@@ -4123,7 +4329,7 @@ def _compose(a):
              (f'- 「ここから」（拍 {cut:g}）より前は結果のファイルのまま残した（ノーツ {len(keep["notes"])}・'
               f'ほか {sum(len(v) for k, v in keep.items() if k != "notes")}）。後ろだけ作り直した' if cut is not None else ''), '',
              *(_derive_lines(dv, final, tempo, proj, plan, n_anc, a, lib) if dv else []),
-             *(_keep_table(plan, tempo, proj) if plan else []),
+             *(_keep_table(plan, tempo_real, proj) if plan else []),
              '## 区間ごとのテーマ（右手の形・x y。左手は左右反転）', '',
              '| 区間 | 拍 | 盛り上がり | 打点（1拍） | 山の音 | テーマ（曲数） | 変え方 |', '|---|---|---|---|---|---|---|']
     for si, sec in enumerate(secs):
@@ -4159,12 +4365,12 @@ def _compose(a):
     if dv and not lot:   # 前の選び方の派生: 決めを入れないので表も書かない（くじの派生は自分の報告＝<結果>.<派生>.report.md に書く）
         pass
     elif lib.get('once'):
-        lines += ['', kime.REPORT_HEAD, '', *_kime_lines(kimes, secs, tempo, proj, getattr(a, 'no_kime', False), k_want, k_avoid, k_carry)]
+        lines += ['', kime.REPORT_HEAD, '', *_kime_lines(kimes, secs, tempo, proj, getattr(a, 'no_kime', False), k_want, k_avoid, k_carry, sw)]
         if prev_k is not None and not getattr(a, 'no_kime', False):   # 残したノーツの中の決め（区間だけ作り直した時は無くても節を書く＝次の作り直しが外の決めを知る）
             rows = _kept_kimes(prev_k, kimes, kept_sp, final)
             if rows or only or cut is not None:
                 lines += ['', kime.CARRY_HEAD, '', f'- {len(rows)}（作り直さなかった所＝前の版のまま・{prev_src} から）', '',
-                          *(_kime_head() + [_kime_row(r) for r in rows] if rows else [])]
+                          *(_kime_head() + [_kime_row(r, sw) for r in rows] if rows else [])]
     elif k_want or k_avoid:
         lines += ['', '## 決め（珍しい型）', '', '- 区間の指示「決め」（と珍しい型までの区間の決め）は効かない: 型の書き出しに1回だけの並びが無い']
     if a.intent and dv:
@@ -4213,7 +4419,7 @@ def _compose(a):
             fl = mel_m.follow_line({i: box0[i][0][1] for i in placed if i in box0}, final if (dv or plan) else gen, mu['bars'])
             if fl:
                 lines.append(fl)
-    lines += ['', '## 曲の流れの表（まとまり・くり返しの記号・盛り上がりの段階 0〜3）', '', form.table(blocks, bpm, lead)]
+    lines += ['', '## 曲の流れの表（まとまり・くり返しの記号・盛り上がりの段階 0〜3）', '', form.table(blocks, bpm, lead, tempo_real)]
     notes_h = [(b, t) for s_ in secs for b, t, _ in s_.tags if namewords.is_comment(t)]   # 「※」か「//」で始まる名前
     if notes_h:
         lines += ['', '## 人のコメント（※のマーカー）', ''] + [f'- 拍 {b:g}: {t}' for b, t in sorted(notes_h)]
@@ -4352,12 +4558,14 @@ def _kime_head():
             '|---|---|---|---|---|---|---|---|']
 
 
-def _kime_row(r):
-    """決めの表の1行（r＝kime.parse_row と同じ形の dict。読むのは kime.parse_row・app/check.py）"""
+def _kime_row(r, sw=None):
+    """決めの表の1行（r＝kime.parse_row と同じ形の dict。読むのは kime.parse_row・app/check.py）。sw＝ハネた曲: 拍は本当の拍で書く（アプリが譜面の
+    ノーツと比べる・次の作り直しは _prev_kimes が名前の拍に直して読む）"""
     t = f'{r["t"]:.1f}' if r.get('t') is not None else ''
-    pl = f'{r["place"]}（拍 {r["place_beat"]:g}）' if r.get('place_beat') is not None else (r.get('place') or '')
+    g = (lambda b: format(round(swing.real(b), 3), '.10g')) if sw else (lambda b: f'{b:g}')
+    pl = f'{r["place"]}（拍 {g(r["place_beat"])}）' if r.get('place_beat') is not None else (r.get('place') or '')
     seq = r.get('seq_text') or _cyc_text(r['seq'])
-    return (f'| {r["b0"]:g}〜{r["b1"]:g} | {t} | {r.get("sec") or ""} | {pl} | {"右" if r["hand"] == flow.RIGHT else "左"} | {seq} | '
+    return (f'| {g(r["b0"])}〜{g(r["b1"])} | {t} | {r.get("sec") or ""} | {pl} | {"右" if r["hand"] == flow.RIGHT else "左"} | {seq} | '
             f'{r.get("maps")}（{r.get("freq")}・{r.get("hard")}） | {r.get("placed")} / {r.get("total") if r.get("total") is not None else len(r["seq"])} |')
 
 
@@ -4385,7 +4593,11 @@ def _prev_kimes(a, out):
             md = p.read_text(encoding='utf-8')
         except OSError:
             continue
-        return kime.prev_kimes(md), p.name
+        ks = kime.prev_kimes(md)
+        if ks and getattr(a, '_swing', None):   # ハネた曲: 表は本当の拍（_kime_row）→ 名前の拍に
+            ks = [dict(r, b0=swing.name(r['b0']), b1=swing.name(r['b1']),
+                       place_beat=None if r.get('place_beat') is None else swing.name(r['place_beat'])) for r in ks]
+        return ks, p.name
     return None, None
 
 
@@ -4400,7 +4612,7 @@ def _carry_line(carry, kimes):
             + ('。引き継がなかった前の決め: ' + '・'.join(f'拍 {r["b0"]:g}〜{r["b1"]:g}（{why}）' for r, why in other) if other else '')]
 
 
-def _kime_lines(kimes, secs, tempo, proj, off_flag=False, want=(), avoid=(), carry=None):
+def _kime_lines(kimes, secs, tempo, proj, off_flag=False, want=(), avoid=(), carry=None, sw=None):
     """報告の「決め（珍しい型）」の節の中身（kime.py）。want・avoid＝区間の指示の決め（入れる・入れない）。carry＝前の版から引き継いだ
     様子（cmd_compose の k_carry）"""
     if off_flag:
@@ -4425,7 +4637,7 @@ def _kime_lines(kimes, secs, tempo, proj, off_flag=False, want=(), avoid=(), car
         it = k.item
         out.append(_kime_row({'b0': k.beats[0], 'b1': k.beats[-1], 't': tempo.sec(k.beats[0]) + off, 'sec': f'{sec.name}{sec.nth + 1}' if sec else '',
                               'place': k.place.kind, 'place_beat': k.place.beat, 'hand': k.hand, 'seq': k.seq, 'maps': it.get('maps'),
-                              'freq': it.get('freq'), 'hard': (it.get('hard') or {}).get('class', ''), 'placed': k.placed, 'total': len(k.seq)}))
+                              'freq': it.get('freq'), 'hard': (it.get('hard') or {}).get('class', ''), 'placed': k.placed, 'total': len(k.seq)}, sw))
     return out
 
 
@@ -4499,6 +4711,13 @@ def main(argv=None):
                    help='くり返しのセット（automap/rep_detect.py・nest.py・アプリの作り直しは必ず付ける＝新しい作り・2026-11-30）: 音楽から見つけた'
                         'すぐ後ろのくり返しを頭から 2 つずつのセット（元・左右逆）に組み、セットの 2 つ目を手を入れ替えた左右逆に（続けて左右反転の印の'
                         '代わり・同じ音楽の区間はどの組も 2 回目を左右反転）。CLI は引数がある時だけ（無ければ前と 1 ビットも同じ）')
+    c.add_argument('--repick', nargs='?', const='auto', default=None,
+                   help='打点の選び直し（automap/repick.py・アプリの作り直しは必ず付ける・2026-12-28）: 自動の打点を、分けた音の打点の強さ（根拠）で選び直す。'
+                        'ノーツの数は選び直す前（量の目安）に合わせる・利用者の指示で打点を決めた区間は触らない。数を渡すと境の倍をその数に決める（比べ用・'
+                        '1＝試しの道具と同じ境）。無ければ前と 1 ビットも同じ')
+    c.add_argument('--swing', nargs='?', const='auto', default=None, choices=('auto', 'on'),
+                   help='ハネた曲（シャッフル）だけ、裏の打点を 1/3 拍の目盛りに置く（automap/swing.py・アプリの作り直しは必ず付ける・2026-12-28）: ドラムの'
+                        '打点の位置で決め、ハネていない曲には効かない。選び直しも一緒に効く。on＝判定によらず使う（比べ用）')
     c.add_argument('--rep-sets-anchor', action='store_true',
                    help='比べ用（アプリは設定の rep_sets_anchor に手で書いた時だけ）: 前の作りの譜面に「変えた所だけ」をかける時も作り方の印の違いで'
                         '寄せをやめず、くり返しの所だけ自由に作る（組はまっさらに作る）＝試しの作り方（2026-11-29〜30）と同じ答え')

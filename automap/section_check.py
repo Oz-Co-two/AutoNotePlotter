@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import stats
+from . import nlmf, stats
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -344,11 +344,13 @@ def overlap(a, b):
 
 # ---- 数える ----
 
-def check(notes, sections, bpm, blocks=None, index=None):
+def check(notes, sections, bpm, blocks=None, index=None, tempo=None):
     """notes＝[(拍, 色, x, y, 向き)]・sections＝sections_of の結果・blocks＝[(拍の始まり, 終わり, 記号)]・index＝Index（None なら 1 を出さない）
-    → 区間ごとの数字の並び（区間の順）"""
+    → 区間ごとの数字の並び（区間の順）。tempo＝テンポの変わる曲の目盛り（nlmf.TempoMap・無ければ bpm で一定）"""
+    tm = tempo or nlmf.TempoMap(bpm)
     notes = sorted(((float(b), int(c), x, y, int(d)) for b, c, x, y, d in notes), key=lambda n: (n[0], n[1]))   # stats.summarize と同じ並べ方（同じ拍・同じ色は来た順）
     spb = 60.0 / float(bpm)
+    sec_of = (lambda b: b * spb) if tm.flat else tm.sec
     S = [dict(i=i, name=s['name'], tags=s.get('tags') or [], b0=s['b0'], b1=s['b1']) for i, s in enumerate(sections)]
     edges = np.array([s['b0'] for s in S] + [S[-1]['b1'] if S else 0.0])
 
@@ -376,7 +378,7 @@ def check(notes, sections, bpm, blocks=None, index=None):
     # 3: 振りの交互の崩れ・NLM の振りの警告と同じ決まり（stats.summarize と同じ。2つ目の振り・ノーツの区間に数える）
     nd = [{'beat': b, 'c': c, 'x': x, 'y': y, 'd': d} for b, c, x, y, d in notes]
     for c in (0, 1):
-        sw = stats._swings([n for n in nd if n['c'] == c], lambda b: b * spb)
+        sw = stats._swings([n for n in nd if n['c'] == c], sec_of)
         for a, bb in zip(sw, sw[1:]):
             i = sec_at(bb[1]['beat'])
             if i is None:
@@ -396,7 +398,7 @@ def check(notes, sections, bpm, blocks=None, index=None):
                 if i is not None:
                     S[i]['warn'] += 1
     for s in S:
-        dur = (s['b1'] - s['b0']) * spb
+        dur = (s['b1'] - s['b0']) * spb if tm.flat else tm.secs(s['b0'], s['b1'] - s['b0'])
         s['sec'] = round(dur, 2)
         s['nps'] = round(s['notes'] / dur, 2) if dur > 0 else 0
         s['double_rate'] = round(s['double'] / s['events'], 3) if s['events'] else None

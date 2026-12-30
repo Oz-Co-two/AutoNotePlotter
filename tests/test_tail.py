@@ -215,7 +215,7 @@ def test_refuse_while_busy_and_missing(app, monkeypatch):
 @pytest.mark.parametrize('change', [
     {'musicSegs': [{'beat': 0, 'off': 10, 'dur': 5}, {'beat': 10, 'off': 0, 'dur': 5}]},   # 並べ替え
     {'musicBeat': 4}, {'musicSegs': [{'beat': 0, 'off': 1, 'dur': 20}]},                    # ずらした・頭を切って詰めた
-    {'musicSegs': [{'beat': 0, 'off': 'x', 'dur': 5}]}, {'tempoParts': [{'beat': 8, 'bpm': 100}]}], ids=['並べ替え', 'ずらした', '頭を詰めた', '形が違う', 'テンポ'])
+    {'musicSegs': [{'beat': 0, 'off': 'x', 'dur': 5}]}], ids=['並べ替え', 'ずらした', '頭を詰めた', '形が違う'])
 def test_moved_music_is_left_to_nlm(app, change):
     server, T, p = app
     proj = nlmf.load(p)
@@ -227,6 +227,20 @@ def test_moved_music_is_left_to_nlm(app, change):
     assert not st['ok'] and not st['on'] and st['end'] == 30   # 画面は詰めていない時と同じに動く
     with pytest.raises(ValueError, match='NLM の'):
         T.post({'file': p.name, 'cut': 25, 'fade': 2})
+
+
+def test_varying_tempo_can_be_trimmed(app):
+    """テンポの変わる曲（tempoParts）も詰められる（時刻は元の音源の秒・最後のノーツの秒はその所のテンポから）"""
+    server, T, p = app
+    proj = nlmf.load(p)
+    was = T.get({'file': p.name})
+    proj['tempoParts'] = [{'beat': 8, 'bpm': 125}]
+    cli._save(proj, p)
+    r = T.get({'file': p.name})
+    assert r['ok'] and not r['on'] and r['end'] == 30 and r['last'] < was['last'] and r['lo'] < was['lo']
+    r = T.post({'file': p.name, 'cut': 27, 'fade': 1})
+    assert r['wrote'] and r['tail']['cut'] and r['tail']['end'] == 27 and nlmf.load(p)['tempoParts'] == [{'beat': 8, 'bpm': 125}]
+    assert T.post({'file': p.name, 'restore': True})['tail']['end'] == 30
 
 
 def test_middle_cut_is_fine(app):

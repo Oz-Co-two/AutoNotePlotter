@@ -15,7 +15,7 @@
 //   =offline）＝作り物の答えで窓・知らせを出す（サーバーに書かない）→ #uptestOut
 // 画面の字は i18n.js の t・tf・th で包む（キーの頭は up.・共通の ui.・docs/開発メモ/多言語.md）。変更点（update.json の notes）は日本語以外の言語の時に en
 // （無い版・行は ja）。外から来る理由（ng_why・urgent_why）は配布元の文のまま。
-import {$, api} from './store.js';
+import {$, api, askJob} from './store.js';
 import * as player from './player.js';
 import {t, tf, th, raw, lang} from './i18n.js';
 
@@ -189,7 +189,7 @@ async function run(j) {
   const stop = btn($('upBtns'), t('ui.cancel', 'やめる'), '', async () => { stop.disabled = true; try { await call('POST', '/api/job/cancel', {id: JOB}); } catch (e) {} });
   let p;
   for (;;) {
-    try { p = await call('GET', '/api/job?id=' + encodeURIComponent(JOB)); } catch (e) { return fail(e.message); }
+    try { p = await askJob(JOB, {get: call}); } catch (e) { return fail(e.message); }
     const g = p.progress || {};
     if (g.stage === 'download' && g.total) {
       fill.style.width = (100 * (g.done || 0) / g.total).toFixed(1) + '%';

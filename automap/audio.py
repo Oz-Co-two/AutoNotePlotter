@@ -5,7 +5,7 @@
 - 歌: 1音ずつの「歌の音符の表」（始まり・終わり・高さ・強さ）。音の高さは YIN（自己相関の一種）で測り、
   ①無声→有声になった所 ②子音などで音が立ち上がった所 ③高さが半音近く変わってそのまま続いた所、を音の区切りにする。
   声を重ねた所（サビのハモり・重ね録り・合唱）は高さが取れないので、大きさと立ち上がりで拾う（LAYER_*・HEAD）。
-- 秒→拍は NLM と同じ（拍 b の時刻＝b×60/BPM 秒・元の音源の秒＝その時刻−無音追加）。テンポパートは今は扱わない。
+- 秒→拍は NLM と同じ（拍 b の時刻＝b×60/BPM 秒・元の音源の秒＝その時刻−無音追加）。拍 ⇔ 秒は nlmf.TempoMap を通す（テンポの変わる曲＝tempoParts）。
 """
 import json
 import os
@@ -398,9 +398,9 @@ def _nanmedian_filter(x, w):
 
 # ---- 拍 ----
 
-def sec_to_beat(t, bpm, lead_ms):
-    """元の音源の秒 → NLM の拍（テンポパート無し）"""
-    return (t + lead_ms / 1000.0) * bpm / 60.0
+def sec_to_beat(t, bpm, lead_ms, tempo=None):
+    """元の音源の秒 → NLM の拍（tempo＝nlmf.TempoMap・無ければ bpm で一定）"""
+    return (t + lead_ms / 1000.0) * bpm / 60.0 if tempo is None else tempo.beat(t + lead_ms / 1000.0)
 
 
 def snap(beat, grids=(4, 3)):

@@ -8,6 +8,7 @@
 軽い部品（標準ライブラリだけ・アプリのサーバーが読む）。手本の箱の表は見出し（info）だけを読む。
 報告の行の形（LINE・text の字）は作る側が読む＝変えたらテスト（tests/test_compose_regen.py・test_versions.py）も直す。
 """
+import hashlib
 import json
 import re
 import sqlite3
@@ -42,6 +43,9 @@ def box_text(path):
     return f'手本の箱（{p.name}・{more}）'
 
 
+REPICK = '打点の選び直し（--repick）'   # 2026-12-28 から（automap/repick.py）＝この字の無い前の版の報告とは違う作り
+SWING = 'ハネた裏は 1/3 拍（--swing）'   # ハネた曲だけの字（2026-12-28・automap/swing.py）＝ハネていない曲の字には入らない
+TEMPO = 'テンポの変わる曲の目盛り（'   # テンポの変わる曲（tempoParts）だけの字（2026-12-28）: 目盛りを変えた譜面（拍の番号が違う）には寄せない
 DBL = '両手も量に合わせる（--dbl-scale）'   # 量の目安で打点を増やした倍率に両手も（2026-11-28 利用者が採用・既定は入り）＝この字の無い前の版の報告とは違う作り
 
 
@@ -57,8 +61,16 @@ def _trial(erun=0.0, echo=0.0, follow=0.0, follow_echo=False, ease_inner=None):
     return out
 
 
-def text(drum_map=False, melody_box=None, dbl_scale=False, rep_sets=False, **trial):
-    """作り方 → 報告の行の字（新しい作りが無ければ OLD）。dbl_scale＝量の目安で両手も増やす（新しい作りの時だけ字に入れる＝前の作りの字は OLD のまま）"""
+def tempo_text(tp):
+    """テンポの変わる曲の目盛り tp（nlmf.TempoMap.key・一定の曲は None）→ 字（区分の数と指紋）"""
+    if not tp:
+        return None
+    return f'{TEMPO}{len(tp)} 区分・{hashlib.sha1(json.dumps(tp).encode("ascii")).hexdigest()[:6]}）'
+
+
+def text(drum_map=False, melody_box=None, dbl_scale=False, rep_sets=False, repick=False, swing=False, tp=None, **trial):
+    """作り方 → 報告の行の字（新しい作りが無ければ OLD）。dbl_scale＝量の目安で両手も増やす（新しい作りの時だけ字に入れる＝前の作りの字は OLD のまま）・
+    swing＝--swing が効いた曲（ハネた曲）か（ハネた曲は --repick が無くても選び直す）・tp＝テンポの変わる曲の目盛り（tempo_text）"""
     on = {'drum_map': drum_map, 'rep_sets': rep_sets}
     parts = [t for k, t in FLAGS if on[k]]
     box = box_text(melody_box)
@@ -66,28 +78,36 @@ def text(drum_map=False, melody_box=None, dbl_scale=False, rep_sets=False, **tri
         parts.append(box)
     if parts and dbl_scale:
         parts.append(DBL)
+    if repick or swing:
+        parts.append(REPICK)
+    if swing:
+        parts.append(SWING)
+    if tp:
+        parts.append(tempo_text(tp))
     if parts:
         parts += _trial(**trial)
     return '・'.join(parts) or OLD
 
 
 def of_args(a):
-    """compose の引数（argparse の答え）→ 字"""
+    """compose の引数（argparse の答え）→ 字。--repick・--swing は効いた曲だけ（a._repick・a._swing＝compose が決める）"""
     return text(drum_map=getattr(a, 'drum_map', None), melody_box=getattr(a, 'melody_box', None), dbl_scale=getattr(a, 'dbl_scale', True),
-                rep_sets=bool(getattr(a, 'rep_sets', False)),
+                rep_sets=bool(getattr(a, 'rep_sets', False)), repick=bool(getattr(a, '_repick', False)), swing=bool(getattr(a, '_swing', False)),
+                tp=getattr(a, '_tp', None),
                 erun=getattr(a, 'erun_min_sec', 0.0) or 0.0, echo=getattr(a, 'echo_min_sec', 0.0) or 0.0, follow=getattr(a, 'box_follow', 0.0) or 0.0,
                 follow_echo=bool(getattr(a, 'box_follow_echo', False)), ease_inner=getattr(a, 'ease_inner', None))
 
 
-def of_argv(argv):
-    """compose の引数の並び（アプリの library.melody_extra の答え）→ 字"""
+def of_argv(argv, swing=False, tp=None):
+    """compose の引数の並び（アプリの library.melody_extra の答え）→ 字。swing＝この曲はハネた曲か（--swing がある時だけ効く・決めるのは呼ぶ側＝
+    swing.judge_stems）・tp＝この曲のテンポの目盛り（nlmf.TempoMap.key）"""
     argv = list(argv)
 
     def val(k, default=None):
         return argv[argv.index(k) + 1] if k in argv and argv.index(k) + 1 < len(argv) else default
     num = lambda k: float(val(k, 0) or 0)
     return text(drum_map='--drum-map' in argv, melody_box=val('--melody-box'), dbl_scale='--no-dbl-scale' not in argv,
-                rep_sets='--rep-sets' in argv,
+                rep_sets='--rep-sets' in argv, repick='--repick' in argv, swing=swing and '--swing' in argv, tp=tp,
                 erun=num('--erun-min-sec'), echo=num('--echo-min-sec'), follow=num('--box-follow'), follow_echo='--box-follow-echo' in argv,
                 ease_inner=val('--ease-inner'))
 
@@ -100,13 +120,18 @@ def of_report(md):
     return OLD
 
 
+def has(t, what):
+    """作り方の字に repick（打点の選び直し）・swing（ハネた裏）が入っているか"""
+    return {'repick': REPICK, 'swing': SWING}[what] in (t or '')
+
+
 def line(t):
     return LINE + t
 
 
 SHORT = (('--drum-map', 'ドラムの両手'), ('--rep-sets', 'くり返しのセット'), ('--drum-rows', 'ドラムの段'), ('--drum-switch', 'ドラムの型で切り替え'),
-         ('--melody-self', 'メロディの組'), ('手本の箱（', '手本の箱'), ('--dbl-scale', '両手も量に'), ('--erun-min-sec', '速い所の片手'),
-         ('--box-follow', '箱の型どおり'), ('--ease-inner', '下げ先'))   # 除いた 3 つも前の版の報告の字を読むために残す
+         ('--melody-self', 'メロディの組'), ('手本の箱（', '手本の箱'), ('--dbl-scale', '両手も量に'), ('--repick', '打点の選び直し'), ('--swing', 'ハネた裏'), ('--erun-min-sec', '速い所の片手'),
+         ('--box-follow', '箱の型どおり'), ('--ease-inner', '下げ先'), (TEMPO, 'テンポの変化'))   # 除いた 3 つも前の版の報告の字を読むために残す
 
 
 def short(t):

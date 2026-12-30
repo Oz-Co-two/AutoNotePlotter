@@ -215,13 +215,13 @@ Windows の配布物に入れる Python の部品です。版は `requirements.t
 | setuptools | 84.2.1 | MIT（同梱の部品は各ライセンス） | torch が使う |
 | numpy・soundfile・cffi・pycparser・packaging・typing_extensions | 3.2 と同じ | 3.2 と同じ | |
 
-### 3.4 Demucs の学習済みの重み（htdemucs_ft）
+### 3.4 Demucs の学習済みの重み（htdemucs_ft・htdemucs）
 
 | 項目 | 内容 |
 |---|---|
-| 物 | htdemucs_ft（4つのモデルの平均。safetensors 4つ・合わせて約 340MB） |
-| 取る所 | Hugging Face の `adefossez/HTDemucs-ft`（取れなければ Meta の `dl.fbaipublicfiles.com/demucs/`）。初めて分ける時に Demucs が取り、利用者の PC の Hugging Face の置き場に置く |
-| ライセンス | **決まっていない**。Hugging Face のページにライセンスの記載が無い。Demucs の README（adefossez/demucs）は「コードは MIT。重みのライセンスははっきりしない（MusDB に研究目的でしか使えないデータが含まれる・Meta の内部のデータで学習した）・作者は許可を出せない」としている |
+| 物 | htdemucs_ft（音ごとに専門のモデル・合わせて 4 つ。safetensors 4つ・合わせて約 340MB）。CPU 版で音の分け方「速い」を選んだ時だけ、htdemucs（モデル 1 つ・約 84MB）も |
+| 取る所 | Hugging Face の `adefossez/HTDemucs-ft`（取れなければ Meta の `dl.fbaipublicfiles.com/demucs/`）。初めて分ける時に Demucs が取り、利用者の PC の Hugging Face の置き場に置く。htdemucs は Hugging Face の `adefossez/HTDemucs` から、「速い」を初めて使う時にアプリが取り（版と sha256 を固定）、音を分ける部品のフォルダの中（`hf/hub/`）に置く |
+| ライセンス | **決まっていない**（htdemucs も同じ）。Hugging Face のページにライセンスの記載が無い。Demucs の README（adefossez/demucs）は「コードは MIT。重みのライセンスははっきりしない（MusDB に研究目的でしか使えないデータが含まれる・Meta の内部のデータで学習した）・作者は許可を出せない」としている |
 | 学習に使ったデータ | MusDB HQ と 800 曲（Meta の内部のデータ） |
 
 → **重みは配布物に入れず、今と同じく利用者の PC が初回に取る**形をすすめます。重みはこのプログラムの GPLv3 の対象外です。

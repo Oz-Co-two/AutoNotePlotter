@@ -504,6 +504,10 @@ class Run:
         return p
 
 
+# テスト（全部）の上限の秒: PC 全体の順番待ち（tests/conftest.py）が待つのは 30 分まで・流れ始めてからは 60 分まで＝その合計
+PYTEST_SECS = 5400
+
+
 class Later:
     """段を裏（別の流れ）で先に始め、終わりは後の R.step の中で wait で待つ（互いに関係ない段を並べる・2026-11-15）。wait は fn の戻り値
     （fn の中の Fail などはそのまま上げる）。took＝fn にかかった秒"""
@@ -1010,8 +1014,8 @@ def cmd_release(a):
         #    （tests/test_song_analysis.py の AUTOMAP_FULL_ANALYSIS・2026-11-09 利用者「リリース前に確認が出来ていれば良い」）
         def run_tests():
             env = dict(os.environ, PYTHONIOENCODING='utf-8', AUTOMAP_FULL_ANALYSIS='1')
-            r = subprocess.run([sys.executable, '-m', 'pytest', '-q'], cwd=str(REPO), capture_output=True, env=env, timeout=1800)
-            out = (r.stdout + r.stderr).decode('utf-8', 'replace')
+            r = subprocess.run([sys.executable, '-m', 'pytest', '-q'], cwd=str(REPO), capture_output=True, env=env, timeout=PYTEST_SECS)
+            out = (r.stderr + r.stdout).decode('utf-8', 'replace')
             (R.logs / 'pytest.log').write_text(out, encoding='utf-8')
             tail = ([ln.strip(' =') for ln in out.splitlines() if ln.strip()] or [''])[-1]
             need(r.returncode == 0, f'通らなかった（{R.logs / "pytest.log"}）: {tail}')
@@ -1045,7 +1049,7 @@ def cmd_release(a):
                 s['note'] = f'{ver_of(build)}・{sz.group(1)[:120] if sz else ""}'
         if tests:
             with R.step('テスト（全部・曲の解析の答え合わせは控えを使わずに計算・配布物を作るのと同時に）') as s:
-                s['note'] = tests.wait() + f'（裏で {tests.took:.0f} 秒）'
+                s['note'] = tests.wait(PYTEST_SECS + 60) + f'（裏で {tests.took:.0f} 秒）'
         info = json.loads((build / 'build-info.json').read_text(encoding='utf-8'))
         A = info['version']
         R.notes.update({'版': A, 'コード（git describe）': info.get('git'), '埋め込み用の Python': info.get('python'), '作った時刻': info.get('built')})

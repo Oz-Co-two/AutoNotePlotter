@@ -1,0 +1,43 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
+/* 窓のアプリで Windows のタイトルバーを消した時の、上の列の右端の ─ □ ×（js/winbar.js・窓の側は app/window_frame.py・2026-12-30）。
+   起動の表示（desktop.py の SPLASH_HTML）にもこのファイルをそのまま入れる＝ここの外の決まりに頼らない（色だけは :root の変数）。
+   body.winBar＝─ □ × を出している・body.winMax＝最大化している。どちらもブラウザでは付かない＝見た目は変わらない。
+   #winBtns は body の直下に置く（#top の中だと、窓（モーダル）の暗い覆いより上に出せない）。上の列は右の余白でその幅を空ける。
+   重なり: 窓（モーダル）60〜85・起動の失敗の赤い帯 99999 より上（いつでも閉じられるように） */
+:root{--winW:132px; --winH:calc(2.9rem + 2px); --winClose:#c42b1c}   /* --winH＝上の列の 1 段目の高さ（上下の余白 .45rem ずつ＋ボタン） */
+#winBtns{position:fixed;top:0;right:0;z-index:100002;display:flex;width:var(--winW);height:var(--winH);background:var(--topbar);visibility:visible}
+#winBtns button{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;padding:0;margin:0;border:none;border-radius:0;
+  background:none;color:var(--textdim);cursor:default}
+#winBtns button:hover:not(:disabled){background:var(--topbar-line);color:var(--text)}
+#winBtns button[data-win=close]:hover:not(:disabled){background:var(--winClose);color:var(--text)}
+#winTop{position:fixed;left:0;top:0;right:0;height:4px;z-index:100001;cursor:ns-resize}   /* 上の端で高さを変える（窓の枠の上の辺は画面が覆っている） */
+body:not(.winBar) #winBtns,body:not(.winBar) #winTop,body.winMax #winTop,
+body.winMax #winBtns [data-win=max],body:not(.winMax) #winBtns [data-win=restore]{display:none}
+/* 上の列: 右に ─ □ × の幅を空ける。字を選ばせない（つかんで動かすため）。
+   その分だけ狭くなるので、1920 幅・表示の大きさ 125% で前と同じ 1 段に入るように、狭い時だけボタンの内側の余白と間を詰める（日本語は、英語の画面の
+   前からの詰め方と同じ。英語はもう詰めてあるので、曲の名前のボタンと進み具合の欄の最小も縮める）。一番狭い窓（1000）は 2 段に収める。
+   幅は 2026-12-30 に測った: 1 段に要る中身の幅＝日本語 約 113rem・英語 約 115rem → 詰めて 日英とも 約 107rem（1920 の中身は約 108.7rem） */
+body.winBar #top{padding-right:calc(var(--winW) + .5rem);gap:.6rem;user-select:none}
+@container (max-width:115.5rem){
+  body.winBar #top .grp{gap:.3rem}
+  body.winBar #top :where(button:not(.big)){padding:.25rem .45rem}
+  body.winBar #top .viewNote:empty{display:none}
+  body.winBar #top #genState{min-width:3rem}
+  html:not(:lang(ja),:lang(zh)) body.winBar #top :where(button:not(.big)){padding:.25rem .4rem}
+  html:not(:lang(ja),:lang(zh)) body.winBar #top .songBtn{width:11rem}
+}
+@container (max-width:75rem){
+  body.winBar #top :where(button:not(.big)){padding:.25rem .4rem}
+  html body.winBar #top .songBtn{width:11rem}
+  html:not(:lang(ja),:lang(zh)) body.winBar #top :where(button:not(.big)){padding:.25rem .3rem}
+  html:not(:lang(ja),:lang(zh)) body.winBar #top .grp{gap:.25rem}
+  html:not(:lang(ja),:lang(zh)) body.winBar #top .songBtn{width:8.5rem}
+}
+/* 窓（モーダル）は上を 1 段目の高さだけ空ける＝狭い窓で、窓の「閉じる」が ─ □ × の下に入らない。高さの上限が大きい窓は、その分を引く */
+body.winBar .modal{padding-top:var(--winH)}
+body.winBar .modal:is(.tempo,.tail){padding-top:max(var(--winH),min(9vh,6rem))}   /* 上寄せの窓（tempo.css・tail.css）は前の位置のまま */
+body.winBar :is(.su,.bx,.imp,.xp)>.dlg{max-height:min(92vh,calc(100vh - var(--winH) - .8rem))}
+/* 起動の失敗・合言葉が無い時の赤い帯（字が ─ □ × の下に入らないように） */
+body.winBar :is(#anpBootFail,#anpNoKey){padding-right:calc(var(--winW) + 16px)!important}
+/* 派生を見ている間の水色の枠は ─ □ × の上にも続ける */
+body.winBar.dfLock #winBtns::after{content:'';position:absolute;inset:0;border:solid var(--lock);border-width:4px 4px 0 0;pointer-events:none}

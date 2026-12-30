@@ -93,12 +93,15 @@ BOX_EASE = True          # 箱の型に theme.tf_ease を掛ける（False＝人
 BOX_ACCENT = False       # 箱の中の並べ替え: 近さが同じなら打点 4 つの強さの形（acc）が近い順（2026-11-27 の 6 曲で曲の中の変化が 5 曲で減り・NLM の警告 3 → 5＝切る・切ると表の行の順）
 
 
-def other_notes(stem_dir, bpm, lead_ms, cache_path=None):
+def other_notes(stem_dir, bpm, lead_ms, cache_path=None, tempo=None):
     """分けた音の「その他」（other.flac）から歌と同じやり方で高さの流れ（audio.vocal_notes）→ [{beat, midi, length, s}]（長さ OTHER_MIN_LEN 拍以上）。
     cache_path があればそこに控える（作る曲は分けた音のフォルダの other_notes.json・onsets.json の形と版は変えない）。other.flac が無ければ []
     （控えがあればそれ）。控えの鍵に other.flac の更新時刻と大きさ（src・2026-11-28＝分け直したら作り直す）。前の鍵（src が無い）の控えは、
-    other.flac より後に書いた物だけ使って今の鍵で書き直す。書くのは一時ファイルから置き換え（展開の派生が同時に書く・読む）"""
-    base = {'ver': OTHER_VER, 'bpm': bpm, 'lead_ms': lead_ms}
+    other.flac より後に書いた物だけ使って今の鍵で書き直す。書くのは一時ファイルから置き換え（展開の派生が同時に書く・読む）。
+    tempo＝テンポの変わる曲の目盛り（nlmf.TempoMap・鍵の tp・無ければ bpm で一定）"""
+    from . import nlmf
+    tempo = tempo or nlmf.TempoMap(bpm)
+    base = nlmf.with_tp({'ver': OTHER_VER, 'bpm': bpm, 'lead_ms': lead_ms}, tempo)
     src = Path(stem_dir) / 'other.flac'
     try:
         st = src.stat()
@@ -110,7 +113,7 @@ def other_notes(stem_dir, bpm, lead_ms, cache_path=None):
             cp = Path(cache_path)
             d = json.loads(cp.read_text(encoding='utf-8'))
             got = d.get('key')
-            if got == key or (st is None and isinstance(got, dict) and {k: got.get(k) for k in base} == base):
+            if got == key or (st is None and isinstance(got, dict) and {k: v for k, v in got.items() if k != 'src'} == base):
                 return d['notes']
             if st is not None and got == base and cp.stat().st_mtime_ns >= st.st_mtime_ns:   # 前の鍵の控え（分けた音より後に書いた物）
                 _write_atomic(cp, {'key': key, 'notes': d['notes']})
@@ -122,9 +125,9 @@ def other_notes(stem_dir, bpm, lead_ms, cache_path=None):
     from . import audio
     out = []
     for x in audio.vocal_notes(src, layered=False):   # 歌の決まり（重ねた歌の所）は使わない＝控え・箱の表と同じ拾い方のまま
-        ln = (x['t1'] - x['t0']) * bpm / 60
+        ln = tempo.beats(x['t0'] + lead_ms / 1000.0, x['t1'] + lead_ms / 1000.0) if not tempo.flat else (x['t1'] - x['t0']) * bpm / 60
         if ln >= OTHER_MIN_LEN:
-            out.append({'beat': round(audio.sec_to_beat(x['t0'], bpm, lead_ms), 4), 'midi': round(x['midi'], 2), 'length': round(ln, 4), 's': round(x['s'], 3)})
+            out.append({'beat': round(audio.sec_to_beat(x['t0'], bpm, lead_ms, tempo), 4), 'midi': round(x['midi'], 2), 'length': round(ln, 4), 's': round(x['s'], 3)})
     if cache_path:
         _write_atomic(Path(cache_path), {'key': key, 'notes': out})
     return out
@@ -732,12 +735,12 @@ def _bar_level(tough, tough0, hits):
 
 
 def apply(bgd, blocks, mu, vocal, hits, lib, level, seed, path, step=0, bpm=None, other=None, ons=None, avoid=(),
-          tough=None, tough0=0, prefer=None, lift=0):
+          tough=None, tough0=0, prefer=None, lift=0, tempo=None):
     """小節ごとのテーマ（form.mix_guides の bgd）の歌のある小節を、その小節のメロディの箱から種のくじで 1 つ選んだ型に置き換える。
     → (新しい bgd, 報告の元 {…}, {小節の番号: Theme}（lottery.bar_themes の over）, {Theme.key(): 珍しさの名前})。
     level＝選んだ珍しさの段（library_db.RARITY の番号）・lift＝盛り上がりの珍しさの段のずらし（lottery.depth・手本の全部の所の表では使わない）・
-    vocal＝onsets.json の vocal（意思入れで変わらない）・hits＝打点（意思入れの後）・bpm＝作る曲の BPM（テンポの比を見る・None は見ない）・
-    other＝その他の楽器の高さの流れ（other_notes）・ons＝打点の候補（onsets.json の onsets＝ドラムの種類と強さ）。手がかりは CUES の順（表に有る物だけ）。
+    vocal＝onsets.json の vocal（意思入れで変わらない）・hits＝打点（意思入れの後）・bpm＝作る曲の BPM（テンポの比を見る・None は見ない・
+    tempo＝nlmf.TempoMap があれば箱を引く小節のテンポ）・other＝その他の楽器の高さの流れ（other_notes）・ons＝打点の候補（onsets.json の onsets＝ドラムの種類と強さ）。手がかりは CUES の順（表に有る物だけ）。
     step＝くじのずらし（0＝既定・別の案 k は k＝同じ箱から案ごとに別の型）・avoid＝利用者の打点の指示の区間（箱を引く小節を選ぶ＝draw_bars）。
     tough＝打点の振りにくさの段 {拍(4 桁): 段}（曲の段＋区間の差・__main__._hit_tough）・tough0＝打点の無い小節の段: 表に配置の段があれば、
     小節の段（打点の段の一番下）以下の配置だけを箱に入れ、箱が MIN_BOX より小さければ段を 1 つずつ上げて探す（None＝絞らない＝前と同じ）。
@@ -779,6 +782,7 @@ def apply(bgd, blocks, mu, vocal, hits, lib, level, seed, path, step=0, bpm=None
             ns = bar_notes(vocal, b0, b1)
             want = lev(b0, b1) if filt else None   # この小節の振りにくさの段（段で絞る時）
             d0, d1 = at[key]   # 箱を引く小節（指示が無ければ鍵の最初の小節＝前と同じ・段によらない）
+            bpm_d = bpm if tempo is None or bpm is None else tempo.bpm_at(d0)
             if filt:   # 段で絞る時は鍵ごと・段ごとに引く（同じ引く小節の手がかりで、段の違う小節は別の絞り込み）
                 key = (key, want)
             dns = ns if (d0, d1) == (b0, b1) else bar_notes(vocal, d0, d1)
@@ -802,7 +806,7 @@ def apply(bgd, blocks, mu, vocal, hits, lib, level, seed, path, step=0, bpm=None
                                 continue
                             any_sig = True
                             lvd = {}
-                            bx = box(c[cue], bpm, table, allowed, cue, c.get('acc'), tie=(seed, 'melody-box', b.base, tag, cue, k_, step),
+                            bx = box(c[cue], bpm_d, table, allowed, cue, c.get('acc'), tie=(seed, 'melody-box', b.base, tag, cue, k_, step),
                                      lv_max=lv_max, pn_pow=ppow, wfn=ewf, lvs=lvd)
                             if len(bx) >= MIN_BOX:
                                 done = (cue, k_, bx, lv_max)
@@ -838,13 +842,13 @@ def apply(bgd, blocks, mu, vocal, hits, lib, level, seed, path, step=0, bpm=None
                     for lv_max in steps:
                         for k_, s in sgs:   # 頭から: 頭の 4 打点で箱ができなければ 1 つずらす（ずらした所の頭の打点は型の外）
                             lvd = {}
-                            bx = _merge([box(s, bpm, table, allowed, tie=(seed, 'melody-box', b.base, tag, 'v', k_, step), lv_max=lv_max, pn_pow=ppow,
+                            bx = _merge([box(s, bpm_d, table, allowed, tie=(seed, 'melody-box', b.base, tag, 'v', k_, step), lv_max=lv_max, pn_pow=ppow,
                                              wfn=ewf, lvs=lvd)])
                             shift, got = k_, lv_max
                             if len(bx) >= MIN_BOX or BOX_ALL_POS:
                                 break
                         if BOX_ALL_POS:
-                            bx, shift = _merge([box(s, bpm, table, allowed, lv_max=lv_max) for _, s in sgs]), 0
+                            bx, shift = _merge([box(s, bpm_d, table, allowed, lv_max=lv_max) for _, s in sgs]), 0
                         if len(bx) >= MIN_BOX:
                             break
                     if sg is None:   # 高さの分かる打点が少ない

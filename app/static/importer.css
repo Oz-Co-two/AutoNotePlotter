@@ -1,7 +1,7 @@
 /* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
 /* 新しい曲の取り込み（js/importer.js）の見た目。窓の枠は app.css の .modal・.dlg を使う */
 #importBtn.impBusy{background:var(--accent2);border-color:var(--accent2);color:#111;font-weight:700}
-.imp .dlg{width:min(54rem,94vw)}
+.imp .dlg{width:min(54rem,94vw);max-height:92vh}
 .imp .dlgHead{gap:.8rem}
 .imp .dlgHead .sub{margin-right:auto}
 .imp [hidden]{display:none !important}
@@ -25,14 +25,29 @@
 .impCov img{width:6.4rem;height:6.4rem;object-fit:cover;border-radius:.3rem;background:#000}
 .impCov span{font-size:.8rem;color:var(--textdim);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .impCov.on{border-color:var(--accent)}
+.impCov.on span{color:var(--on-accent)}   /* 選んだ札は緑の地（app.css の button.on）＝薄い灰の字は読みにくい */
 .impCov.none,.impCov.more{height:8.4rem}
 #impCovPaste span+span{font-size:.72rem}
 .impWarn{padding:.45rem .7rem;border-left:3px solid var(--accent2);background:#f0a0200f;border-radius:.3rem;line-height:1.6}
 .impWarn.bad{border-left-color:var(--red);background:#ff274d14}
 .impWarn button{margin-left:.4rem}
+.impTempo{padding:.7rem .9rem;margin-bottom:.8rem;border:2px solid var(--accent2);border-radius:.6rem;background:color-mix(in srgb,var(--accent2) 6%,var(--panel))}
+.impTempo[hidden]{display:none}
+.impTempoHead{display:block;margin-bottom:.4rem;color:var(--accent2);font-size:1.08rem}
+#impSpeed .sub{margin-top:.25rem}
+#impSpeed .tpCards{max-width:44rem}
+#impSpeed .tpCard{flex-direction:row;flex-wrap:wrap;justify-content:center;align-items:baseline;gap:.1rem .7rem;padding:.35rem .6rem}   /* 1 行に＝低い窓でも説明まで見えるように */
 .impChk{display:block;margin-top:.2rem;color:var(--textdim);cursor:pointer}
 .impFoot{display:flex;gap:.5rem;align-items:center;justify-content:flex-end;margin-top:.3rem}
+/* ボタンの列はいつも見える: 中身が窓より高い時（小さい窓・長い英語・CPU 版の人の「音の分け方」）は、中身だけが後ろを流れ、列は窓の下に留まる
+   （2026-12-30・前は「取り込む」「この設定で作る」が送らないと見えなかった）。下の余白は .dlgBody でなく列が持つ＝列の下に中身が透けない */
+.imp .dlgBody{padding-bottom:0;scroll-padding-bottom:5rem}
+.imp #impPick{padding-bottom:1.1rem}
+.imp .impFoot{position:sticky;bottom:0;z-index:2;padding:.6rem 0 .9rem;background:var(--panel);border-top:1px solid var(--outline)}
+.imp .impTempo .impFoot{padding-bottom:.1rem;background:inherit;border-top:0}
+.imp .impTempo:not([hidden])~section .impFoot{position:static}   /* テンポを選ぶ欄が出ている間に留まるのはその欄のボタンだけ（2 つ重なると、低い窓で下の列が切れた）*/
 .impFoot .sub{margin-right:auto}
+.impFoot .sub.bad{color:var(--red)}
 .impFoot button{flex:none;white-space:nowrap}   /* 時間の目安が長くても、ボタンの字は折り返さない（目安の方を折り返す） */
 .impRunHead{display:flex;gap:1rem;align-items:baseline;font-size:1.08rem}
 .impSteps{list-style:none;margin:.2rem 0;padding:0;display:flex;flex-direction:column;gap:.3rem}
@@ -64,7 +79,7 @@
 .impSetHead b{font-size:1.05rem}
 #impSetMsg.bad{color:var(--red)}
 .impRunSet{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:center;padding:.35rem .7rem;border-left:3px solid var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);border-radius:.3rem}
-/* 日本語でない画面（2026-12-06 多言語）: 窓の題を折らない・待っている知らせは折り返す（長い英語が右へはみ出した） */
+/* 窓の題を折らない（日本語でない画面・2026-12-06）・待っている知らせは折り返す（長い英語と、日本語でも表示の大きさ 160% の狭い窓で右へはみ出した） */
 html:not([lang="ja"]) .imp .dlgHead b{white-space:nowrap}
-html:not([lang="ja"]) .impMiniHead{flex-wrap:wrap}
-html:not([lang="ja"]) .impMiniHead>.impMiniWait{white-space:normal;flex:1 1 20rem;min-width:0}
+html:not([lang="ja"]) .impMiniHead,.impMiniHead:has(>.impMiniWait){flex-wrap:wrap}
+.impMiniHead>.impMiniWait{white-space:normal;flex:1 1 20rem;min-width:0}

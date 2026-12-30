@@ -21,7 +21,8 @@ the [release notes](docs/release-notes.en.md).
 
 - **From importing a song to the first map**: the app splits the audio into four stems, analyzes the tempo and structure (the same
   analysis as NLM), and places notes following the vocal and drum hit timings, the song's intensity and its repeats.
-  Where the music repeats right away, the second time is placed as a mirror of the first.
+  Where the music repeats right away, the second time is placed as a mirror of the first. For songs whose tempo changes partway
+  through, such as live recordings, the map can follow the tempo changes.
 - **Choose density and difficulty**: for each song, set the target density (notes per second) and the tech level (below) in the
   “Density & difficulty” window. The tech level also decides which maps patterns are taken from and how rare they are; rarer patterns
   appear in the more intense parts.

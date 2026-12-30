@@ -269,3 +269,16 @@ def test_names_checked_before_touching_files(srv, no_net_resolve):
     assert no_net_resolve == []
     assert server.plain('a.nlmf') and not server.plain('a\\b') and not server.plain('..') and not server.plain('C:x')
     assert server.rel_parts('.history/曲/曲.v1.nlmf') == ['.history', '曲', '曲.v1.nlmf'] and server.rel_parts('a//b') is None
+
+
+def test_work_is_not_saved_while_the_tempo_is_switched(srv, monkeypatch):
+    """曲のテンポの目盛りを替えている間（tempogrid.switch の作業）は作業ファイルの保存を断る（画面の指示は前の拍の番号）。ほかの作業・ほかの曲の間は書ける"""
+    port, tmp = srv
+    monkeypatch.setattr(server, 'JOBS', {'1': {'state': 'running', 'file': '曲.nlmf', 'kind': 'tempo', 'moving': True}})
+    monkeypatch.setattr(server, 'save_work', lambda p, b: {'saved': p.name})
+    st, _, body = _req(port, 'PUT', '/api/work?file=' + quote('曲.nlmf'), {'X-Automap': '1'}, {'ranges': []})
+    assert st == 409 and 'テンポ' in json.loads(body)['error']
+    assert _req(port, 'PUT', '/api/work?file=' + quote('別.nlmf'), {'X-Automap': '1'}, {'ranges': []})[0] == 200
+    for change in ({'state': 'done'}, {'state': 'running', 'moving': False}):   # 終わった後・調べているだけの間
+        server.JOBS['1'].update(change)
+        assert _req(port, 'PUT', '/api/work?file=' + quote('曲.nlmf'), {'X-Automap': '1'}, {'ranges': []})[0] == 200

@@ -96,8 +96,8 @@ def test_cli_in_english(monkeypatch, capsys):
 
 def test_separate_progress_in_english(monkeypatch):
     sep = _load('separate_text', 'tools/separate.py')
-    for lang, first, end in (('ja', '曲の全体を 8 回計算して平均する（4 つのモデル・それぞれ 2 回ずらして）', '音を分ける 100%（8 回の計算が済んだ・0:10 かかった）'),
-                             ('en', 'Computing the whole song 8 times and averaging (4 models, each shifted 2 times)',
+    for lang, first, end in (('ja', '曲の全体を 8 回計算する（4 つのモデル・それぞれ 2 回ずらして平均）', '音を分ける 100%（8 回の計算が済んだ・0:10 かかった）'),
+                             ('en', 'Computing the whole song 8 times (4 models, each averaged over 2 shifts)',
                               'Separating 100% (8 runs done, took 0:10)')):
         monkeypatch.setenv('AUTOMAP_LANG', lang)
         t = [0.0]

@@ -12,10 +12,13 @@
   初めて流す時（控えが無い）・知らないテストは並びの順（知らない物は 1 秒と見る）。
 - 曲の解析の答え合わせ（tests/test_song_analysis.py）を控えで済ませた時は、かかった時間を控えに書かない（計算した時の長さのまま＝
   計算し直す回も一番先に配る）。控えで済ませたか・計算したかは出力の終わりに 1 行ずつ（pytest_terminal_summary）。
+- PC 全体のテストの順番待ち（_wait_turn・_beat・pytest_cmdline_main）: 共通の部品がある PC だけ、ほかのプロジェクトの重いテストと重ならない
+  ように並ぶ（無ければすぐ流れる）。終了コード 75＝始められなかった（流していない）・124＝固まったとみなして止めた。
 """
 import json
 import math
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -99,6 +102,7 @@ _memo_hits = set()  # 控えで済ませたテスト＝かかった時間を控�
 
 
 def pytest_runtest_logreport(report):
+    _beat()   # 順番待ちの見張り役へ、テストが進んだ印（働き手も取りまとめ役も）
     _ran[report.nodeid] = _ran.get(report.nodeid, 0.0) + report.duration
     if report.when == 'call':
         for k, v in getattr(report, 'user_properties', ()) or ():
@@ -120,6 +124,13 @@ def pytest_collection_finish(session):
         _collected = {it.nodeid for it in session.items}   # 1 本で流した時（並べた時は配り役が覚える）
 
 
+def _whole(config):
+    """選ばずに全部を流す指定か"""
+    o = config.option
+    return (not (o.keyword or o.markexpr or getattr(o, 'lf', False) or getattr(o, 'deselect', None))
+            and {Path(a).resolve() for a in config.args} == {(Path(config.rootpath) / t).resolve() for t in config.getini('testpaths')})
+
+
 def pytest_sessionfinish(session):
     """かかった時間を控えに書き足す（取りまとめ役だけ。働き手は自分の分しか知らない）。全部を流した時は、今は無いテスト
     （消した・名前を変えた）を控えから落とす（残すと、選んだテストの見込み・--lf の見込みが狂う）"""
@@ -129,12 +140,99 @@ def pytest_sessionfinish(session):
         return
     d = _durations(config)
     d.update({k: round(v, 3) for k, v in _ran.items() if not (k in _memo_hits and k in d)})
-    o = config.option
-    whole = (_collected and not (o.keyword or o.markexpr or o.lf or getattr(o, 'deselect', None))
-             and {Path(a).resolve() for a in config.args} == {(Path(config.rootpath) / t).resolve() for t in config.getini('testpaths')})
-    if whole:
+    if _collected and _whole(config):
         d = {k: v for k, v in d.items() if k in _collected}
     cache.set(DUR_KEY, d)
+
+
+# ---- PC 全体のテストの順番待ち（docs/開発メモ/テストと環境.md「順番待ち」） ----
+# テストが 1 件終わった印（_beat）が何秒途切れたら固まったとみなすか。2026-12-28 の測り（全部・16 本）の一番長い 1 件: 普段 23 秒
+# （test_derive_end_to_end・曲の解析を計算する回も同じ＝解析は 14 秒・--cov も 23 秒）・Numba の控えが無い最初の 1 回 60 秒・
+# NUMBA_DISABLE_JIT=1 で流れの計算を測る回 111 秒（test_flow_same.py）。最初の 1 回かは前もって分からないので、普段も 60 秒の 3 倍にする
+WATCHDOG_SECS = 180
+WATCHDOG_NOJIT_SECS = 300
+
+
+def _wait_turn(project, **options):
+    """PC 全体のテストの順番待ち（共通の部品 test-queue がある PC だけ）。部品があれば、順番を取ってこのコマンドを子として流し、
+    その終了コードで終わる。部品が無い・壊れている時は何もせずに戻る＝今までどおり流れる。
+    部品の場所は、環境変数 TEST_QUEUE_HOME か、利用者のフォルダの .test-queue（1 行目に場所を書いたファイル）で決める"""
+    import importlib.util
+    import os
+    import sys
+    homes = [os.environ.get("TEST_QUEUE_HOME")]
+    code = None
+    try:
+        try:
+            with open(os.path.join(os.path.expanduser("~"), ".test-queue"), encoding="utf-8-sig") as f:
+                homes.append(f.readline().strip())
+        except FileNotFoundError:
+            pass
+        path = next((p for p in (os.path.join(h, "testqueue.py") for h in homes if h) if os.path.isfile(p)), None)
+        if path:
+            spec = importlib.util.spec_from_file_location("testqueue", path)
+            part = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(part)
+            code = part.gate(project, **options)
+    except Exception as e:
+        print(f"[順番待ち] 部品が使えないので、順番を待たずにそのまま流す（{type(e).__name__}: {e}）", file=sys.stderr, flush=True)
+    if code is not None:
+        sys.exit(code)
+
+
+def _beat(watchdog=None, max_sec=None):
+    """テストが進んだ印を出す。順番待ちを通っていない時は何もしない（部品が無くても、残った環境変数でも、落ちない）。
+    watchdog を渡すと、印が何秒途切れたら止めるかを、そこから変える（0＝取り下げて、申請が無い時の見方に戻す）。
+    変えた値は、呼んだプロセスが生きている間だけ効く"""
+    import os
+    place = os.environ.get("TEST_QUEUE_BEAT")
+    if not place:
+        return
+    try:
+        if watchdog is not None:
+            with open(os.path.join(place, str(os.getpid())), "w") as f:
+                f.write(f"{watchdog} {max_sec or ''}")
+        os.utime(os.path.join(place, "beat"))
+    except (OSError, ValueError):
+        pass
+
+
+def _no_turn(config):
+    """並ばせない流し方か: テストを流さない指定・無いファイルを指した（すぐ間違いで終わる）・人が画面で操作する物"""
+    o = config.option
+    if (o.collectonly or o.help or o.version or o.markers or o.showfixtures or o.show_fixtures_per_test or o.setupplan
+            or getattr(o, 'cacheshow', None)):
+        return True
+    # --pdb・--trace: 入力を待つ間、列をふさぎ、印が途切れて止められてしまう。1 本で流れるので重くない（--pdb に -n 4 などは部品が断る）。
+    # 順番待ちを通した子には標準入力が届かない（pytest がふさいでいる間に起こすため）ので、breakpoint() で止める時も --pdb を付ける
+    if o.usepdb or (o.trace and not getattr(o, 'numprocesses', None)):
+        return True
+    # -f（ファイルを見張って流し続ける）は終わらない。部品が別の Python の中（python -c）でこのフックをもう一度呼ぶので、そこでも並ばない
+    if getattr(o, 'looponfail', False) or sys.argv[0] == '-c':
+        return True
+    inv = Path(config.invocation_params.dir)
+    return not getattr(o, 'pyargs', False) and any(not (inv / a.partition('::')[0]).exists() for a in config.args)
+
+
+def pytest_cmdline_main(config):
+    """取りまとめ役だけが順番を待つ。部品があれば、ここから先（出力・.pytest_cache への書き込み）は子のプロセスだけが進む。
+    働き手の数を決める部品の同じフック（tryfirst）はこの前に済むが、読むだけで、子が始まる時に決め直す。
+    小さいテスト（light）の申請はしない: 重いテストの横で流れると .pytest_cache の lastfailed・automap/durations を取り合い、
+    後から終わった方が、もう片方の落ちた記録や時間を消す"""
+    if hasattr(config, 'workerinput') or _no_turn(config):
+        return
+    nojit = os.environ.get('NUMBA_DISABLE_JIT', '0') not in ('', '0')
+    whole = _whole(config)
+    kind = ''.join(('全部' if whole else '一部', '・1 本' if whole and not getattr(config.option, 'numprocesses', None) else '',
+                    '・カバレッジ' if config.pluginmanager.hasplugin('_cov') else '', '・Numba なし' if nojit else ''))
+    # --cov の時、カバレッジの部品はもう測り始めていて、起こす子も測る印を環境変数に入れている。流し直す子は自分で測り始めるので、
+    # 渡すと 2 重に測る。並ばずに戻った時（子・部品が無い PC）は元に戻す
+    cov = os.environ.pop('COVERAGE_PROCESS_CONFIG', None) if config.pluginmanager.hasplugin('_cov') else None
+    try:
+        _wait_turn('ANP', kind=kind, watchdog=WATCHDOG_NOJIT_SECS if nojit else WATCHDOG_SECS)
+    finally:
+        if cov is not None:
+            os.environ['COVERAGE_PROCESS_CONFIG'] = cov
 
 
 THREAD_VARS = ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMBA_NUM_THREADS')

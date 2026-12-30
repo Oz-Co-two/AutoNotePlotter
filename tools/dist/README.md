@@ -83,7 +83,7 @@ AutoNotePlotter\
 | torch 2.11.0+cu130 | wheel 1,922 MB | download.pytorch.org/whl/cu130（CUDA 13＝新しいドライバーが要る・古い GPU を切った） |
 | demucs 4.1.0 と小物（huggingface_hub・safetensors・einops・julius・sphn・lameenc・pyyaml・tqdm・sympy・networkx 等） | 30 MB ほど | PyPI |
 | htdemucs_ft の重み（4 つ） | 84 MB×4＝336 MB | Hugging Face `adefossez/HTDemucs-ft`（.safetensors）。前の置き場 dl.fbaipublicfiles.com（.th・84 MB×4）にもある |
-| htdemucs（速い・1 つ） | 84 MB | Hugging Face `adefossez/HTDemucs` |
+| htdemucs（1 つ・CPU 版の「速い」・app/seplight.py） | 84 MB | Hugging Face `adefossez/HTDemucs`（選んだ人が初めて使う時に取り、音を分ける部品の中に置く・配布物に入れない） |
 
 - demucs 4.1.0 はモデルの名前をまず Hugging Face から取る（`demucs/hf.py`・`hf_hub_download`・置き場は HF_HOME の hub/）。取れなければ
   前の置き場（AWS・torch.hub の置き場）。torchaudio は要らない（学習用の extra だけ）。
@@ -354,6 +354,9 @@ setuptools 78.1.0 → 84.2.1 に上げた）。
 - **出たばかりの版は公開日も見て、急ぐ理由（当たる弱点の直し・1 の「必ず上げる」版）が無ければ待つ**（乗っ取られた版を避けるため）。
 - **Python の系列（3.14 → 3.15 など）は公開の直前には変えない**。開発の PC に入れてある Python 本体（`.venv`・venv-build の元）は、ほかのプロジェクトも
   使うので利用者に聞いてから上げる（配布物に入れる埋め込み用の Python は別の物＝1 の `PY_VERSION`）。
+- **開発の PC の Python 本体を上げた・入れ直した時、`.venv` を作り直した時は、ウイルス対策ソフトの「信頼するアプリケーション」も見直す**（Python 本体と
+  `.venv` の python.exe・系列が変わると場所も変わる）。外れたまま全部のテストを 16 本で流すと、検査が詰まって PC 全体が応答しなくなる事があった（2026-12-28）。
+  入れ直してから、全部のテストを流す。
 - 上げなくても、見た日・上げた物・見送った物と理由を、この節の終わりに番号を続けて足す（4〜6 と同じ形）。
 
 1. **Python**: https://www.python.org/downloads/windows/ で最新の 3.14.x を見る。新しければ、そのリリースのページの
@@ -406,3 +409,8 @@ setuptools 78.1.0 → 84.2.1 に上げた）。
    compose（譜面・打点の候補・曲の中身が同じ）と曲の解析（テンポ・無音追加・区間が同じ）・全部のテスト（AUTOMAP_FULL_ANALYSIS=1）・
    `sync_nlm_analysis.py check` 5/5。見送った物: 音を分ける部品の全部（NLM と同じ一覧のまま・上げる時は一緒に）・librosa 1.1.0
    （12-14 に出たばかり・NLM は 1.0.1）・platformdirs 4.16.0（NLM とそろえた）・Python 3.15（公開の直前に系列を変えない）・テスト用の部品。
+8. 2026-12-30 の確かめ（v2.2.0 の公開の前）: 一覧（requirements.txt・requirements-dist.txt・requirements-sep.txt）を pip-audit（PyPI・OSV）で照らして torch の
+   1 件（PYSEC-2025-194・前と同じく見送り）だけ。Python は 3.14.11 が 3.14 の最新（その後の知らせ 2 件＝http.client の Content-Length の重なり
+   CVE-2026-147483・asyncio の start_tls CVE-2026-159501 は 3.14.12（2027-02-02 の予定）以降で直る。asyncio の start_tls は使わず、更新のダウンロードは
+   sha256 で確かめる＝急がない）。上げた物は無し。見送った物: numpy 2.6.0（12-28 に出たばかり・NLM は 2.5.5）・librosa 1.1.0・platformdirs 4.16.0
+   （NLM とそろえた）・音を分ける部品の全部（NLM と同じ一覧のまま）・テスト用の部品。

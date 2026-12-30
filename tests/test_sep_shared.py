@@ -55,7 +55,7 @@ def test_section_markers_in_anp():
     src = _text(ANP_TOOL)
     sec = shared_section(src)
     for name in ('def shared_dir', 'def read_pointer', 'def write_pointer', 'def drop_pointer', 'class PackLock', 'def lock_holder',
-                 'def install_holder', 'def hold'):
+                 'def install_holder', 'def hold', 'LIGHT_REPO = ', 'LIGHT_REV = ', 'LIGHT_FILES = [', 'def light_dir'):
         assert name in sec, name
     assert set(lists(src)) == set(NAMES)
 

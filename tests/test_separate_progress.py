@@ -49,7 +49,7 @@ def _lines(text):
 def test_whole_progress_goes_up_once():
     text, p = _run()
     ls = _lines(text)
-    assert ls[0] == '曲の全体を 8 回計算して平均する（4 つのモデル・それぞれ 2 回ずらして）'
+    assert ls[0] == '曲の全体を 8 回計算する（4 つのモデル・それぞれ 2 回ずらして平均）'
     prog = [l for l in ls[1:] if l.startswith('音を分ける ')]
     pct = [int(re.match(r'音を分ける (\d+)%', l).group(1)) for l in prog]
     assert pct == sorted(pct)                                  # 下がらない
@@ -88,7 +88,7 @@ def test_one_model_no_shift_has_no_parentheses():
 def test_cpu_shifts_one():
     text, _ = _run(models=4, shifts=1)
     ls = _lines(text)
-    assert ls[0] == '曲の全体を 4 回計算して平均する（4 つのモデル）'
+    assert ls[0] == '曲の全体を 4 回計算する（4 つのモデル）'
     assert any(re.search(r'（4 回の計算のうち 1 回済み・2 回目 \d+%）$', l) for l in ls)
 
 
@@ -97,7 +97,7 @@ def test_throttle_and_log_collapse():
     text, _ = _run(every=10.0)
     log = importer._collapse('$ separate.py\n分ける準備（…）\n' + text)
     rows = log.split('\n')
-    assert rows[2] == '曲の全体を 8 回計算して平均する（4 つのモデル・それぞれ 2 回ずらして）'
+    assert rows[2] == '曲の全体を 8 回計算する（4 つのモデル・それぞれ 2 回ずらして平均）'
     assert rows[3].rstrip().startswith('音を分ける 100%') and rows[4] == ''
     # 途中（終わる前）の記録でも、最後の行が今の全体の割合
     mid = text[:text.index('（8 回の計算のうち 5 回済み')]

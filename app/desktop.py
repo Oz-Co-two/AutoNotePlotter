@@ -22,6 +22,9 @@
 - 同じ設定のアプリは 1 つだけ（二重起動の守り・app/instance_lock.py・2026-12-06）: 窓を出す前に設定ごとの鍵を取る。もう動いていれば
   2 つ目は開かない＝動いているのが窓のアプリならその窓を前に出して静かに終わる・ブラウザで動いている時（前に出せない時）は知らせを 1 回出して
   終わる（終了コードは 0＝起動用の exe が「起動できませんでした」を出さない）。--selftest 系は鍵を取らない（今までどおり 2 つ目でも動く）。
+- 窓の枠（2026-12-30 利用者「一番上の白い Windows のバーをなくして」）: Windows のタイトルバーだけを消し、上の列の右端に ─ □ ×・空いている所に
+  「つかんで動かす」を持たせる（app/window_frame.py・static/js/winbar.js・起動の表示にも同じ物）。画面がボタンを出せない時は Windows の
+  タイトルバーに戻る。設定の titlebar を "windows" にすると前の枠のまま（うまく動かない PC のため・画面には出さない）。
 - 番号は 8765。使われていたら（ほかのプログラム・違う設定のアプリ）空いている番号に。画面の覚え（localStorage＝最後の曲・表示の
   大きさ・欄の幅）は番号ごとなので、別の番号の時は覚えも別。覚え・WebView2 の作業の場所・記録・アイコンは <LOCALAPPDATA>/automap-app/。
 - 窓を閉じる（×）: 作り直し・取り込みの途中なら確かめる → 画面の作業ファイルを保存（store.saveWork を呼び、サーバーに届いたことを
@@ -38,6 +41,7 @@ import argparse
 import base64
 import ctypes
 import json
+import math
 import os
 import socket
 import struct
@@ -56,9 +60,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
+import window_frame  # noqa: E402  （窓の枠・標準の部品だけ）
 import instance_lock  # noqa: E402  （同じ設定のアプリは 1 つだけ・標準の部品と automap.config だけ＝窓を出す前に読んでよい）
 # 訳（窓に出す文・ページが読める前に出る起動の表示・ダイアログ・窓の題）。軽い（標準の部品と automap.config だけ）＝窓を出す前に読んでよい。
 # キーの頭は dt.・記録（desktop.log）と確かめ用の字は日本語のまま（docs/開発メモ/多言語.md）
+from automap import config  # noqa: E402
 from automap.i18n import T  # noqa: E402
 TITLE = 'Auto Note Plotter'
 SHORTCUT_NAME = 'Auto Note Plotter'
@@ -155,6 +161,7 @@ def pythonw():
 class ExclusiveServer(ThreadingHTTPServer):
     """同じ番号をほかと分け合わない（Windows は SO_REUSEADDR だと使われている番号でも待ててしまい、要求がどちらに届くか分からない）"""
     allow_reuse_address = False
+    request_queue_size = 128   # 待たせておける接続の数（既定は 5）。あふれると Windows は 0.5 秒ずつ待ってつなぎ直し、混むと切る＝画面の CSS・key.js が読めなかった（server.py と同じ）
 
     def server_bind(self):
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
@@ -455,8 +462,11 @@ h1 { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: .04em; }
 body.fail .bar, body.fail #sec, body.fail #hint, body.fail #stage { display: none; }
 body.fail .n { animation: none; opacity: .45; }
 body.fail #err { display: block; }
+#top { position: fixed; left: 0; top: 0; right: 0; height: 40px; }
+@WINCSS@
+:root { --winH: 40px; --topbar: #0e0e0e; --topbar-line: #2d2d2d; --textdim: #c5c5c5; --text: #eeeeee; }
 </style></head>
-<body><div class="wrap">
+<body>@WINBAR@<div id="top"></div><div class="wrap">
   <div class="logo" aria-hidden="true"><div class="n r"></div><div class="n b"></div></div>
   <h1>Auto Note Plotter</h1>
   <div id="stage">@STAGE@</div>
@@ -475,7 +485,7 @@ function tick() {
 setInterval(tick, 250); tick();
 window.__stage = function (t) { document.getElementById('stage').textContent = t; return 1; };
 window.__fail = function (head, msg, detail, logText) {
-  document.body.className = 'fail';
+  document.body.classList.add('fail');
   document.getElementById('errHead').textContent = head;
   document.getElementById('errMsg').textContent = msg;
   document.getElementById('errDetail').textContent = detail;
@@ -483,6 +493,25 @@ window.__fail = function (head, msg, detail, logText) {
   return 1;
 };
 </script></body></html>"""
+
+
+def winbar_html():
+    """起動の表示に入れる ─ □ ×（index.html の winbar:begin〜end と static/winbar.css・js/winbar.js をそのまま）→ (CSS, HTML＋script)。
+    題は今の言語で。読めなければ空＝ボタンが出ない → 窓の側（window_frame.PageLink）が Windows のタイトルバーを出す"""
+    from html import escape
+    st = APP_DIR / 'static'
+    try:
+        css = (st / 'winbar.css').read_text(encoding='utf-8')
+        js = (st / 'js' / 'winbar.js').read_text(encoding='utf-8')
+        h = (st / 'index.html').read_text(encoding='utf-8')
+        h = h[h.index('<!--winbar:begin-->') + len('<!--winbar:begin-->'):h.index('<!--winbar:end-->')]
+    except (OSError, ValueError):
+        return '', ''
+    for name, title in (('min', T('win.min', '最小化')), ('max', T('win.max', '最大化')), ('restore', T('win.restore', '元に戻す')), ('close', T('ui.close', '閉じる'))):
+        i = h.index(f'data-win="{name}"')
+        a = h.index('title="', i) + len('title="')
+        h = h[:a] + escape(title, quote=True) + h[h.index('"', a):]
+    return css, f'{h}<script>{js}</script>'
 
 
 def splash_html(offset=0.0):
@@ -494,7 +523,8 @@ def splash_html(offset=0.0):
         lang = i18n.lang()
     except Exception:   # noqa: BLE001  （訳が読めなくても起動の表示は出す）
         lang = 'ja'
-    return (SPLASH_HTML.replace('@OFFSET@', str(max(0, int(offset * 1000))))
+    css, bar = winbar_html()
+    return (SPLASH_HTML.replace('@WINCSS@', css).replace('@WINBAR@', bar).replace('@OFFSET@', str(max(0, int(offset * 1000))))
             .replace('@LANG@', escape(lang))
             .replace('@STAGE@', escape(T('dt.boot', '起動しています…')))
             .replace('@HINT@', escape(T('dt.hint', '初めての起動・パソコンを起動し直した直後・アプリを更新した後は、部品の読み込み'
@@ -567,6 +597,7 @@ class Desktop:
         self.painted = None         # 最後に窓に書いた物
         self.splash_lock = threading.Lock()
         self.times = {}             # 起動の段の秒（プロセスが始まってから）
+        self.link = None            # 窓の枠と画面の伝言（window_frame.PageLink・run が作る）
 
     @property
     def base_url(self):
@@ -597,9 +628,9 @@ class Desktop:
         server.save_work = save_work
         server.song_data = single_flight(server.song_data)   # 先に作っている（_prewarm）曲を画面も頼んだら待つ
 
-    # -- 窓の大きさ（前に閉じた時の大きさ・無ければ作業領域の 9 割） --
+    # -- 窓の大きさ（前に閉じた時の大きさと最大化・無ければ作業領域の 9 割）。大きさは枠を含む論理の値＝タイトルバーを消しても同じ --
     def _size(self):
-        w, h = 1600, 960
+        w, h, zoomed = 1600, 960, False
         try:
             class RECT(ctypes.Structure):
                 _fields_ = [('l', ctypes.c_long), ('t', ctypes.c_long), ('r', ctypes.c_long), ('b', ctypes.c_long)]
@@ -611,23 +642,31 @@ class Desktop:
         try:
             d = json.loads((data_dir() / 'window.json').read_text(encoding='utf-8'))
             w, h = max(1000, min(int(d['w']), 4000)), max(650, min(int(d['h']), 3000))
+            zoomed = d.get('max') is True   # 前の版の物には無い（最大化した時の大きさがそのまま入っていた）
         except (OSError, ValueError, KeyError, TypeError):
             pass
-        return w, h
+        return w, h, zoomed
 
     def _remember_size(self):
         if self.selftest:   # 確かめの窓の大きさは覚えない
             return
         try:
-            w, h = int(self.win.width), int(self.win.height)
+            # 最大化・最小化の間は元に戻した時の大きさ。論理の値は切り上げる（pywebview は 論理 × 倍率 を切り捨てて開く＝切り捨てて覚えると、
+            # 開き直すたびに 1px ずつ小さくなることがあった）
+            hwnd = int(self.win.native.Handle.ToInt64())
+            g = window_frame.geometry(hwnd)
+            if g is None:
+                return
+            scale = (ctypes.windll.user32.GetDpiForWindow(hwnd) or 96) / 96   # pywebview が開く時に掛ける倍率と同じ
+            w, h = (math.ceil(x / scale - 1e-6) for x in g[:2])
             if w >= 600 and h >= 400:
-                (data_dir() / 'window.json').write_text(json.dumps({'w': w, 'h': h}), encoding='utf-8')
+                (data_dir() / 'window.json').write_text(json.dumps({'w': w, 'h': h, 'max': g[2]}), encoding='utf-8')
         except Exception:   # noqa: BLE001
             pass
 
     def run(self, selftest=None):
         self.selftest = selftest
-        w, h = self._size()
+        w, h, zoomed = self._size()
         try:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('nlm-automap.app')   # タスクバーにこの窓のアイコンを出す
         except Exception:   # noqa: BLE001
@@ -637,17 +676,34 @@ class Desktop:
         self.win = self.wv.create_window(TITLE + T('dt.titleBoot', '（起動しています…）'), html=splash_html(since()), width=w, height=h, min_size=(1000, 650),
                                          background_color='#0e0e0e', text_select=True)
         self.win.events.closing += self._on_closing
+        try:   # Windows のタイトルバーを消す（だめなら前の枠のまま開く）
+            self.link = window_frame.create(config.load().get('titlebar'), log)
+            self.link.install(self.win)
+        except Exception:   # noqa: BLE001
+            log(traceback.format_exc())
+        if zoomed:
+            self.win.events.before_show += self._open_zoomed   # 枠の後（枠を計算し直すと、最大化で開く予定が消える）
         self.mark('窓を作る')
         threading.Thread(target=self._boot, name='automap-boot', daemon=True).start()
         self.wv.start(None, private_mode=False, storage_path=str(data_dir() / 'webview'),
                       icon=str(ico) if ico else None, debug=self.debug)
         # 窓が閉じた（×・「終わる」・stop.bat・起動の途中）
         self.boot_cancel = True
+        if self.link:
+            self.link.close()
         if self.serving and not self.stopped.is_set():
             self.srv.shutdown()
         if self.srv is not None:
             self.srv.server_close()
         log('止めた')
+
+    def _open_zoomed(self):
+        """前に最大化したまま閉じた → 最大化で開く（見せる直前に UI スレッドで。create_window の maximized=True は、作る途中で消えて効かなかった）"""
+        try:
+            import System.Windows.Forms as WF
+            self.win.native.WindowState = WF.FormWindowState.Maximized
+        except Exception:   # noqa: BLE001
+            log(traceback.format_exc())
 
     # ---- 起動（裏の流れ・pywebview の start が窓を出した後に呼ぶ） ----
     def _boot(self):
@@ -682,6 +738,8 @@ class Desktop:
             if self.boot_cancel:
                 return
             log(f'窓を開く: {self.base_url}')
+            if self.link:
+                self.link.app = window_frame.origin(self.url)   # この番号の画面からの伝言（─ □ ×）だけを受ける
             self.win.load_url(self.url)
             self.win.set_title(TITLE)
             self.mark('画面を読み込み始めた')
@@ -878,10 +936,14 @@ class Desktop:
         if not self.win.events.loaded.is_set():
             return True, T('dt.save.notLoaded', '画面がまだ読み込まれていない')
         t0 = time.time()
+        late = (False, T('dt.save.timeout', '{n} 秒で終わらなかった', n=f'{timeout:g}'))
         try:
-            self.win.evaluate_js(SAVE_JS)
+            if not self.js_within(SAVE_JS, timeout)[0]:
+                return late
             while time.time() - t0 < timeout:
-                st = self.win.evaluate_js('window.__automapSave')
+                done, st = self.js_within('window.__automapSave', max(0.5, t0 + timeout - time.time()))
+                if not done:
+                    return late
                 if st == 'nothing':
                     return True, T('dt.save.nothing', '保存する物が無い（曲を開いていない）')
                 if st == 'saved':
@@ -889,9 +951,26 @@ class Desktop:
                 if isinstance(st, str) and st.startswith('error'):
                     return False, st
                 time.sleep(0.1)
-            return False, T('dt.save.timeout', '{n} 秒で終わらなかった', n=f'{timeout:g}')
+            return late
         except Exception as e:   # noqa: BLE001
             return False, f'{type(e).__name__}: {e}'
+
+    def js_within(self, code, timeout):
+        """画面で code を動かす → (答えが来たか, 答え)。evaluate_js は、画面が固まった・描画の役が落ちた時に戻ってこない＝×で閉じる手順が
+        止まったままになり窓を閉じられなかった（2026-12-30）→ 別の流れで待ち、timeout 秒で諦める"""
+        box = {}
+
+        def run():
+            try:
+                box['r'] = self.win.evaluate_js(code)
+            except Exception as e:   # noqa: BLE001
+                box['e'] = e
+        t = threading.Thread(target=run, name='automap-js', daemon=True)
+        t.start()
+        t.join(timeout)
+        if 'e' in box:
+            raise box['e']
+        return 'r' in box, box.get('r')
 
     def on_gui(self, fn):
         """窓の流れ（GUI のスレッド）で fn() を動かして答えを返す"""

@@ -398,7 +398,7 @@ def test_pick_extra_melody(monkeypatch, tmp_path):
     import library as app_library
     from automap import config, melody
     bundled = config.app_root() / 'data' / melody.BOX_FILE
-    sets = ['--rep-sets']   # くり返しのセット（2026-11-30 から新しい作り）・箱の型どおりは渡さない（library.SETS_BOX_FOLLOW＝None・2026-11-30）
+    sets = ['--rep-sets', '--repick', '--swing']   # くり返しのセット（2026-11-30 から新しい作り）・打点の選び直し・ハネた曲の裏は 1/3 拍（2026-12-28）・箱の型どおりは渡さない（library.SETS_BOX_FOLLOW＝None・2026-11-30）
     monkeypatch.setattr(config, 'load', lambda *a, **k: {})
     assert app_library.melody_extra() == ['--melody-box', str(bundled), '--drum-map', *sets]
     p = tmp_path / 'mp.sqlite'
@@ -413,19 +413,21 @@ def test_pick_extra_melody(monkeypatch, tmp_path):
     assert app_library.melody_extra()[:2] == ['--melody-box', str(tmp_path / 'none.sqlite')]
     monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': ''})
     assert app_library.melody_extra() == ['--melody-box', str(bundled), '--drum-map', *sets]
-    monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'drum_map': False, 'rep_sets': False})
+    monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'drum_map': False, 'rep_sets': False, 'repick': False, 'swing': False})
     assert app_library.melody_extra() == []
     monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'melody_self': True, 'drum_switch': True, 'drum_rows': True})
     assert app_library.melody_extra() == ['--drum-map', *sets]
     # くり返しのセットだけ切る・箱の型どおりを切る（0）・手で書いた倍（3＝前の既定）・ほかの倍・比べ用の寄せ方
     monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'rep_sets': False})
-    assert app_library.melody_extra() == ['--drum-map']
+    assert app_library.melody_extra() == ['--drum-map', '--repick', '--swing']
+    monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'swing': False})   # ハネた曲だけ切る
+    assert app_library.melody_extra() == ['--drum-map', '--rep-sets', '--repick']
     monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'box_follow': 0})
-    assert app_library.melody_extra() == ['--drum-map', '--rep-sets']
+    assert app_library.melody_extra() == ['--drum-map', *sets]
     monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'box_follow': 3})
-    assert app_library.melody_extra() == ['--drum-map', '--rep-sets', '--box-follow', '3']
+    assert app_library.melody_extra() == ['--drum-map', *sets, '--box-follow', '3']
     monkeypatch.setattr(config, 'load', lambda *a, **k: {'melody_box': False, 'box_follow': 2, 'rep_sets_anchor': True})
-    assert app_library.melody_extra() == ['--drum-map', '--rep-sets', '--rep-sets-anchor', '--box-follow', '2']
+    assert app_library.melody_extra() == ['--drum-map', *sets, '--rep-sets-anchor', '--box-follow', '2']
 
 
 def test_box_problem_stops_with_clear_words(tmp_path):

@@ -22,10 +22,45 @@
   tools/dist/build_embed.py の --version（確かめ用）は配布物の中のこのファイルの VERSION の行を書き換える＝その行の形（行の頭の VERSION ＝ 引用符で囲んだ版）を変えない。
 """
 
-VERSION = 'v2.1.1'
+VERSION = 'v2.2.0'
 
 CHANGES = [
-    ('v2.1.1', [   # 作っている途中（公開する時までに、利用者に関係する直しを 1 行ずつ）
+    ('v2.2.0', [   # 開発中は v2.1.2 としてためていた（2026-12-30 利用者の指示で v2.2.0 に）
+        ('どこにノーツを置くかの選び方を見直しました。歌・ドラム・ベースのはっきり鳴っている所を優先し、音の弱い所のノーツを減らします（ノーツの数・両手の数は'
+         '前とほぼ同じ・指示を付けた区間のタイミングは前のまま）。ハネた曲（シャッフル）では、裏のノーツを 1/3 拍に置きます。今ある曲も次の作り直しで譜面が変わります',
+         'Reworked how the timing of notes is chosen: clear hits of the vocals, drums and bass come first, and there are fewer notes where the sound is weak '
+         '(the number of notes and of two-handed notes stays about the same, and sections with your own directions keep their timing). In songs with a swing '
+         '(shuffle) feel, offbeat notes are placed on thirds of a beat. Existing songs change the next time you regenerate them'),
+        ('ライブ録音など、途中でテンポが変わる曲で、揺れに合わせて譜面を作れるようになりました。曲を取り込む時に見つかると、曲に重ねたクリック音を聞いて'
+         '「一定のテンポ」か「揺れに合わせる」を選べます。取り込んである曲は、画面の左上の「BPM」のボタンから調べて替えられます（付けた指示も同じ所へ動かします）',
+         'Maps can now follow the tempo of songs that change speed partway through, such as live recordings. When such a song is found while importing, you '
+         'choose between a steady tempo and following the changes by listening to clicks over the song. For songs already imported, use the “BPM” button at '
+         'the top left to check and change it (your directions are moved to the same places in the song)'),
+        ('ノーツの量を大きく増やした Expert・Expert+ では、同じ手で続けて振る間隔の下限が、量に合わせて自動で短くなります（難しい譜面を作りやすくするため・'
+         'Easy〜Hard は前のまま）',
+         'In Expert and Expert+ maps with a greatly increased note count, the shortest allowed gap between swings of the same hand now gets shorter to match '
+         '(to make hard maps easier to create; Easy to Hard are unchanged)'),
+        ('中国語（简体中文・繁體中文）の訳を見直し、v2.1.1 で増えた文も訳しました（訳: Akiraoo さん）',
+         'Revised the Chinese translations (Simplified and Traditional) and translated the texts added in v2.1.1 (translated by Akiraoo)'),
+        ('グラフィックボードを使わない PC（音を分ける部品の CPU 版）で、曲を取り込む時の音の分け方に「速い」を選べるようにしました。約 4 倍速く分けます'
+         '（音の分け方が少し粗くなり、譜面の強弱が少し変わることがあります・初めて使う時に約 84MB をダウンロードします）。最初は今までと同じ「標準」です',
+         'On PCs without a supported graphics card (the CPU version of the stem separation component), you can now choose “Fast” stem separation when importing '
+         'a song. It is about 4 times faster (the stems are a little rougher, so the intensity of the map may change slightly; about 84 MB is downloaded the '
+         'first time). The default is still “Standard”, the same as before'),
+        ('窓の一番上の Windows のタイトルバーを無くし、アプリの上の列にまとめました（─ □ × は右端・空いている所をつかんで窓を動かせます）。最大化したまま閉じると、'
+         '次も最大化で開きます',
+         'Removed the Windows title bar and merged it into the app’s top bar (minimize, maximize and close are at the right end; drag an empty area to move the '
+         'window). If you close the app maximized, it opens maximized next time'),
+        ('小さい画面で、曲の取り込みと曲のテンポの窓の「取り込む」などのボタンが、下に隠れて見えないことがあったのを直しました',
+         'Fixed buttons such as “Import” at the bottom of the import and song tempo windows being hidden on small screens'),
+        ('AI のモデルの置き場を変える設定（環境変数 HF_HUB_CACHE）がある PC で、音を分ける部品をインストールできない・曲を分けられないのを直しました',
+         'Fixed the stem separation component failing to install or run on PCs where the HF_HUB_CACHE environment variable (a custom location for AI models) is set'),
+        ('取り込み・作り直しなどの途中で、アプリの中の通信が一度つまずくと進み具合が止まって見えることがあったのを直しました',
+         'Fixed the progress of importing, regenerating and other tasks appearing to stop after a single failed request inside the app'),
+        ('アプリを終わらせた直後にもう一度起動すると、まれに二重起動の防止が効かないことがあったのを直しました',
+         'Fixed a rare case where the guard against running the app twice did not work when the app was started right after closing it'),
+    ]),
+    ('v2.1.1', [   # 2026-12-27 に公開した（終わりを詰める・中国語・部品の更新）
         ('曲の終わりの、無音・小さな音・もうノーツの無い所を切れるようにしました（下の帯「全体」の左の「✂ 終わりを詰める」）。音が小さくなった所・'
          '最後のノーツの後・手で決めた所から選べ、フェードアウトを付けて試聴できます。再生と Beat Saber に書き出す曲が短くなり、元の音源のファイルは'
          '変えません（いつでも元の長さに戻せます）。NLM の「終わりを詰める」と同じ形なので、どちらで詰めても、もう片方でも詰めて見えます',

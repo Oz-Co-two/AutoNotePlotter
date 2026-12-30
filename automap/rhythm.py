@@ -20,16 +20,16 @@ from pathlib import Path
 
 import numpy as np
 
-from . import audio, namewords
+from . import audio, namewords, nlmf
 
 CACHE_VER = 7   # 7＝重ねた歌の所の言葉も拾う（audio.vocal_notes の layered・2026-12-11）・5＝谷の浅い続きの歌の音符は半拍まで・楽器の鳴っていない物は前の音符にまとめる（2026-11-08）・6＝歌の打点に weak（谷の浅い続き）を残す（2026-11-15・vocal_pull が寄せ直す時に使う）
 
 
 def vocal_prior_ms(bpm):
     """歌の打点を寄せる時、半拍・1/4 拍の弱い位置ほど足す減点（ms）。1/4 拍が 90ms 以下の速い曲は 45ms（人の譜面 7 曲で一番合う）、
-    110ms 以上の曲は 15ms（1/4 拍の細かさを残す。曲B（1/4 拍 116ms）は 1/4 拍の並びが「特徴的で正解」と利用者）、その間はなめらかに"""
+    110ms 以上の曲は 15ms（1/4 拍の細かさを残す。曲B（1/4 拍 116ms）は 1/4 拍の並びが「特徴的で正解」と利用者）、その間はなめらかに。bpm は数か、打点ごとの配列（テンポの変わる曲）"""
     q = 60 / bpm / 4
-    t = min(1.0, max(0.0, (0.110 - q) / 0.020))
+    t = np.clip((0.110 - q) / 0.020, 0.0, 1.0) if np.ndim(q) else min(1.0, max(0.0, (0.110 - q) / 0.020))
     return 15 + 30 * t
 
 
@@ -75,7 +75,7 @@ def clear_vocals(ons):
 WEAK_DIP_DB = 3.0   # 前の音符と続いていて、区切りの谷がこれより浅い歌の音符＝位置があやふや（audio._dip）
 
 
-def snap_vocals(raw, bpm, prior_ms=None, coarse=None, drums=None, pull=0.0, reach=None):
+def snap_vocals(raw, bpm, prior_ms=None, coarse=None, drums=None, pull=0.0, reach=None, tempo=None):
     """歌の始まり（拍・遅れを差し引いた後）→ 1/4 拍の目盛り。近さ（拍）＋弱さ（拍の頭 0・半拍 1・1/4 拍 2）× 減点 が一番小さい所。
     coarse（真偽の配列）の音符は 1/4 拍の位置に置かない（半拍まで）＝前の音符と続いていて谷の浅い区切り（`WEAK_DIP_DB`）。
     人の譜面 6 曲で、こうした区切りは人のノーツと同じ拍が 64%・1/4 拍ずれた所にだけ人のノーツがある割合が 18%（はっきりした区切りは
@@ -83,8 +83,10 @@ def snap_vocals(raw, bpm, prior_ms=None, coarse=None, drums=None, pull=0.0, reac
     drums（キック・スネアの寄せる前の拍・小さい順）と pull（拍）があれば、その目盛りの DRUM_TOL_MS 以内でキック・スネアが鳴っている
     候補の点を pull だけ下げる＝迷った打点はドラムの鳴る目盛りへ（vocal_pull・2026-11-15）。reach（拍）があれば、下げるのは寄せる前の
     位置からそれより近い候補だけ（coarse の打点は 2 倍＝1/4 拍なら両隣の目盛り・半拍までの打点は両隣の半拍）＝強く寄せても目盛りを
-    飛び越えては動かさない。pull 0 なら前と同じ答え"""
+    飛び越えては動かさない。pull 0 なら前と同じ答え。tempo（nlmf.TempoMap）があれば、ms の値はその所のテンポで拍に直す"""
     x = np.asarray(raw, float)
+    if tempo is not None:
+        bpm = tempo.bpm_at(x)
     lam = (vocal_prior_ms(bpm) if prior_ms is None else prior_ms) / 1000 * bpm / 60
     no_q = np.zeros(len(x), bool) if coarse is None else np.asarray(coarse, bool)
     base = np.floor(x * 4) / 4
@@ -160,7 +162,7 @@ def _minus(spans, cuts):
     return out
 
 
-def vocal_pull(ons, bpm, regions=(), auto=True, frac=LOOSE_FRAC, skip=()):
+def vocal_pull(ons, bpm, regions=(), auto=True, frac=LOOSE_FRAC, skip=(), tempo=None):
     """打点の候補 → (歌の打点を寄せ直した写し, 報告 [(拍の始まり, 終わり, 'intent'|'auto', 動いた数, 歌の打点の数)])。
     regions＝区間の指示「歌を拍に寄せる」の区間（強く寄せる＝INTENT_PULL・両隣の目盛りまで）・auto＝歌がばらつく区間も（loose_spans・
     DRUM_PULL・指示の区間と skip＝区間の指示「寄せない」の区間は除く）。寄せ直すのは歌の打点だけ（区間の中の今の拍で選ぶ・寄せる前の拍
@@ -178,9 +180,9 @@ def vocal_pull(ons, bpm, regions=(), auto=True, frac=LOOSE_FRAC, skip=()):
     raw, weak = np.array([o.raw for o in voc]), [o.weak for o in voc]
     nb = {}
     if any(k == 'auto' for *_, k in spans):
-        nb['auto'] = snap_vocals(raw, bpm, coarse=weak, drums=drums, pull=DRUM_PULL / 4)
+        nb['auto'] = snap_vocals(raw, bpm, coarse=weak, drums=drums, pull=DRUM_PULL / 4, tempo=tempo)
     if inten:
-        nb['intent'] = snap_vocals(raw, bpm, coarse=weak, drums=drums, pull=INTENT_PULL / 4, reach=INTENT_REACH)
+        nb['intent'] = snap_vocals(raw, bpm, coarse=weak, drums=drums, pull=INTENT_PULL / 4, reach=INTENT_REACH, tempo=tempo)
     rep = {sp: [0, 0] for sp in spans}
     new, moved = [], set()
     for i, o in enumerate(voc):
@@ -220,7 +222,12 @@ def pull_text(rep):
     return '歌を拍に寄せた（迷った歌の打点をキック・スネアの鳴る目盛りへ・動いた数/歌の打点）: ' + ('・'.join(parts) or '寄せる歌の打点なし')
 
 
-def _bass(stem_dir, to_b, bias, bpm, lst=None):
+def _rel(tempo, raw):
+    """その所のテンポと曲の BPM の比（打点の遅れ＝どこでも同じ ms を、拍に直す倍）。一定の曲は 1.0（掛けても割っても値は変わらない）"""
+    return 1.0 if tempo is None or tempo.flat else tempo.bpm_at(np.asarray(raw, float)) / tempo.bpm
+
+
+def _bass(stem_dir, to_b, bias, bpm, lst=None, tempo=None):
     """ベースの打点（意思入れの「元にする音: ベース」だけで使う）→ ([Onset], 遅れの ms)。遅れは歌と同じく円の平均で測る（曲ごとに 7〜45ms・
     曲C で 22ms）。寄せ方も歌と同じ（迷ったら強い位置へ）。lst＝先に測った audio.bass_onsets（analyze が同時に測る）"""
     p = Path(stem_dir) / 'bass.flac'
@@ -228,11 +235,13 @@ def _bass(stem_dir, to_b, bias, bpm, lst=None):
         return [], 0.0
     if lst is None:
         lst = audio.bass_onsets(p)
-    raw = np.array([to_b(t) - bias for t, _ in lst])
+    raw = np.array([to_b(t) for t, _ in lst])
+    rel = _rel(tempo, raw)
+    raw = raw - bias * rel
     s = np.array([v for _, v in lst])
     lag = float(np.clip(vocal_lag(raw[s >= 0.3]) if len(raw) else 0.0, -0.05 * bpm / 60, 0.05 * bpm / 60))
-    q = snap_vocals(raw - lag, bpm) if len(raw) else []
-    return [Onset(float(a), float(r - lag), 'bass', float(v)) for a, r, v in zip(q, raw, s)], round(lag * 60 / bpm * 1000, 1)
+    q = snap_vocals(raw - lag * rel, bpm, tempo=tempo) if len(raw) else []
+    return [Onset(float(a), float(r), 'bass', float(v)) for a, r, v in zip(q, raw - lag * rel, s)], round(lag * 60 / bpm * 1000, 1)
 
 
 def merge_phantoms(vocal, weak, backing, min_s=0.3):
@@ -258,8 +267,8 @@ def _other_peaks(path):
     return idx, s / (np.percentile(s, 95) + 1e-9)
 
 
-def _bias(beats, grid):
-    d = [b - round(b * grid) / grid for b in beats]
+def _bias(beats, grid, tempo=None):
+    d = [(b - round(b * grid) / grid) / _rel(tempo, b) for b in beats]
     d = [x for x in d if abs(x) < 0.25 / grid]
     return float(np.median(d)) if d else 0.0
 
@@ -280,12 +289,14 @@ def stems_src(stem_dir):
     return out
 
 
-def cache_ok(stem_dir, d, bpm, lead_ms, cp=None):
-    """onsets.json の中身 d が今の分けた音・BPM・無音追加の物か。鍵の src（分けた音の更新時刻と大きさ・2026-11-28）があれば、同じ
+def cache_ok(stem_dir, d, bpm, lead_ms, cp=None, tempo=None):
+    """onsets.json の中身 d が今の分けた音・BPM・無音追加・テンポの目盛り（tempo＝nlmf.TempoMap・変わる曲だけ鍵の tp）の物か。鍵の src（分けた音の更新時刻と大きさ・2026-11-28）があれば、同じ
     ファイルで大きさが同じ・時刻が SRC_TOL_NS 以内（作業フォルダの引っ越し・写しは時刻を保つ＝作り直さない・分け直したら作り直す）。
     src の無い前の形の控えは「分からない＝使う」。ただし控え（cp）より後に分けた音を書き直していれば使わない（その後の分け直しに気づく）"""
     key = d.get('key') if isinstance(d, dict) else None
     if not isinstance(key, dict) or {k: key.get(k) for k in ('ver', 'bpm', 'lead_ms')} != {'ver': CACHE_VER, 'bpm': bpm, 'lead_ms': lead_ms}:
+        return False
+    if key.get('tp') != (tempo.key() if tempo is not None else None):
         return False
     now, src = stems_src(stem_dir), key.get('src')
     if src is None:
@@ -296,30 +307,51 @@ def cache_ok(stem_dir, d, bpm, lead_ms, cp=None):
         except OSError:
             return False
         return all(mt >= m - SRC_TOL_NS for m, _ in now.values())
+    return same_src(src, now)
+
+
+def same_src(src, now):
+    """控えの鍵の src が今の分けた音 now（stems_src）と同じ物か（大きさが同じ・時刻が SRC_TOL_NS 以内）"""
     return (isinstance(src, dict) and set(src) == set(now)
             and all(src[k][1] == now[k][1] and abs(src[k][0] - now[k][0]) <= SRC_TOL_NS for k in now))
 
 
-def analyze(stem_dir, bpm, lead_ms, force=False):
-    """分けた音のフォルダ（tools/separate.py の出力）→ {kind: [Onset]}。結果は stem_dir/onsets.json に保存して使い回す（鍵は cache_ok・
+def vocal_onsets(vn, to_b, bias, bpm, backing, tempo=None):
+    """歌の音符 vn（audio.vocal_notes の形）→ (歌の打点の候補 [Onset]（遅れを差し引いて目盛りへ寄せ、谷の浅い続きをまとめた物）, 遅れの拍)。
+    to_b＝秒 → 拍・bias＝ドラムのずれ（拍）・backing＝まとめる時に見るドラムと楽器の打点・tempo＝nlmf.TempoMap（無ければ bpm で一定）"""
+    r0 = np.array([to_b(x['t0']) for x in vn])
+    rel = _rel(tempo, r0)
+    r0 = r0 - bias * rel
+    vb = vocal_lag([r for r, x in zip(r0, vn) if x['s'] >= 0.3])
+    vb = float(np.clip(vb, -0.04 * bpm / 60, 0.04 * bpm / 60))   # ±40ms まで（歌の無い曲などで外れた値を使わない）
+    weak = [bool(x.get('cont')) and x.get('dip', 99.0) < WEAK_DIP_DB for x in vn]
+    snapped = snap_vocals(r0 - vb * rel, bpm, coarse=weak, tempo=tempo) if len(r0) else []
+    length = (lambda x: (x['t1'] - x['t0']) * bpm / 60) if tempo is None or tempo.flat else (lambda x: to_b(x['t1']) - to_b(x['t0']))
+    vocal = [Onset(float(q), float(r), 'vocal', x['s'], x['midi'], length(x), w)
+             for q, r, x, w in zip(snapped, r0 - vb * rel, vn, weak)]
+    return merge_phantoms(vocal, weak, backing), vb
+
+
+def analyze(stem_dir, bpm, lead_ms, force=False, tempo=None):
+    """分けた音のフォルダ（tools/separate.py の出力）→ {kind: [Onset]}。tempo＝テンポの変わる曲の目盛り（nlmf.TempoMap・無ければ bpm で一定）。結果は stem_dir/onsets.json に保存して使い回す（鍵は cache_ok・
     書くのは一時ファイルから置き換え＝audio.write_json）"""
     stem_dir = Path(stem_dir)
     cp = stem_dir / 'onsets.json'
-    key = {'ver': CACHE_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'src': stems_src(stem_dir)}   # 読む前に測る（読む間に分け直されたら次に作り直す）
+    key = nlmf.with_tp({'ver': CACHE_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'src': stems_src(stem_dir)}, tempo)   # 読む前に測る（読む間に分け直されたら次に作り直す）
     if cp.exists() and not force:
         try:
             d = json.loads(cp.read_text(encoding='utf-8'))
         except (OSError, ValueError):   # 読めない控えは作り直す
             d = None
-        if d is not None and cache_ok(stem_dir, d, bpm, lead_ms, cp):
+        if d is not None and cache_ok(stem_dir, d, bpm, lead_ms, cp, tempo):
             out = {k: [Onset(**o) for o in v] for k, v in d['onsets'].items()}
             if 'bass' not in out:   # ベースは後から足した（ほかを測り直さずに足す）
                 bias = d['info']['drum_bias_ms'] / 1000 * bpm / 60
-                out['bass'], d['info']['bass_bias_ms'] = _bass(stem_dir, lambda t: audio.sec_to_beat(t, bpm, lead_ms), bias, bpm)
+                out['bass'], d['info']['bass_bias_ms'] = _bass(stem_dir, lambda t: audio.sec_to_beat(t, bpm, lead_ms, tempo), bias, bpm, tempo=tempo)
                 d['onsets']['bass'] = [o.__dict__ for o in out['bass']]
                 audio.write_json(cp, d, ensure_ascii=False)
             return out, d['info']
-    to_b = lambda t: audio.sec_to_beat(t, bpm, lead_ms)
+    to_b = lambda t: audio.sec_to_beat(t, bpm, lead_ms, tempo)
     # 分けた音ごとの重い所（読む・スペクトル・歌の高さ）は互いに関係しないので同時に（numpy・soundfile は GIL を外して動く・
     # 桃源郷で 5.9 → 3.3 秒・答えは同じ＝同じ関数を同じ入力で・2026-11-11）。拍への直し（ドラムのずれ）は後でそろえてから
     from concurrent.futures import ThreadPoolExecutor
@@ -331,29 +363,23 @@ def analyze(stem_dir, bpm, lead_ms, force=False):
         vn, (o_idx, o_s) = f_vn.result(), f_other.result()
         bass_lst = f_bass.result() if f_bass else None
     strong = [to_b(t) for k in ('kick', 'snare') for t, s in dr[k] if s > 0.4]
-    bias = _bias(strong, 2)
+    bias = _bias(strong, 2, tempo)
+    late = lambda r: r - bias * _rel(tempo, r)   # ドラムのずれ（どこでも同じ ms）を引く
     out = {}
     for k, lst in dr.items():
         ons = []
         for t, s in lst:
-            r = to_b(t) - bias
+            r = late(to_b(t))
             q, g, _ = audio.snap(r, (4, 3))
             ons.append(Onset(q, r, k, s))
         out[k] = ons
-    r0 = np.array([to_b(x['t0']) - bias for x in vn])
-    vb = vocal_lag([r for r, x in zip(r0, vn) if x['s'] >= 0.3])
-    vb = float(np.clip(vb, -0.04 * bpm / 60, 0.04 * bpm / 60))   # ±40ms まで（歌の無い曲などで外れた値を使わない）
-    weak = [bool(x.get('cont')) and x.get('dip', 99.0) < WEAK_DIP_DB for x in vn]
-    snapped = snap_vocals(r0 - vb, bpm, coarse=weak) if len(r0) else []
-    vocal = [Onset(float(q), float(r - vb), 'vocal', x['s'], x['midi'], (x['t1'] - x['t0']) * bpm / 60, w)
-             for q, r, x, w in zip(snapped, r0, vn, weak)]
     out['other'] = []
     for i, v in zip(o_idx, o_s):
-        r = to_b(i / audio.FPS) - bias
+        r = late(to_b(i / audio.FPS))
         q, g, _ = audio.snap(r, (4, 3))
         out['other'].append(Onset(q, r, 'other', float(min(1, v))))
-    out['vocal'] = merge_phantoms(vocal, weak, [o for k in ('kick', 'snare', 'hihat', 'other') for o in out[k]])
-    out['bass'], bass_ms = _bass(stem_dir, to_b, bias, bpm, lst=bass_lst)
+    out['vocal'], vb = vocal_onsets(vn, to_b, bias, bpm, [o for k in ('kick', 'snare', 'hihat', 'other') for o in out[k]], tempo)
+    out['bass'], bass_ms = _bass(stem_dir, to_b, bias, bpm, lst=bass_lst, tempo=tempo)
     info = {'drum_bias_ms': round(bias * 60 / bpm * 1000, 1), 'vocal_bias_ms': round(vb * 60 / bpm * 1000, 1), 'bass_bias_ms': bass_ms}
     audio.write_json(cp, {'key': key, 'info': info, 'onsets': {k: [o.__dict__ for o in v] for k, v in out.items()}}, ensure_ascii=False)
     return out, info

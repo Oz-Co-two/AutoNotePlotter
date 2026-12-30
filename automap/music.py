@@ -21,7 +21,7 @@ import numpy as np
 import soundfile as sf
 from numpy.lib.stride_tricks import sliding_window_view
 
-from . import audio
+from . import audio, nlmf
 
 MUSIC_VER = 18   # 18＝行列の掛け算を BLAS を使わない形に（スレッドの数によらず同じ答え）・鍵に歌の音符の指紋（2026-11-28）
 CN, CH = 4096, 1024   # クロマの STFT（22050Hz で 5.4Hz ごと＝低い音の半音も分かれる・46ms ごと）
@@ -79,10 +79,16 @@ def _norm_rows(F, floor, center=False):
     return np.where(n > floor, F / np.maximum(n, 1e-9), 0)
 
 
-def beat_features(stem_dir, onsets, bpm, lead_ms, n_beats):
+def _clock(bpm, lead_ms, tempo):
+    """(拍 → 元の音源の秒, 拍 → 1/8 拍のコマの数＝打点の強さを見る幅)。tempo＝テンポの変わる曲の目盛り（nlmf.TempoMap・無ければ bpm で一定）"""
+    tm = tempo or nlmf.TempoMap(bpm)
+    return (lambda b: tm.sec(b) - lead_ms / 1000), (lambda b: max(1, int(60 / tm.bpm_at(b) / 8 * audio.FPS)))
+
+
+def beat_features(stem_dir, onsets, bpm, lead_ms, n_beats, tempo=None):
     """{acc: (拍, 12) 伴奏の和音, mel: (拍, 12) 歌の音名, drum: (拍, 12) ドラムの型（3種×1/4拍の4か所）, kick: (拍,) 拍の頭のキック}"""
     stem_dir = Path(stem_dir)
-    t_of = lambda b: b * 60 / bpm - lead_ms / 1000
+    t_of, half = _clock(bpm, lead_ms, tempo)
     y = audio.load_mono(stem_dir / 'bass.flac') + audio.load_mono(stem_dir / 'other.flac')
     acc = _per_beat(_chroma_frames(y), audio.SR / CH, n_beats, t_of)
     mel = np.zeros((n_beats, 12), np.float32)
@@ -95,11 +101,11 @@ def beat_features(stem_dir, onsets, bpm, lead_ms, n_beats):
     # ドラムの型: 帯ごとの立ち上がりの強さ（拾った打点でなく連続の値＝打点の拾い漏れ・強さの揺れに左右されにくい）を 1/4 拍の4か所で
     mag = audio.stft_mag(audio.load_mono(stem_dir / 'drums.flac'))
     drum = np.zeros((n_beats, 12), np.float32)
-    w = max(1, int(60 / bpm / 8 * audio.FPS))
     for j, (lo, hi) in enumerate(((30, 150), (180, 2500), (6000, 11000))):
         fl = audio.band_flux(mag, lo, hi)
         fl = np.clip(fl / (np.percentile(fl, 99) + 1e-9), 0, 1)
         for b in range(n_beats):
+            w = half(b)
             for sub in range(4):
                 i = int(t_of(b + sub / 4) * audio.FPS)
                 if 0 <= i - w and i + w < len(fl):
@@ -243,7 +249,7 @@ def _z(x, mask=None):
 DRUM_CHANGE = 2.0   # ドラムの変わり目のしきい値（四分位でそろえた値の差）。曲の中の上位 2 割で決めると、曲C の転調の所が 2.23 対 2.24 で落ちた
 
 
-def bar_intensity(stem_dir, onsets, bpm, lead_ms, starts):
+def bar_intensity(stem_dir, onsets, bpm, lead_ms, starts, tempo=None):
     """小節ごとの盛り上がりの手がかり（利用者が曲B を耳で聞いて挙げた物）。曲B の区間の平均で確かめた値:
     - drum: ドラムの勢い（ドラム全体の大きさとシンバルの響き＝5〜11kHz の大きさの z の平均）。サビはシンバルが Aメロ・Bメロより 3〜4dB 大きい。
       ドラムの打点の数では分からない（キックは Aメロ 7・サビ 4 回／小節＝サビは毎拍そろって踏む「ドンドンドン」）。
@@ -258,7 +264,7 @@ def bar_intensity(stem_dir, onsets, bpm, lead_ms, starts):
     - sing: 歌のある割合（拾った歌の音符）。旋律楽器が「歌の代わり」か「歌に重ねる」かの区別に使う（利用者: 意味合いが違う）"""
     from . import audio
     stem_dir = Path(stem_dir)
-    t_of = lambda b: b * 60 / bpm - lead_ms / 1000
+    t_of, half = _clock(bpm, lead_ms, tempo)
     n = len(starts)
     # ドラム
     mag = audio.stft_mag(audio.load_mono(stem_dir / 'drums.flac'))
@@ -267,15 +273,14 @@ def bar_intensity(stem_dir, onsets, bpm, lead_ms, starts):
     cym = (mag[:, (f >= 5000) & (f < 11000)] ** 2).sum(axis=1)
     snr = (mag[:, (f >= 180) & (f < 2500)] ** 2).sum(axis=1)
     kf = audio.band_flux(mag, 30, 150)
-    w = max(1, int(60 / bpm / 8 * audio.FPS))
-    peak = lambda c: kf[max(0, c - w):c + w + 1].max() if 0 <= c < len(kf) else 0.0
+    peak = lambda c, w: kf[max(0, c - w):c + w + 1].max() if 0 <= c < len(kf) else 0.0
     dv = np.full((n, 5), np.nan)
     for i, b in enumerate(starts):
         i0, i1 = int(t_of(b) * audio.FPS), int(t_of(b + 4) * audio.FPS)
         if i0 < 0 or i1 > len(tot) or i1 <= i0:
             continue
-        on = [peak(int(t_of(b + k) * audio.FPS)) for k in range(4)]
-        off = [peak(int(t_of(b + k + 0.5) * audio.FPS)) for k in range(4)]
+        on = [peak(int(t_of(b + k) * audio.FPS), half(b)) for k in range(4)]
+        off = [peak(int(t_of(b + k + 0.5) * audio.FPS), half(b)) for k in range(4)]
         dv[i] = [10 * np.log10(tot[i0:i1].mean() + 1e-12), 10 * np.log10(cym[i0:i1].mean() + 1e-12), min(on), np.mean(off),
                  10 * np.log10(snr[i0:i1].mean() + 1e-12)]
     quiet = ~(dv[:, 0] >= np.nanpercentile(dv[:, 0], 95) - 15)   # ドラムがほぼ鳴っていない小節（落ちサビ・終わり）
@@ -334,7 +339,7 @@ def bar_intensity(stem_dir, onsets, bpm, lead_ms, starts):
     return {'drum': r(drum), 'drum_change': change, 'drum_nov': r(nov), 'width': r(width, 1), 'bands': r(bands, 1), 'lead': r(lead), 'sing': r(sing)}
 
 
-def breaks(stem_dir, bpm, lead_ms, n_beats, win=8):
+def breaks(stem_dir, bpm, lead_ms, n_beats, win=8, tempo=None):
     """音が一回途切れる所（利用者: そこで一つ区切りとしてよい）→ [{beat, len（拍）, kind}]。1/4 拍ごとの大きさを、前後 win 拍の中央値と比べる:
     kind 'all'＝ドラムとその他が両方 12dB 以上下がる（半拍以上・両方 25dB 以上なら 1/4 拍でも。長さは両方 8dB 以上下がっている所まで）・
     'drums'＝ドラムだけ 20dB 以上下がる（1拍以上）。途切れの前 win 拍で
@@ -345,13 +350,14 @@ def breaks(stem_dir, bpm, lead_ms, n_beats, win=8):
     stem_dir = Path(stem_dir)
     q = 15 / bpm
     t0 = -lead_ms / 1000   # 拍 0 の元の音源の秒
+    at = (lambda i: t0 + i * q) if tempo is None or tempo.flat else (lambda i: t0 + tempo.sec(i / 4))   # 1/4 拍の升 i の頭の秒
     nq, W = 4 * n_beats, 4 * win
     H = {}
     for k in ('drums', 'other'):
         y = audio.load_mono(stem_dir / f'{k}.flac').astype(np.float64)
         p = np.full(nq, 1e-12)
         for i in range(nq):
-            a, b = int((t0 + i * q) * audio.SR), int((t0 + (i + 1) * q) * audio.SR)
+            a, b = int(at(i) * audio.SR), int(at(i + 1) * audio.SR)
             if a >= 0 and b <= len(y) and b > a:
                 p[i] = (y[a:b] ** 2).mean() + 1e-12
         H[k] = 10 * np.log10(p)
@@ -395,12 +401,13 @@ def vocal_sig(onsets):
     return hashlib.sha1(json.dumps(rows).encode('ascii')).hexdigest()[:16]
 
 
-def analyze(stem_dir, onsets, bpm, lead_ms, n_beats, force=False):
+def analyze(stem_dir, onsets, bpm, lead_ms, n_beats, force=False, tempo=None):
     """→ {bars: [小節の頭の拍], ssm: {acc, mel, drum}, lab: {acc, mel, drum}, shift: [調のずれ], inten: bar_intensity, breaks}。分けた音のフォルダの
-    music.json に保存して使い回す（鍵に歌の音符の指紋＝vocal_sig・書くのは一時ファイルから置き換え＝audio.write_json）"""
+    music.json に保存して使い回す（鍵に歌の音符の指紋＝vocal_sig・テンポの変わる曲だけ目盛り tp＝tempo・nlmf.TempoMap・書くのは一時ファイルから
+    置き換え＝audio.write_json）"""
     stem_dir = Path(stem_dir)
     cp = stem_dir / 'music.json'
-    key = {'ver': MUSIC_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'n': n_beats, 'vocal': vocal_sig(onsets)}
+    key = nlmf.with_tp({'ver': MUSIC_VER, 'bpm': bpm, 'lead_ms': lead_ms, 'n': n_beats, 'vocal': vocal_sig(onsets)}, tempo)
     if cp.exists() and not force:
         try:
             d = json.loads(cp.read_text(encoding='utf-8'))
@@ -411,15 +418,15 @@ def analyze(stem_dir, onsets, bpm, lead_ms, n_beats, force=False):
     # 途切れ（breaks）はほかに関係しないので同時に測る（numpy・soundfile は GIL を外して動く・答えは同じ・2026-11-11）
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(1) as ex:
-        f_breaks = ex.submit(breaks, stem_dir, bpm, lead_ms, n_beats)
-        out = _analyze(stem_dir, onsets, bpm, lead_ms, n_beats, key)
+        f_breaks = ex.submit(breaks, stem_dir, bpm, lead_ms, n_beats, tempo=tempo)
+        out = _analyze(stem_dir, onsets, bpm, lead_ms, n_beats, key, tempo)
         out['breaks'] = f_breaks.result()
     audio.write_json(cp, out)
     return out
 
 
-def _analyze(stem_dir, onsets, bpm, lead_ms, n_beats, key):
-    F = beat_features(stem_dir, onsets, bpm, lead_ms, n_beats)
+def _analyze(stem_dir, onsets, bpm, lead_ms, n_beats, key, tempo=None):
+    F = beat_features(stem_dir, onsets, bpm, lead_ms, n_beats, tempo)
     starts = bar_starts(F)
     out = {'key': key, 'bars': starts, 'ssm': {}, 'lab': {}}
     out['shift'] = bar_shift(F, starts)
@@ -433,5 +440,5 @@ def _analyze(stem_dir, onsets, bpm, lead_ms, n_beats, key):
         B, has = bar_ssm(F[k], starts, FLOOR[k], center=k == 'acc')
         out['ssm'][k] = np.round(B, 3).tolist()
         out['lab'][k] = labels(B, has, THR[k]).tolist()
-    out['inten'] = bar_intensity(stem_dir, onsets, bpm, lead_ms, starts)
+    out['inten'] = bar_intensity(stem_dir, onsets, bpm, lead_ms, starts, tempo)
     return out

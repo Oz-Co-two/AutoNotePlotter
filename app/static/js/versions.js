@@ -25,7 +25,7 @@
 // 形の別の案（docs/アプリ仕様.md 15 節）: 同じ振りの形を選んでいる時の「別の案を作る」は、本文に form＝{group, form}・only＝その形の1回目の区間。
 //   表の上に形の回のボタン（押すとそこへ飛んで鳴らす）と「全部の回を続けて」。「これにする」は形の全部の回の同じ振りの指示に「案 k」
 //   （と「珍しい型まで」「★の帯」）を書く（1回の commit）。サーバーの答え（/api/cands・/api/cands/choose）に form があればそれを使う。
-import {S, $, fmt, timeOf, api, on, emit, commit, newId, rangeKey, rangeText, lsGet, lsSet, workBody, motifForms, formRuns, formColor, diffText,
+import {S, $, fmt, timeOf, api, askJob, on, emit, commit, newId, rangeKey, rangeText, lsGet, lsSet, workBody, motifForms, formRuns, formColor, diffText,
         clashes, clashText, newOverlaps} from './store.js';
 import {t, tf, th, raw} from './i18n.js';
 import {draw, showRange} from './timeline.js';
@@ -252,7 +252,7 @@ async function follow(id) {   // 作業の進み具合を見続ける（曲を�
     let j;
     for (;;) {
       await sleep(1000);
-      j = await api('GET', '/api/job?id=' + id);
+      j = await askJob(id, {mine: () => S.D === D && V.followId === id});
       if (S.D !== D || V.followId !== id) return;
       if (V.cand) { V.cand.prog = j.cands || []; V.cand.secs = Math.round((Date.now() - t0) / 1000); render(); }
       if (j.state !== 'running') break;
@@ -469,6 +469,11 @@ async function restoreVersion(e, work) {
   try {
     await A.saveWork();
     const r = await api('POST', '/api/versions/restore', {file: S.file, id: e.id, work: !!work});
+    if (r.grid) {   // テンポの目盛りの違う版（js/tempo.js）: 拍の番号が違う＝曲を開き直す（今の画面の作業ファイルは保存させない）
+      V.view = null; V.cand = null; V.cache = {}; render(); closeHistory(); end();
+      const song = S.song; S.file = null; await A.openSong(song);
+      return A.status(tf('ver.restoredGrid', '{at} の版に戻した（曲のテンポが違う版なので、全部の難易度をその時の物に）。NLM で開いていたら開き直す', {at: e.at}));
+    }
     if (r.work) applyWork(r.work);
     V.view = null; V.cand = null; V.cache = {}; render(); closeHistory();
     await A.reloadChart();

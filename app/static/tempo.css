@@ -1,0 +1,39 @@
+/* License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md */
+/* 曲のテンポ（js/tempo.js・docs/アプリ仕様.md 29 節）: 上の目盛りの見出しの列のボタンと窓・聞き比べて選ぶ欄（取り込みの窓でも使う）。色は app.css の :root */
+
+/* ボタン: 見出しの列（幅 132px × 表示の大きさ＝timeline.js の GUT）の「小節」「時刻」の字の右 */
+#rulerBox{position:relative;flex:none}
+#bpmBtn{position:absolute;left:calc(44px * var(--u));top:calc(6px * var(--u));width:calc(82px * var(--u));height:calc(22px * var(--u));padding:0 calc(3px * var(--u));
+  font-size:calc(11px * var(--u));line-height:1;border-radius:calc(5px * var(--u));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+#bpmBtn.warp{border-color:var(--accent);color:var(--accent-text)}
+#bpmBtn.warn{background:color-mix(in srgb,var(--accent2) 22%,var(--panel));border-color:var(--accent2);color:var(--accent2);font-weight:700}
+
+.modal.tempo{align-items:flex-start;padding-top:min(9vh,6rem)}
+.tempoDlg{width:min(50rem,94vw);max-height:86vh}
+.tpBody{overflow:auto;padding:.7rem 1.1rem 0;scroll-padding-bottom:4.5rem}
+.tpBody>:last-child:not(.tpFoot){margin-bottom:1rem}
+.tpBody p{margin:.4rem 0}
+.tpBad{color:var(--accent2)}
+.tpFoot{display:flex;align-items:center;gap:.6rem;margin-top:.6rem;position:sticky;bottom:0;z-index:2;padding:.6rem 0 .9rem;background:var(--panel);border-top:1px solid var(--outline)}   /* ボタンの列はいつも見える（取り込みの窓の .impFoot と同じ）*/
+.tpFoot .sub{flex:1;min-width:0}   /* 失敗の訳は長い＝折り返して全部見せる */
+.tpFoot button{flex:none;white-space:nowrap}
+
+.tpPick{display:flex;flex-direction:column;gap:.55rem}
+.tpWhy{line-height:1.7}
+.tpRough{color:var(--accent2)}
+.tpWave{display:block;width:100%;height:7rem;background:var(--panel2);border:1px solid var(--outline);border-radius:.45rem;cursor:pointer}
+.tpCards{display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
+.tpCard{display:flex;flex-direction:column;align-items:center;gap:.15rem;padding:.55rem .6rem;border:2px solid var(--outline);background:var(--panel2)}
+.tpCard span{color:var(--textdim);font-variant-numeric:tabular-nums}
+.tpCard.on{background:var(--accent-soft);border-color:var(--accent);color:var(--text);font-weight:400}
+.tpCard.on b{color:var(--accent-text)}
+.tpPlay{display:flex;align-items:center;gap:.7rem}
+.tpGo{flex:none;width:6.6rem}
+.tpVols{display:flex;align-items:center;flex-wrap:wrap;gap:.3rem 1.6rem;color:var(--textdim)}
+.tpVol{display:flex;align-items:center;gap:.5rem;white-space:nowrap}
+.tpVol input{width:9rem}
+.tpSeek{flex:1;min-width:0}
+.tpAt{flex:none;font-variant-numeric:tabular-nums;color:var(--textdim);white-space:nowrap}
+.tpWorst{flex:none;white-space:nowrap}
+.tpMoves{margin-top:.7rem;padding:.45rem .8rem;border-left:3px solid var(--accent2);background:color-mix(in srgb,var(--accent2) 7%,transparent);border-radius:.3rem}
+.tpMoves ul{margin:.2rem 0 0;padding-left:1.2rem;line-height:1.65}

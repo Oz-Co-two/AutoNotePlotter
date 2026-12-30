@@ -99,6 +99,10 @@ def melody_extra():
     sets = cfg.get('rep_sets') is not False
     if sets:   # くり返しのセット（--rep-sets・2026-11-30 から新しい作り・手で false と書いた時だけ切れる＝比べ用）
         out.append('--rep-sets')
+    if cfg.get('repick') is not False:   # 打点の選び直し（--repick・2026-12-28 から新しい作り・手で false と書いた時だけ切れる＝比べ用）
+        out.append('--repick')
+    if cfg.get('swing') is not False:   # ハネた曲だけ裏を 1/3 拍に（--swing・2026-12-28・手で false と書いた時だけ切れる＝比べ用）。ほかの曲は渡しても前と同じ
+        out.append('--swing')
     if cfg.get('rep_sets_anchor') is True:   # 比べ用（試しの作り方: 作り方の印が違っても前の譜面に寄せてくり返しの所だけ自由に・画面には出さない）
         out.append('--rep-sets-anchor')
     # 2026-11-28 手本の外の 20 譜面の比べからの試し（どれも手で書いた時だけ・画面には出さない・無ければ前と同じ）

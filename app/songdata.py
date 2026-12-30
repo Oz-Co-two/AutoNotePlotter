@@ -81,21 +81,21 @@ def read_onsets(stems):
     raise RuntimeError(T('srv.song.busyFile', '{name} が書き換わり続けている', name=p.name))
 
 
-def features_of(stems, ons, ons_key, bpm, lead_ms, n_beats):
+def features_of(stems, ons, ons_key, bpm, lead_ms, n_beats, tempo):
     """music.beat_features（控えから・写しを返す）。ons_key＝ons を読んだ onsets.json の鍵（read_onsets）"""
     stems = Path(stems)
-    key = ('feat', tuple(_stat(stems / f'{k}.flac') for k in ('bass', 'other', 'drums')), ons_key, bpm, lead_ms, n_beats)
-    F = _memo(key, lambda: music.beat_features(stems, ons, bpm, lead_ms, n_beats))
+    key = ('feat', tuple(_stat(stems / f'{k}.flac') for k in ('bass', 'other', 'drums')), ons_key, bpm, lead_ms, n_beats, str(tempo.key()))
+    F = _memo(key, lambda: music.beat_features(stems, ons, bpm, lead_ms, n_beats, tempo))
     return {k: v.copy() for k, v in F.items()}
 
 
 def _grid(proj, stems):
-    """(BPM, 無音追加の秒, 拍の数)＝song_data と prepare が同じ物を使う"""
-    bpm = float(proj['bpm'])
+    """(BPM, 無音追加の秒, 拍の数, 拍 ⇔ 秒＝nlmf.TempoMap)＝song_data と prepare が同じ物を使う"""
+    bpm, tempo = float(proj['bpm']), nlmf.tempo_of(proj)
     off = ((proj.get('graph') or {}).get('song') or {}).get('offset') or 0
     lead = -off if off < 0 else 0.0
     sep = json.loads((Path(stems) / 'separate.json').read_text(encoding='utf-8'))
-    return bpm, lead, int((sep['seconds'] + lead) * bpm / 60)
+    return bpm, lead, int(tempo.beat(sep['seconds'] + lead)), tempo
 
 
 def prepare(proj_path, stems, stop):
@@ -105,19 +105,19 @@ def prepare(proj_path, stems, stop):
     for k in STEMS:
         envelope_of(stems / f'{k}.flac')
     proj = nlmf.load(proj_path)
-    bpm, lead, n_beats = _grid(proj, stems)
+    bpm, lead, n_beats, tempo = _grid(proj, stems)
     while True:
         last = stop.is_set()
         try:
             d, key = read_onsets(stems)
-            if rhythm.cache_ok(stems, d, bpm, round(lead * 1000), stems / 'onsets.json') and 'bass' in d['onsets']:   # compose と同じ決まり
+            if rhythm.cache_ok(stems, d, bpm, round(lead * 1000), stems / 'onsets.json', tempo) and 'bass' in d['onsets']:   # compose と同じ決まり
                 break
         except (OSError, ValueError, KeyError):   # まだ無い・書いている途中
             pass
         if last:
             return False
         stop.wait(0.2)
-    features_of(stems, d['onsets'], key, bpm, round(lead * 1000), n_beats)
+    features_of(stems, d['onsets'], key, bpm, round(lead * 1000), n_beats, tempo)
     return True
 
 
@@ -125,20 +125,19 @@ def song_data(name, proj_path, stems):
     """曲の名前・元にする .nlmf（結果のファイルか土台）・分けた音のフォルダ → 曲のデータ（JSON にできる辞書）"""
     stems = Path(stems)
     proj = nlmf.load(proj_path)
-    if proj.get('tempoParts'):
-        sys.exit(T('srv.song.tempoParts', 'テンポパートのある曲はまだ扱えない'))
-    bpm, lead, n_beats = _grid(proj, stems)
-    sec = lambda b: round(b * 60 / bpm - lead, 3)   # 拍 → 元の音源の秒
+    bpm, lead, n_beats, tempo = _grid(proj, stems)
+    sec = lambda b: round(tempo.sec(b) - lead, 3)   # 拍 → 元の音源の秒
+    long = lambda b, n: round(tempo.secs(b, n), 3)   # 拍 b から n 拍の長さ（秒）
     marks = []
     for m in sorted((m for m in proj.get('markers') or [] if isinstance(m, dict) and isinstance(m.get('beat'), (int, float))),
                     key=lambda m: m['beat']):
         sec_name, tags = rhythm.parse_marker(m.get('name'))
         marks.append({'t': sec(m['beat']), 'beat': m['beat'], 'name': sec_name, 'tags': tags})
-    rhythm.analyze(stems, bpm, round(lead * 1000))   # ベースの打点が無ければ足す（後から足した種類）
+    rhythm.analyze(stems, bpm, round(lead * 1000), tempo=tempo)   # ベースの打点が無ければ足す（後から足した種類）
     ons_d, ons_key = read_onsets(stems)
     ons = ons_d['onsets']
     hits = {k: [[sec(o['raw']), round(o['s'], 2)] for o in ons.get(k, [])] for k in ('kick', 'snare', 'hihat', 'other', 'bass')}
-    voc = [[sec(o['raw']), round(o['length'] * 60 / bpm, 3), round(o['midi'], 1), round(o['s'], 2)] for o in ons.get('vocal', [])]
+    voc = [[sec(o['raw']), long(o['raw'], o['length']), round(o['midi'], 1), round(o['s'], 2)] for o in ons.get('vocal', [])]
 
     def notes_of(q):   # Expert+ のノーツ（無ければノーツの一番多い難易度＝基準を別の難易度に置き直した曲。アプリの帯は server.chart が基準から読む）
         ds = q.get('difficulties') or {}
@@ -150,8 +149,8 @@ def song_data(name, proj_path, stems):
     f5 = proj_path.parent / f'{name}.style-s1.nlmf'   # 試作5（曲の個性でテーマ）
     notes5 = notes_of(nlmf.load(f5)) if f5.exists() else []
     sep = json.loads((stems / 'separate.json').read_text(encoding='utf-8'))
-    mu = music.analyze(stems, ons, bpm, round(lead * 1000), n_beats)
-    F = features_of(stems, ons, ons_key, bpm, round(lead * 1000), n_beats)   # 拍ごとの歌の音名・伴奏の和音（似た所を探す・半音ずらしも比べる）
+    mu = music.analyze(stems, ons, bpm, round(lead * 1000), n_beats, tempo=tempo)
+    F = features_of(stems, ons, ons_key, bpm, round(lead * 1000), n_beats, tempo)   # 拍ごとの歌の音名・伴奏の和音（似た所を探す・半音ずらしも比べる）
     bf = {'mel': music._norm_rows(F['mel'], music.FLOOR['mel']), 'acc': music._norm_rows(F['acc'], 1e-3, center=True)}
     blk = form.build(mu, proj.get('markers') or [], n_beats)
     blocks = [[sec(b.b0), sec(b.b1), b.group, b.base, b.level, b.b0, b.b1, b.vocal] for b in blk]
@@ -160,12 +159,12 @@ def song_data(name, proj_path, stems):
     except Exception as e:   # noqa: BLE001
         hk, hk_err = [], f'{type(e).__name__}: {e}'
     return {
-        'name': name, 'bpm': bpm, 'lead': lead, 'dur': sep['seconds'], 'fps': ENV_FPS, 'proj': proj_path.name,
+        'name': name, 'bpm': bpm, **({'tp': tempo.key()} if tempo.key() else {}), 'lead': lead, 'dur': sep['seconds'], 'fps': ENV_FPS, 'proj': proj_path.name,
         'env': {k: envelope_of(stems / f'{k}.flac') for k in STEMS},
         'marks': marks, 'hits': hits, 'voc': voc, 'notes': notes, 'notes4': notes4, 'notes5': notes5, 'blocks': blocks,
         'hooks': hk, 'hooks_error': hk_err,
         'mus': {'beats': mu['bars'], 'bars': [sec(b) for b in mu['bars']], 'lab': mu['lab'], 'shift': mu['shift'], 'inten': mu['inten'],
                 'ssm': {k: [[round(v, 2) for v in row] for row in mu['ssm'][k]] for k in ('mel', 'acc')},
                 'bf': {k: [[round(float(v), 2) for v in row] for row in bf[k]] for k in bf},
-                'breaks': [[sec(x['beat']), round(x['len'] * 60 / bpm, 3), x['kind']] for x in mu['breaks']]},
+                'breaks': [[sec(x['beat']), long(x['beat'], x['len']), x['kind']] for x in mu['breaks']]},
     }

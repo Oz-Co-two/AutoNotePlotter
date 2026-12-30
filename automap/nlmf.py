@@ -13,6 +13,7 @@
   （コピーしたファイルを別々に直しても、それぞれ自分で判定できる）。NLM がクリップを作る時（新規・貼り付け・分けた後ろ側・つなげた物）の
   id は 'n…' なので重ならない。NLM はクリップの項目をそのまま保存する（editor-app.js の encSec）。
 """
+import bisect
 import hashlib
 import json
 from datetime import datetime, timezone
@@ -55,24 +56,73 @@ def diff_key(proj, name=None):
 
 
 class TempoMap:
-    """拍→秒（NLM の beatToTimeTM と同じ。曲頭＝拍0からの秒。無音追加は含まない）。"""
+    """拍 ⇔ 秒の 1 つの口（拍→秒は NLM の beatToTimeTM と同じ。秒は曲頭＝拍 0 からで、無音追加は含まない）。**拍と秒の換算はどこもこれを通す**
+    （BPM で直に割らない・掛けない＝テンポの変わる曲 tempoParts でずれる）。テンポが一定の曲（flat）の答えは b*60/bpm・t*bpm/60 と 1 ビットも
+    同じ（足す 0・掛ける順をそろえてある）。拍・秒は数でも numpy の配列でもよい"""
 
     def __init__(self, bpm, parts=()):
         self.bpm = float(bpm)
         self.parts = sorted(({'beat': float(p['beat']), 'bpm': float(p['bpm'])} for p in parts or []), key=lambda p: p['beat'])
+        self.flat = all(p['bpm'] == self.bpm for p in self.parts)
+        self._b, self._t, self._v = [0.0], [0.0], [self.bpm]   # 区分の頭の拍・秒・BPM（頭は拍 0 より前も受け持つ）
+        for p in self.parts:
+            self._t.append(self._t[-1] + (p['beat'] - self._b[-1]) * 60 / self._v[-1])
+            self._b.append(p['beat'])
+            self._v.append(p['bpm'])
+
+    def _of(self, keys, x, side):
+        """x のいる区分の番号（side＝左なら区分の頭ちょうどは前の区分で測る＝NLM と同じ）"""
+        if hasattr(x, 'dtype') and getattr(x, 'ndim', 0):
+            import numpy as np
+            return np.searchsorted(np.asarray(keys[1:]), x, side=side)
+        return (bisect.bisect_left if side == 'left' else bisect.bisect_right)(keys, x, 1) - 1
+
+    def _pick(self, i):
+        if hasattr(i, 'dtype') and getattr(i, 'ndim', 0):
+            import numpy as np
+            return np.asarray(self._b)[i], np.asarray(self._t)[i], np.asarray(self._v)[i]
+        return self._b[i], self._t[i], self._v[i]
 
     def sec(self, b):
-        bb, bpm, tt = 0.0, self.bpm, 0.0
-        for p in self.parts:
-            if p['beat'] >= b:
-                break
-            tt += (p['beat'] - bb) * 60 / bpm
-            bb, bpm = p['beat'], p['bpm']
+        """拍 → 秒"""
+        bb, tt, bpm = self._pick(self._of(self._b, b, 'left')) if self.parts else (0.0, 0.0, self.bpm)
         return tt + (b - bb) * 60 / bpm
+
+    def beat(self, t):
+        """秒 → 拍（sec の逆）"""
+        bb, tt, bpm = self._pick(self._of(self._t, t, 'right')) if self.parts else (0.0, 0.0, self.bpm)
+        return bb + (t - tt) * bpm / 60
+
+    def bpm_at(self, b):
+        """拍 b から先の BPM（一定の曲はいつも bpm の数のまま）"""
+        return self.bpm if self.flat else self._pick(self._of(self._b, b, 'right'))[2]
+
+    def beats(self, t0, t1):
+        """秒 t0 から t1 までの拍の数"""
+        return (t1 - t0) * self.bpm / 60 if self.flat else self.beat(t1) - self.beat(t0)
+
+    def secs(self, b, n):
+        """拍 b から n 拍の長さ（秒）"""
+        return n * 60 / self.bpm if self.flat else self.sec(b + n) - self.sec(b)
+
+    def key(self):
+        """控えの鍵・画面へ渡す形（テンポの変わる曲だけ [[拍, BPM]…]・一定の曲は None＝鍵にも答えにも足さない＝前の控えがそのまま使える）"""
+        return None if self.flat else [[p['beat'], p['bpm']] for p in self.parts]
 
 
 def tempo_of(proj):
     return TempoMap(proj.get('bpm') or 120, proj.get('tempoParts') or [])
+
+
+def tempo_key(bpm, tp=None):
+    """控えの鍵の BPM と tp（TempoMap.key・無ければ一定）→ TempoMap"""
+    return TempoMap(bpm, [{'beat': b, 'bpm': v} for b, v in tp or []])
+
+
+def with_tp(key, tempo):
+    """控えの鍵にテンポの変わる曲の目盛り tp を足す（一定の曲は何も足さない）"""
+    tp = tempo.key() if tempo is not None else None
+    return dict(key, tp=tp) if tp else key
 
 
 def clip_notes(proj, dkey, tracks=None, include_muted=False):

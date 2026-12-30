@@ -7,7 +7,10 @@ server.py の connect() が routes(ctx) を呼んでつなぐ（ctx＝server モ
   長さ・カバー画像の候補（同じフォルダの Cover.jpg 等）・同じ名前の曲が out/・cache/ にあるかを返す（/api/import/probe）。
 - 取り込みの作業（ctx.start_job・kind='import'）: ① 音を分ける（「準備と設定」で入れた部品か .venv-sep の tools/separate.py・分けてあれば使い回す）② 曲の解析
   （automap/analyze_song.py を別のプロセスで → cache/<名前>/analysis.json。元の音源だけを読むので ① の頭で裏に始め、① と同時に動かす
-  ＝② の段は終わりを待つだけ・_side_start・2026-11-11。テンポが揺れている曲は知らせて続ける＝tempo_drift_note・2026-12-07）
+  ＝② の段は終わりを待つだけ・_side_start・2026-11-11。その中でテンポの揺れの手がかりも測り、怪しい曲だけ、分けた音から揺れに合わせた目盛りを
+  推定する＝look_tempo・2026-12-28: 作れた曲は、画面からの取り込みなら「一定」か「揺れに合わせる」を選ぶまで待ち（job['tempo_ask']・聞き比べの音・
+  POST /api/import/tempo）、確認なしの取り込みは一定のまま進めて知らせを残す（job['tempo_left']・後から app/tempogrid.py で替えられる）。
+  作れなかった揺れる曲は知らせて続ける＝tempo_drift_note・2026-12-07）
   ③ 元のプロジェクト out/<名前>.nlmf を NLM を使わずに作る
   （automap/new_project.py・カバー画像も）④ 基本設定を待つ（画面の基本設定の窓で決めた型のライブラリ＝POST /api/import/settings が
   job['settings'] に入るまで。届いていればすぐ抜ける・やめるで止まる・抜けたら決め直せない＝job['settings_locked']）⑤ 最初の譜面
@@ -32,13 +35,16 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for _p in (str(ROOT / 'app'), str(ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 from automap import new_project as NP  # noqa: E402
 from automap import i18n  # noqa: E402  （子のプロセスへ今の画面の言語を渡す＝i18n.child_env）
 from automap.i18n import T  # noqa: E402  （画面に出す文・段の名前は呼んだ時に今の言語で＝docs/開発メモ/多言語.md）
 from automap import library_setting as LS  # noqa: E402
 from automap import library_use as LU  # noqa: E402
+from automap import config  # noqa: E402
+import seplight  # noqa: E402  （app/ の中・音の分け方「速い」）
 
 KIND = 'import'
 # 音を分ける環境（PyTorch＋Demucs）は setup.sep_target（「準備と設定」で入れたパック・NLM と共通の案内ファイルの先のパック・開発の PC は .venv-sep）。
@@ -343,13 +349,17 @@ def _side_wait(job):
         raise side['err']
 
 
-def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remake=False, info=None, wait=False):
+def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remake=False, info=None, wait=False, ask=None, fast=False):
     """取り込みの段 [(説明, fn(job))]。分けた音・元のプロジェクトがあれば使い回す（remake＝元のプロジェクトを作り直す）。
-    wait＝最初の譜面の前に「基本設定を待つ」の段を入れる（画面からの取り込み）"""
+    wait＝最初の譜面の前に「基本設定を待つ」の段を入れる（画面からの取り込み）・ask＝途中でテンポが変わる曲で、利用者が選ぶのを待つか（無ければ wait と
+    同じ・待たない時は一定のまま進めて知らせを残す＝look_tempo）・fast＝音の分け方「速い」（app/seplight.py・CPU 版の部品の時だけ効く）"""
+    ask = wait if ask is None else ask
     out, cache = Path(ctx.OUT), Path(ctx.CACHE)
     stems, proj = cache / name, out / f'{name}.nlmf'
     res = out / f'{name}.{ctx.APP_KIND}.nlmf'
     ana = stems / 'analysis.json'
+    hint = stems / 'tempo_hint.json'   # テンポの揺れの手がかり（analyze_song --hint）
+    use = {'ana': ana}   # 元のプロジェクトを作る解析（揺れに合わせる方を選んだら、その目盛りで解析し直した物）
     info = info or NP.audio_info(audio)
     make_proj = remake or not proj.exists()
     src0 = audio
@@ -363,7 +373,7 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
         NP.local_audio(src0, stems, log=lambda s: _say(job, s))
 
     def analyze_cmd():
-        cmd = [sys.executable, '-m', 'automap.analyze_song', audio, '--json', ana]
+        cmd = [sys.executable, '-m', 'automap.analyze_song', audio, '--json', ana, '--hint', hint]
         if bpm is not None:
             cmd += ['--bpm', bpm]
         if lead is not None:
@@ -405,9 +415,12 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
                     sep_py, sep_env, variant, again = setup.sep_target(ctx)
                     if not setup.same_dir(again, pack):
                         raise RuntimeError(T('srv.import.sepChanged', '待っている間に、音を分ける部品がほかのアプリで消されたか入れ替えられました → 上の「準備と設定」で確かめてください'))
-            # CPU だけの PC は少し軽く（ずらして平均する回数 1＝4 分の曲で約 5 分・GPU は今のまま 2）
-            run_cmd(job, [sep_py, ROOT / 'tools' / 'separate.py', src, '--out', stems] + (['--shifts', '1'] if variant == 'cpu' else []),
-                    env=sep_env)
+            # CPU だけの PC は少し軽く（ずらして平均する回数 1＝4 分の曲で約 5 分・GPU は今のまま 2）・「速い」を選んだ時はモデル 1 つ（約 1 分）
+            extra = ['--shifts', '1'] if variant == 'cpu' else []
+            if fast and variant == 'cpu':   # モデルはパックの中＝鍵を持ったまま確かめ（無ければダウンロードし）、続けて分ける
+                fetch_light(job, setup._sep_mod(), pack)
+                extra = seplight.ARGS
+            run_cmd(job, [sep_py, ROOT / 'tools' / 'separate.py', src, '--out', stems] + extra, env=sep_env)
         finally:
             if lk is not None:
                 lk.release()
@@ -417,13 +430,14 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
     def analyze(job):
         if not make_proj:
             _say(job, T('srv.import.anaReuse', '元のプロジェクトがもうある（その解析を使い回す）: {name}', name=proj.name))
-            return tempo_drift_note(job, proj)   # 使い回す元のプロジェクトの解析でも知らせる
+            return tempo_drift_note(job, proj)   # 使い回す元のプロジェクトの解析でも知らせる（目盛りはそのまま＝後から画面で替えられる）
         if job.get('_side'):   # 音を分ける段で裏に始めた物を待つ
             _side_wait(job)
         else:
             stems.mkdir(parents=True, exist_ok=True)
             run_cmd(job, analyze_cmd())
-        tempo_drift_note(job, ana)
+        if look_tempo(job, name, stems, ana, hint, ask) == 'warp':
+            use['ana'] = warp_analysis(job, audio, stems, ana)
 
     def project(job):
         if not make_proj:
@@ -433,7 +447,7 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
             bk.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(proj, bk)
             _say(job, T('srv.import.projBackup', '前の元のプロジェクトの控え: {path}', path=f'old/{bk.name}'))
-        NP.make(audio, proj, ana, title=title, artist=artist, cover=cover, log=lambda s: _say(job, s))
+        NP.make(audio, proj, use['ana'], title=title, artist=artist, cover=cover, log=lambda s: _say(job, s))
 
     def compose(job):
         cmd = [sys.executable, '-m', 'automap', 'compose', proj, '--stems', stems, '--form', '--style', '--out', res]
@@ -467,10 +481,111 @@ def plan(ctx, audio, name, title, artist, bpm=None, lead=None, cover=None, remak
     return [(label, _stoppable(fn)) for label, fn in steps]
 
 
+# ---- 音の分け方「標準」と「速い」（2026-12-29・app/seplight.py） ----
+
+def split_info(ctx):
+    """音の分け方を選べる PC（CPU 版の部品が使える）なら {'speed': 覚えている選び, 'ready': 「速い」のモデルをダウンロードしてあるか, 'bytes': その大きさ}・
+    GPU 版・開発の PC・部品がまだの時は None（画面に選びを出さない）"""
+    import setup   # noqa: E402  （app/ の中）
+    cfg = config.load(ctx.CONFIG)
+    st = setup.sep_state(cfg)
+    if not st.get('ok') or st.get('variant') != 'cpu':
+        return None
+    m = setup._sep_mod()
+    return {'speed': seplight.speed_of(cfg), 'ready': seplight.have(m, st['dir']), 'bytes': seplight.total(m)}
+
+
+def fetch_light(job, m, pack):
+    """「速い」のモデルをパックの中にそろえる（無ければダウンロード・進み具合は記録の 1 行を書き直す・パックの鍵を持って呼ぶ）。だめな時は RuntimeError で取り込みを止める"""
+    said = [None]
+
+    def progress(done, size):
+        pct = min(100, int(100 * done / size))
+        if pct != said[0]:
+            said[0] = pct
+            job['log'] = _collapse(job['log'] + '\r' + T('srv.import.fast.get', '「速い」のモデルをダウンロードしている {pct}%（{done} / {all} MB・初めての時だけ）',
+                                                          pct=pct, done=round(done / 1e6), all=round(size / 1e6)))
+    try:
+        seplight.ensure(m, pack, lambda: bool(job.get('cancel')), progress)
+    finally:
+        if said[0] is not None:
+            job['log'] += '\n'
+
+
+# ---- テンポの揺れ（2026-12-28・docs/アプリ仕様.md 29 節・目盛りの中身と後から替える所は app/tempogrid.py・推定は automap/tempo_find.py） ----
+
+def look_tempo(job, name, stems, ana, hint, wait):
+    """曲の解析の後: 揺れの手がかりが小さい曲（ほとんど）は何もしない（時間も掛けない・何も出さない）。大きい曲は、分けた音から揺れに合わせた目盛りを
+    推定する（10 秒ほど）。作れたら、wait（画面からの取り込み）は利用者が選ぶまで待つ・ほかは一定のまま知らせを残す → 'flat' か 'warp'。
+    推定に失敗しても取り込みは止めない（一定のまま）"""
+    import tempogrid as TG   # app/ の中
+    from automap import analyze_song, tempo_find
+    an = TG._read(ana) or {}
+    h = TG._read(hint) or dict(an.get('grid') or {}, lead_ms=(an.get('grid') or {}).get('leadMs'))   # 手がかりの無い前の解析
+    if (h.get('hint') or 0) < tempo_find.HINT_MIN and analyze_song.tempo_drift(an) is None:
+        return 'flat'
+    try:
+        if not h.get('bpm'):
+            raise ValueError(T('srv.import.np.noGrid', '曲の解析の結果に目盛り（grid.bpm）が無い'))
+        _say(job, T('srv.import.tempoLook', 'テンポが途中で変わっていないか、分けた音で確かめている（10 秒ほど）'))
+        run_cmd(job, TG.find_cmd(stems, h['bpm'], h['lead_ms']))
+        d = TG.found_of(stems, h['bpm'], h['lead_ms'])
+        if not d or d['verdict'] != 'parts':
+            tempo_drift_note(job, ana)
+            return 'flat'
+        if wait:
+            TG.make_clicks(stems)
+    except Exception as e:   # noqa: BLE001
+        if job.get('cancel'):
+            raise
+        _say(job, T('srv.import.tempoLookFail', '（テンポの揺れは確かめられなかった: {err}）', err=e))
+        tempo_drift_note(job, ana)
+        return 'flat'
+    if not wait:   # まとめて・確認なしの取り込み: 一定のまま進めて、知らせを残す（画面の「BPM」のボタンが橙になる）
+        TG.choose(stems, 'flat', by='auto')
+        job['tempo_left'] = True
+        _say(job, '⚠ ' + T('srv.import.tempoLeft', '途中でテンポが変わる曲です。確かめずに、一定のテンポで作りました。上の「BPM」のボタンから、揺れに合わせて作り直せます。'))
+        return 'flat'
+    to = wait_for_tempo(job, TG.view_of(name, stems, d))
+    TG.choose(stems, to)
+    TG.drop_clicks(stems)
+    return to
+
+
+def wait_for_tempo(job, view, poll=None):
+    """利用者が目盛りを選ぶ（POST /api/import/tempo → job['tempo_to']）まで待つ → 'flat' か 'warp'。やめる（job['cancel']）で止まる。
+    待つ間は job['tempo_ask']＝真・job['tempo']＝画面の選びが要る物（tempogrid.view_of）"""
+    job['tempo'], job['tempo_ask'] = view, True
+    _say(job, T('srv.import.tempoAsk', '途中でテンポが変わる曲です。取り込みの窓で、一定のテンポで作るか、揺れに合わせるかを選んでください'))
+    try:
+        while job.get('tempo_to') is None:
+            if job.get('cancel'):
+                raise RuntimeError(T('ui.cancelled', 'やめた'))
+            time.sleep(WAIT_POLL if poll is None else poll)
+    finally:
+        job['tempo_ask'] = False
+    _say(job, T('srv.import.tempoWarp', 'テンポの揺れに合わせて作る') if job['tempo_to'] == 'warp' else T('srv.import.tempoFlat', '一定のテンポで作る'))
+    return job['tempo_to']
+
+
+def warp_analysis(job, audio, stems, ana):
+    """揺れに合わせた目盛りで構成（区間・マーカー）を解析し直す → 新しい解析のファイル（元の解析はそのまま残す＝一定に戻す時に使う）"""
+    import tempogrid as TG   # app/ の中
+    d = TG.found_of(stems)
+    grid, out = stems / 'tempo_grid.json', stems / 'analysis.warp.json'
+    grid.write_text(json.dumps({'bpm': d['bpm'], 'lead_ms': d['lead_ms'], 'parts': d['parts']}), encoding='utf-8')
+    shutil.copy2(ana, stems / 'analysis.flat.json')
+    try:
+        run_cmd(job, TG.regrid_cmd(audio, grid, ana, out))
+    finally:
+        grid.unlink(missing_ok=True)
+    return out
+
+
 def tempo_drift_note(job, path):
-    """テンポが揺れている曲なら知らせる（2026-12-07 利用者・取り込みは止めない）: 曲の解析の結果（cache/<名前>/analysis.json か、
+    """テンポが揺れているのに、揺れに合わせた目盛りを作れなかった曲なら知らせる（2026-12-07 利用者・取り込みは止めない）: 曲の解析の結果（cache/<名前>/analysis.json か、
     元のプロジェクト .nlmf の analysis）の揺れの幅が境目（automap/analyze_song.DRIFT_WARN_PCT＝NLM の画面と同じ）より大きい時。
-    ANP は曲全体を 1 つの BPM で作る＝途中からノーツが音と合わなくなる。job['tempo_drift']＝揺れの幅（％・小数 1 桁）＝画面（importer.js）が
+    曲全体を 1 つの BPM で作る＝途中からノーツが音と合わなくなる。job['tempo_drift']＝揺れの幅（％・小数 1 桁）＝画面（importer.js）が
     取り込みの窓と終わりの報告に目立つ形で出す・記録にも 1 行 → 揺れの幅か None（読めない・揺れていない）"""
     from automap import analyze_song   # 使う時に読む（サーバーの起動で読まない）
     try:
@@ -482,7 +597,7 @@ def tempo_drift_note(job, path):
         return None
     job['tempo_drift'] = round(pct, 1)
     _say(job, '⚠ ' + T('srv.import.tempoDrift', 'テンポが揺れている曲です（区間ごとのテンポの幅 {pct}%・ライブ録音やテンポの変わる曲の疑い）。'
-                                                 'ANP は 1 つの BPM で作るので、途中からノーツが音と合わなくなります。', pct=f'{job["tempo_drift"]:.1f}'))
+                                                 '1 つの BPM で作るので、途中からノーツが音と合わなくなることがあります。', pct=f'{job["tempo_drift"]:.1f}'))
     return job['tempo_drift']
 
 
@@ -656,11 +771,11 @@ def routes(ctx):
         name = NP.safe_name(info['title'] or p.stem)
         return {'path': str(p), 'file': p.name, 'title': info['title'] or p.stem, 'artist': info['artist'], 'tagged': bool(info['title']),
                 'seconds': info['seconds'], 'sr': info['sr'], 'channels': info['channels'], 'format': info['format'],
-                'ffmpeg': not info['soundfile'], 'covers': covers, 'name': name, 'exists': conflicts(ctx, name)}
+                'ffmpeg': not info['soundfile'], 'covers': covers, 'name': name, 'exists': dict(conflicts(ctx, name), split=split_info(ctx))}
 
     def check(b):
         name = NP.safe_name(b.get('name'))
-        return conflicts(ctx, name)
+        return dict(conflicts(ctx, name), split=split_info(ctx))
 
     def cover(q):
         p = str(Path(q.get('path') or ''))
@@ -693,9 +808,16 @@ def routes(ctx):
             cov = str(Path(cov))
             if cov not in _SEEN or not Path(cov).is_file():
                 raise ValueError(T('srv.import.coverPick', 'カバー画像は候補か「別の画像」で選んだ物'))
+        speed = b.get('speed')   # 音の分け方（画面が CPU 版の部品の人にだけ聞く）。無ければ覚えている選び
+        if speed is not None and speed not in seplight.SPEEDS:
+            raise ValueError(T('srv.import.fast.badSpeed', '音の分け方は std か fast（{got}）', got=speed))
+        split = split_info(ctx)
+        if split and speed and speed != split['speed']:   # 次の取り込みでも同じ選びから
+            config.update({seplight.KEY: 'fast' if speed == 'fast' else None}, ctx.CONFIG)
+        fast = bool(split) and (speed or split['speed']) == 'fast'
         info = NP.audio_info(audio)
-        steps = plan(ctx, audio, name, title, artist, bpm, lead, cov, remake, info, wait=True)
         meta = {'settings': settings_of(b.get('amount'), b.get('tough', 0))} if any(k in b for k in SETTING_KEYS) else {}   # 始める時に基本設定を渡してもよい（待つ段をすぐ抜ける）
+        steps = plan(ctx, audio, name, title, artist, bpm, lead, cov, remake, info, wait=True, ask=not meta, fast=fast)   # 基本設定を渡して始めた＝確認なし（まとめて取り込む）
         res = Path(ctx.OUT) / f'{name}.{ctx.APP_KIND}.nlmf'
 
         def done(job):
@@ -703,7 +825,7 @@ def routes(ctx):
             if job['state'] == 'done' and rp.exists():
                 job['report'] = rp.read_text(encoding='utf-8')
 
-        j = ctx.start_job(res.name, steps, kind=KIND, after=done, song=name, title=title, audio=str(audio), **meta)
+        j = ctx.start_job(res.name, steps, kind=KIND, after=done, song=name, title=title, audio=str(audio), fast=fast, **meta)
         return {'id': j['id'], 'song': name}
 
     def settings(b):
@@ -723,6 +845,18 @@ def routes(ctx):
             j['settings'] = st
         return {'ok': True, 'settings': st}
 
+    def tempo(b):
+        """POST /api/import/tempo {id, to: 'flat'|'warp'}: 途中でテンポが変わる曲の選び（待っている間だけ・look_tempo）"""
+        j = ctx.JOBS.get(b.get('id'))
+        if not j or j.get('kind') != KIND:
+            raise KeyError(T('srv.import.noJobRestart', 'その取り込みは無い（サーバーを起動し直した？）'))
+        if b.get('to') not in ('flat', 'warp'):
+            raise ValueError(T('srv.tempo.badTo', 'テンポは「一定」か「揺れに合わせる」のどちらかです'))
+        if j['state'] != 'running' or not j.get('tempo_ask'):
+            raise ValueError(T('srv.import.tempoLate', 'もう選んであります（できた後で、上の「BPM」のボタンから替えられます）'))
+        j['tempo_to'] = b['to']
+        return {'ok': True}
+
     def cancel(b):
         j = ctx.JOBS.get(b.get('id'))
         if not j or j.get('kind') != KIND:
@@ -739,4 +873,4 @@ def routes(ctx):
     return ({'/api/import/cover': _guard(cover)},
             {'/api/import/pick': _guard(pick), '/api/import/paste': _guard(lambda b: {'path': str(save_pasted(b.get('data')))}),
              '/api/import/probe': _guard(probe), '/api/import/check': _guard(check),
-             '/api/import/start': _guard(start), '/api/import/settings': _guard(settings), '/api/import/cancel': _guard(cancel)})
+             '/api/import/start': _guard(start), '/api/import/settings': _guard(settings), '/api/import/tempo': _guard(tempo), '/api/import/cancel': _guard(cancel)})

@@ -1,6 +1,6 @@
 // License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // 譜面づくりのアプリの入り口: 曲を開く・上の操作の列・キー操作・作り直し（サーバーで compose を動かす）・NLM で開く。
-import {S, $, fmt, beatOf, timeOf, api, on, emit, setWork, saveWork, undo, redo, canUndo, canRedo, commit, UI, setUI, lsGet, lsSet, diffText, locked} from './store.js';
+import {S, $, fmt, beatOf, timeOf, api, askJob, on, emit, setWork, saveWork, undo, redo, canUndo, canRedo, commit, UI, setUI, lsGet, lsSet, diffText, locked} from './store.js';
 import * as player from './player.js';
 import * as tl from './timeline.js';
 import * as insp from './inspector.js';
@@ -21,6 +21,7 @@ import * as replaypane from './replaypane.js';
 import * as update from './update.js';
 import * as songpick from './songpick.js';
 import * as tail from './tail.js';
+import * as tempo from './tempo.js';
 import {t, tf, th, raw, lang} from './i18n.js';   // 画面の字（docs/開発メモ/多言語.md・キーの頭 main.）
 
 const {P, STEM} = player;
@@ -173,7 +174,7 @@ function renderDiffs() {
 // 一覧を薄くして上に札・止めたボタン（class="lockable"）は薄く。止め方: lockable を押す・作業ファイルを変える操作（store.commit・元に戻す・
 // やり直す）・作り直す・帯の量のラインと意思入れの操作は止めて、帯を光らせて知らせる（emit('locked')）。見る・再生・区間を選ぶ・3D・★・
 // 「難易度を展開」はそのまま。履歴の版・別の案を見ている間は基準だけ（見る難易度を選べない）なので、ここには来ない
-const LOCKABLE = ['gen', 'histBtn', 'libBtn', 'undo', 'redo', 'iRegen', 'iCands', 'wioLoad', 'wioClear', 'tailBtn'];   // iCandsBand（別の案の★の帯）は 2026-11-26 に・iCandsRare（ごく珍しい型まで）は 2026-11-28 に除いた
+const LOCKABLE = ['gen', 'histBtn', 'libBtn', 'undo', 'redo', 'iRegen', 'iCands', 'wioLoad', 'wioClear', 'tailBtn', 'bpmBtn'];   // iCandsBand（別の案の★の帯）は 2026-11-26 に・iCandsRare（ごく珍しい型まで）は 2026-11-28 に除いた
 function lockUI() {
   const bar = document.createElement('div'); bar.id = 'lockBar'; bar.className = 'lockBar';
   const base = raw('<span class="lockBase"></span>'), view = raw('<span class="lockView"></span>');
@@ -271,7 +272,8 @@ const typing = el => !!el && (el.tagName === 'TEXTAREA' || el.isContentEditable 
 window.addEventListener('keydown', e => {
   if (e.code !== 'Space' || typing(e.target) || tail.isOpen()) return;   // 「曲の終わりを詰める」の窓では Space＝終わりの試聴（tail.js）
   e.preventDefault(); e.stopPropagation();
-  if (!e.repeat && S.D) player.toggle();
+  if (e.repeat || tempo.space()) return;   // 曲のテンポの聞き比べ（窓・取り込みの窓）が出ている間は、そちらを鳴らす・止める
+  if (S.D) player.toggle();
 }, true);
 window.addEventListener('keyup', e => { if (e.code === 'Space' && !typing(e.target)) { e.preventDefault(); e.stopPropagation(); } }, true);
 document.addEventListener('keydown', e => {
@@ -423,7 +425,7 @@ async function generate(only, fresh = false) {   // only＝[拍の始まり, 終
     let j;
     for (;;) {
       await new Promise(r => setTimeout(r, 1000));
-      j = await api('GET', '/api/job?id=' + id);
+      j = await askJob(id);
       const last = (j.log || '').trim().split('\n').pop() || '', sec = Math.round((Date.now() - t0) / 1000);
       const tick = {n: sec, how, last: last.slice(0, 60)};   // 狭いと後ろから省略される＝秒を前に
       $('genState').textContent = only ? tf('main.genOnlyTick', '選んだ区間だけ作り直している… {n} 秒{how}　{last}', tick) : tf('main.genTick', '作り直している… {n} 秒{how}　{last}', tick);
@@ -443,6 +445,7 @@ async function generate(only, fresh = false) {   // only＝[拍の始まり, 終
   finally { GO.on = false; GO.id = null; GO.stopping = false; genOv(); $('gen').disabled = false; S.freshNext = false; emit('freshNext', false); emit('generating', false); }
 }
 on('generateOnly', r => generate(r));
+on('regenerateAll', () => generate(undefined, true));   // 曲のテンポの目盛りを替えた後（js/tempo.js）
 // 結果のファイルの譜面を読み直して帯と 3D に出す（作り直した後・履歴から戻した後・別の案を選んだ後・見る難易度を変えた時）。
 // 見ている難易度（S.view）のまま。その難易度が無くなった（ノーツが 0 になった・消えた）ら基準へ
 async function reloadChart() {
@@ -462,13 +465,15 @@ async function reloadChart() {
   emit('chart'); tl.draw();
 }
 const esc = s => s.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+const DEV_LINE = /^- (打点の選び直し（--repick）|ハネた曲（--swing）)/;   // 細かい数の行（automap/repick.py の LINE・SWING_LINE）＝報告の窓では畳んで一番下に
 function reportHTML(md) {   // 報告（<結果>.report.md）の、意思入れ・同じ振り・NLM で直した所・振りの数字の節だけを表にして見せる
   const want = /^## (意思入れ|同じ振り|NLM で直した所|残した|打ち方の数字|比べ)/;
-  const out = []; let on_ = false;
+  const out = [], dev = []; let on_ = false;
   // 機械向けの行（値が JSON の表＝量を増やせなかった区間 intent.SHORT_LINE・アプリは /api/amount_short で読む）は見せない（すぐ下に人向けの行がある）
   const machine = l => { const m = /^- [^\[{]*: ([\[{].*)$/.exec(l.trimEnd()); if (!m) return false;
     try { const v = JSON.parse(m[1]); return Array.isArray(v) ? v.every(x => x && typeof x === 'object') : !!v && typeof v === 'object'; } catch (e) { return false; } };
   md.split('\n').forEach(l => { if (l.startsWith('## ')) on_ = want.test(l); if (machine(l)) return;
+    if (DEV_LINE.test(l)) { dev.push(l.slice(2)); return; }
     if (on_ || /^- (打点|\*\*選んだ区間|型の出どころ|量の目安|前の譜面に寄せ|曲の終わりを詰めてある)/.test(l)) out.push(l.replace(/\*\*/g, '')); });
   let html = '', tbl = null;
   const flush = () => { if (tbl) { html += '<table>' + tbl.join('') + '</table>'; tbl = null; } };
@@ -481,6 +486,7 @@ function reportHTML(md) {   // 報告（<結果>.report.md）の、意思入れ�
     else if (l.trim()) html += '<p>' + esc(l) + '</p>';
   });
   flush();
+  if (html && dev.length) html += `<details><summary class="sub">${th('xp.log', '記録')}</summary>${dev.map(l => '<div class="li">' + esc(l) + '</div>').join('')}</details>`;
   return html ? reportLangNote() + html : `<p>${th('main.noReport', '（報告が無い）')}</p>`;
 }
 // 報告は日本語で書く（次の作り直しが読み戻す＝訳さない）。日本語でない画面の時だけ、報告をまとめて見せる所（報告の窓・履歴の「報告」・取り込みの
@@ -508,6 +514,7 @@ function showReport(title, html) { $('repTitle').textContent = title; $('repBody
   replaypane.init();   // 左下の欄の「リプレイ」（付けた指示と切り替え・リプレイと再生位置をそろえる）
   update.init(app);   // アプリの更新（上の列の版のボタン・docs/アプリ仕様.md 21 節）
   songpick.init(app);   // 曲を選ぶ窓（上の列の曲名・Ctrl+O）
+  tempo.init(app);   // 曲のテンポ（一定か揺れに合わせるか・上の目盛りの左の「BPM …」・docs/アプリ仕様.md 29 節）
   tail.init(app);   // 曲の終わりを詰める（下の帯「全体」の左のボタン・docs/アプリ仕様.md 28 節）
   lockUI();   // 派生を見ている間のロック（ほかの受け持ちがボタンを作った後）
   try {
@@ -533,6 +540,7 @@ function showReport(title, html) { $('repTitle').textContent = title; $('repBody
   if (location.hash.startsWith('#rstest')) await replaypane.selfTest(location.hash.split('=')[1] || 'fake');   // 左下の欄のリプレイと同期（=fake・=real）
   if (location.hash.startsWith('#sptest')) await songpick.selfTest(decodeURIComponent(location.hash.slice(8)));   // 曲を選ぶ窓（=arcview・=q=字）
   if (location.hash.startsWith('#tailtest') && S.D) await tail.selfTest((location.hash.split('=')[1] || '').split('&')[0]);   // 曲の終わりを詰める（写しの場所だけ・=open・=look＝画像用）
+  if (location.hash.startsWith('#tempotest') && S.D) await tempo.selfTest((location.hash.split('=')[1] || '').split('&')[0]);   // 曲のテンポの窓（写しの場所だけ・=look・=warp・=flat）
   if (location.hash.startsWith('#bstest')) {   // 下の段の境目（付けた指示と 3D）のドラッグ: #bstest=割合[&hold（離さない＝ドラッグ中を画像に）|&dbl（離した後にダブルクリック）]
     const [f, ...o] = (location.hash.split('=')[1] || '0.6').split('&'), b = $('bottom').getBoundingClientRect(), bs = $('bsplit');
     const at = x => ({clientX: b.left + b.width * x, clientY: b.top + 40, bubbles: true});

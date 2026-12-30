@@ -1,6 +1,7 @@
 // License: GPLv3 + additional terms under section 7 - see LICENSE and ADDITIONAL_TERMS.md
 // アプリの状態: 曲のデータ（サーバーから）・作業ファイル（意思入れ・量のライン・自動の休み）・選んでいる所・元に戻す/やり直す。
 // 作業ファイルを変える操作は必ず commit() を通す（元に戻せる・少し待ってからサーバーへ保存する）。
+import {TempoMap} from './tempomap.js';
 import {t, tf} from './i18n.js';   // 画面の字（docs/開発メモ/多言語.md・キーの頭 st.）
 
 export const $ = id => document.getElementById(id);
@@ -60,8 +61,12 @@ export const DIFF_TEXT = {Easy: 'Easy', Normal: 'Normal', Hard: 'Hard', Expert: 
 export const diffText = d => DIFF_TEXT[d] || d || '';
 let nextId = 1;
 
-export const beatOf = sec => (sec + S.D.lead) * S.D.bpm / 60;
-export const timeOf = b => b * 60 / S.D.bpm - S.D.lead;
+// 拍 ⇔ 元の音源の秒（テンポの変わる曲は S.D.tp＝[[拍, BPM]…]・js/tempomap.js）。画面で拍と秒を直す所はどこもこれを通す
+const TM = {D: null, m: null};
+export function tempo() { if (TM.D !== S.D) { TM.D = S.D; TM.m = new TempoMap(S.D.bpm, S.D.tp); } return TM.m; }
+export const beatOf = sec => tempo().beat(sec + S.D.lead);
+export const timeOf = b => tempo().sec(b) - S.D.lead;
+export const bpmAt = b => tempo().bpmAt(b);
 export const BEATS = () => S.D.mus.beats;
 export function barIdx(b) { const B = BEATS(); let lo = 0, hi = B.length - 1;
   while (lo < hi) { const m = (lo + hi + 1) >> 1; if (B[m] <= b + 1e-6) lo = m; else hi = m - 1; } return lo; }
@@ -282,8 +287,31 @@ addEventListener('pagehide', () => { if (saveTimer) saveWork(); });   // 保存�
 // ---- サーバー ----
 export async function api(method, url, body, opt = {}) {
   const r = await fetch(url, {method, keepalive: !!opt.keepalive, headers: body !== undefined ? {'Content-Type': 'application/json', 'X-Automap': '1'} : {'X-Automap': '1'},
-                              body: body !== undefined ? JSON.stringify(body) : undefined});
+                              body: body !== undefined ? JSON.stringify(body) : undefined,
+                              signal: opt.timeout ? AbortSignal.timeout(opt.timeout) : undefined});
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(d.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(d.error || r.statusText), {status: r.status});
   return d;
 }
+// 見張りの読み込み（2026-12-30）: 1 回の失敗で見張りをやめない。通信の失敗・答えが来ない（ASK.timeout）・5xx・途中で切れた答え（ok(答え) が偽）は
+// 1 秒おきに取り直し、続けて ASK.tries 回かつ ASK.give ミリ秒だめなら投げる。4xx（404＝その作業は無い・合言葉が違う）は取り直さずに投げる。
+// opt: ok＝答えの形・get＝サーバーへの口（作り物に替えられる）・mine＝まだ自分の番か（偽になったら null を返す）
+const ASK = {timeout: 10000, give: 10000, tries: 6, wait: 1000};
+export async function ask(url, {ok = () => true, get = api, mine = () => true} = {}) {
+  for (let n = 1, t0 = 0; ; n++) {
+    try {
+      const d = await get('GET', url, undefined, {timeout: ASK.timeout});
+      if (!mine()) return null;
+      if (ok(d)) return d;
+      throw new Error(t('ver.star.noAnswer', '答えが無い'));
+    } catch (e) {
+      if (!mine()) return null;
+      t0 = t0 || Date.now();
+      if ((e.status >= 400 && e.status < 500) || (n >= ASK.tries && Date.now() - t0 >= ASK.give)) throw e;
+    }
+    await new Promise(r => setTimeout(r, ASK.wait));
+    if (!mine()) return null;
+  }
+}
+/** 作業（/api/job）の今の様子。待つ・くり返すのは呼ぶ側 */
+export const askJob = (id, opt = {}) => ask('/api/job?id=' + encodeURIComponent(id), {ok: j => !!(j && j.state), ...opt});

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import rhythm
+from . import nlmf, rhythm
 
 LEVELS = 4
 
@@ -200,9 +200,10 @@ def _fill(blocks, mu, n_beats):
         count[b.base] = b.nth + 1
 
 
-def table(blocks, bpm, lead_ms):
+def table(blocks, bpm, lead_ms, tempo=None):
     """曲の流れの表（Markdown）"""
-    sec = lambda x: x * 60 / bpm - lead_ms / 1000
+    tm = tempo or nlmf.TempoMap(bpm)
+    sec = lambda x: tm.sec(x) - lead_ms / 1000
     fm = lambda s: f'{int(max(0, s)) // 60}:{max(0, s) % 60:04.1f}'
     rows = ['| 時刻 | 拍 | 小節 | 記号 | 段階 | 盛り上がり | 主役 | 区切りの理由 | できごと |', '|---|---|---|---|---|---|---|---|---|']
     for b in blocks:
