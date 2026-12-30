@@ -11,7 +11,7 @@
 2. **待つ** — 3分の曲で約2分（※）。歌とドラムに合わせてノーツが置かれます。
 3. **書き出す** — Beat Saber の譜面フォルダへ直接書き出します。あとは遊ぶだけです。
 
-**[ダウンロード（最新版）](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest)** ・ **[使い方（チュートリアル）](docs/tutorial.md)** ・ [リリースノート](docs/リリースノート.md)
+**[ダウンロード（最新版）](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest)** ・ **[使い方の動画（約3分）](https://youtu.be/m1VxOta_gNo)** ・ **[使い方（チュートリアル）](docs/tutorial.md)** ・ [リリースノート](docs/リリースノート.md)
 
 ※ NVIDIA のグラフィックボードがある PC の場合です。ない PC では約6分かかります（音の分け方で「速い」を選ぶと約2分）。
 初めて起動したときだけ、準備のためのダウンロード（GPU 版 約3.1GB・CPU 版 約0.5GB）が必要です。

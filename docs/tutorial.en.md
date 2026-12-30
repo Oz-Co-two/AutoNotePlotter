@@ -7,6 +7,8 @@ export it so you can play it in Beat Saber, and fix it while watching your repla
 The text matches v2.2.0 (some pictures are from earlier versions, so version numbers and ★ values may differ). If you updated from an earlier version, also read
 [“The first regeneration after updating” in chapter 12](#the-first-regeneration-after-updating).
 
+The flow from downloading to playing is also shown in a [3-minute how-to video](https://youtu.be/m1VxOta_gNo) (Japanese captions only).
+
 > **About the pictures**
 > The song in the pictures is a “Demo Song” made for this tutorial. (The pictures of importing, choosing a song and replays also show
 > the same demo song imported under other names, “Demo Song 2” and “Demo Song 3”.)
@@ -77,7 +79,7 @@ After playing in Beat Saber, you can watch your BeatLeader replays next to the m
 
 ### Installation
 
-1. Download `AutoNotePlotter-<version>-win-x64.zip` from the [releases page](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest) (about 230 MB).
+1. Download `AutoNotePlotter-<version>-win-x64.zip` from the [releases page](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest) (about 290 MB).
 2. Extract it anywhere you like. There is no installer. You can move the extracted folder somewhere else later.
 3. Double-click `AutoNotePlotter.exe` in the folder.
 

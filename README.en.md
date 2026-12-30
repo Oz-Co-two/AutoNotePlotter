@@ -11,7 +11,7 @@ When you can't find a map for a song you want to play, you can make one from you
 2. **Wait** — A 3-minute song takes about 2 minutes (\*). Notes are placed to match the vocals and drums.
 3. **Export** — The map is exported directly to Beat Saber's song folder. All that's left is to play.
 
-**[Download (latest version)](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest)** · **[How to use (tutorial)](docs/tutorial.en.md)** · [Release notes](docs/release-notes.en.md)
+**[Download (latest version)](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest)** · **[How to use (tutorial)](docs/tutorial.en.md)** · [How-to video (3 min, Japanese captions)](https://youtu.be/m1VxOta_gNo) · [Release notes](docs/release-notes.en.md)
 
 \* On a PC with an NVIDIA graphics card. Without one, it takes about 6 minutes (or about 2 minutes if you choose “Fast” for stem separation).
 The first time you open the app, it needs to download some components (GPU version about 3.1 GB, CPU version about 0.5 GB).
