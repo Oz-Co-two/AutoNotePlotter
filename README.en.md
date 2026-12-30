@@ -2,22 +2,25 @@
 
 日本語: [README.md](README.md)
 
-Auto Note Plotter is a Windows app that makes Beat Saber maps automatically. It splits a song into “vocals, drums, bass and other”
-stems to understand it, and decides note placement by rules and calculation, combining **“patterns” collected from BeatLeader and
-ScoreSaber ranked maps** (no AI is used to place notes).
-Patterns used in places of ranked maps where the music moves similarly (melody, other instruments, drums) are preferred, and the
-final pick is made by a lottery seeded by the source audio, so the same song always gives the same result.
-You add a policy (intent) to each section, regenerate, and export the map in a form you can play in Beat Saber. The generated map is a
-project file (.nlmf) of [Non-Linear Mapper (NLM) Oz-Co2 edition](https://github.com/Oz-Co-two/nlm-oz-co2), so you can also open it in
-NLM to touch it up and add lighting.
+Auto Note Plotter is a free Windows app that automatically makes Beat Saber maps from the songs you like.
+When you can't find a map for a song you want to play, you can make one from your own audio file and play it.
 
-If this is your first time, start with the **[tutorial](docs/tutorial.en.md)**. It explains, step by step with pictures, everything
-from installation through importing a song, intent and making difficulties, to exporting to Beat Saber. Changes in each version are in
-the [release notes](docs/release-notes.en.md).
+[![Intro video (46 seconds)](docs/images/readme/video.jpg)](https://youtu.be/zOrb3vQPiCE)
 
-![Auto Note Plotter screen](docs/images/tutorial-en/04-overview.png)
+1. **Choose a song** — Pick an audio file you have (mp3, flac, wav and so on).
+2. **Wait** — A 3-minute song takes about 2 minutes (\*). Notes are placed to match the vocals and drums.
+3. **Export** — The map is exported directly to Beat Saber's song folder. All that's left is to play.
+
+**[Download (latest version)](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest)** · **[How to use (tutorial)](docs/tutorial.en.md)** · [Release notes](docs/release-notes.en.md)
+
+\* On a PC with an NVIDIA graphics card. Without one, it takes about 6 minutes (or about 2 minutes if you choose “Fast” for stem separation).
+The first time you open the app, it needs to download some components (GPU version about 3.1 GB, CPU version about 0.5 GB).
+
+You can also make several difficulties at once, such as Hard, Expert and Expert+, or set a policy for each section and regenerate the map (see “What it can do” below).
 
 ## What it can do
+
+![Auto Note Plotter screen](docs/images/tutorial-en/04-overview.png)
 
 - **From importing a song to the first map**: the app splits the audio into four stems, analyzes the tempo and structure (the same
   analysis as NLM), and places notes following the vocal and drum hit timings, the song's intensity and its repeats.
@@ -76,6 +79,18 @@ please declare it according to BeatSaver's rules ([Content Policy](https://beats
 Download `AutoNotePlotter-<version>-win-x64.zip` from the [releases page](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest),
 extract it, and open `AutoNotePlotter.exe`. The first time you open it, the app downloads the components it uses to understand songs
 (GPU version about 3.1 GB, CPU version about 0.5 GB). You can update to new versions from inside the app.
+
+## How it works
+
+The app splits a song into “vocals, drums, bass and other” stems to understand it, and decides note placement by rules and calculation,
+combining **“patterns” collected from BeatLeader and ScoreSaber ranked maps** (no AI is used to place notes).
+Patterns used in places of ranked maps where the music moves similarly (melody, other instruments, drums) are preferred, and the
+final pick is made by a lottery seeded by the source audio.
+Once a song is imported, regenerating it always gives the same result, however many times you do it (if you import the same audio
+again, the stems come out slightly different, so the map changes too).
+You add a policy (intent) to each section, regenerate, and export the map in a form you can play in Beat Saber. The generated map is a
+project file (.nlmf) of [Non-Linear Mapper (NLM) Oz-Co2 edition](https://github.com/Oz-Co-two/nlm-oz-co2), so you can also open it in
+NLM to touch it up and add lighting.
 
 ## About the name and forks
 

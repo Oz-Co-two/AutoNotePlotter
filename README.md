@@ -1,21 +1,26 @@
 # Auto Note Plotter（ANP）
 
-**English**: A free Windows app that generates Beat Saber maps from a song (no AI places the notes). The app can be shown in English.
-→ [README in English](README.en.md)
+**English** → [README in English](README.en.md)
 
-Beat Saber の譜面を自動で作る Windows アプリです。曲を「歌・ドラム・ベース・その他」の音に分けて曲を理解し、
-ノーツの置き方は **BeatLeader と ScoreSaber のランク譜面から集めた「型」** を組み合わせて、決まりと計算で決めます（ノーツを置くのに AI は使いません）。
-型は、ランク譜面の中で曲の運び（メロディ・ほかの楽器・ドラム）が近い所に使われた物を優先し、元の音源を種にしたくじで選ぶので、
-同じ曲なら何度作っても同じ結果になります。
-区間ごとに方針（意思入れ）を付けて作り直し、Beat Saber で遊べる形に書き出せます。作った譜面は
-[Non-Linear Mapper（NLM）Oz-Co2版](https://github.com/Oz-Co-two/nlm-oz-co2) のプロジェクトファイル（.nlmf）なので、NLM で開いて手直し・ライティングもできます。
+好きな曲から Beat Saber の譜面を自動で作る、無料の Windows アプリです。
+遊びたい曲の譜面が見つからないときに、手持ちの音源から自分で作って遊べます。
 
-はじめて使う方は、まず **[チュートリアル](docs/tutorial.md)** をどうぞ。インストールから、曲の取り込み・意思入れ・難易度の作り分け・
-Beat Saber への書き出しまでを、画像付きで順番に説明しています。版ごとの変更は [リリースノート](docs/リリースノート.md) にあります。
+[![紹介動画（46秒）](docs/images/readme/video.jpg)](https://youtu.be/zOrb3vQPiCE)
 
-![Auto Note Plotter の画面](docs/images/tutorial/04-overview.png)
+1. **曲を選ぶ** — 手持ちの音源ファイル（mp3・flac・wav など）を選びます。
+2. **待つ** — 3分の曲で約2分（※）。歌とドラムに合わせてノーツが置かれます。
+3. **書き出す** — Beat Saber の譜面フォルダへ直接書き出します。あとは遊ぶだけです。
+
+**[ダウンロード（最新版）](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest)** ・ **[使い方（チュートリアル）](docs/tutorial.md)** ・ [リリースノート](docs/リリースノート.md)
+
+※ NVIDIA のグラフィックボードがある PC の場合です。ない PC では約6分かかります（音の分け方で「速い」を選ぶと約2分）。
+初めて起動したときだけ、準備のためのダウンロード（GPU 版 約3.1GB・CPU 版 約0.5GB）が必要です。
+
+Hard・Expert・Expert+ などの難易度をまとめて作ったり、区間ごとに方針を付けて作り直したりもできます（下の「できること」）。
 
 ## できること
+
+![Auto Note Plotter の画面](docs/images/tutorial/04-overview.png)
 
 - **曲を取り込むだけで最初の譜面まで**: 音源を 4 つの音に分け、テンポ・構成（NLM と同じ解析）を調べて、歌・ドラムの打点と盛り上がり・くり返しに合わせて打ちます。
   すぐ後ろにくり返す所は、2 回目を 1 回目の左右反転で置きます。ライブ録音など途中でテンポが変わる曲は、テンポの揺れに合わせて作れます。
@@ -59,6 +64,15 @@ BeatLeader・ScoreSaber・BeatSaver の公式の道具ではありません。
 [リリースのページ](https://github.com/Oz-Co-two/AutoNotePlotter/releases/latest) から `AutoNotePlotter-<版>-win-x64.zip` をダウンロードして展開し、
 `AutoNotePlotter.exe` を開きます。初めて開いた時に、曲を理解するための部品（GPU 版 約 3.1GB・CPU 版 約 0.5GB）をダウンロードします。
 新しい版はアプリの中で更新できます。
+
+## 仕組み
+
+曲を「歌・ドラム・ベース・その他」の音に分けて曲を理解し、ノーツの置き方は **BeatLeader と ScoreSaber のランク譜面から集めた「型」** を
+組み合わせて、決まりと計算で決めます（ノーツを置くのに AI は使いません）。
+型は、ランク譜面の中で曲の運び（メロディ・ほかの楽器・ドラム）が近い所に使われた物を優先し、元の音源を種にしたくじで選びます。
+取り込んだ曲は、何度作り直しても同じ結果になります（同じ音源でも、取り込み直すと音の分かれ方がわずかに変わるので、譜面も変わります）。
+区間ごとに方針（意思入れ）を付けて作り直し、Beat Saber で遊べる形に書き出せます。作った譜面は
+[Non-Linear Mapper（NLM）Oz-Co2版](https://github.com/Oz-Co-two/nlm-oz-co2) のプロジェクトファイル（.nlmf）なので、NLM で開いて手直し・ライティングもできます。
 
 ## 名前とフォークについて
 
